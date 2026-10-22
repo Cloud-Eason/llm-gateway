@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -54,6 +56,9 @@ type Config struct {
 	ErrorRate        float64  `json:"error_rate"`      // 返回 500 的比例
 	RateLimitRate    float64  `json:"rate_limit_rate"` // 返回 429 的比例
 	HangRate         float64  `json:"hang_rate"`       // 挂起直到客户端断开的比例（模拟超时）
+	// 按上游 key（Bearer token）注入 key 级错误，用于验证网关的换 key 与冷却。
+	RateLimitKeys []string `json:"rate_limit_keys,omitempty"` // 这些 key 总是返回 429
+	AuthFailKeys  []string `json:"auth_fail_keys,omitempty"`  // 这些 key 总是返回 401
 }
 
 func (c Config) Validate() error {
@@ -77,10 +82,11 @@ func (c Config) Validate() error {
 
 // Stats 是 mock 的计数器快照，测试用它验证网关行为（例如客户端断开后上游确实被取消）。
 type Stats struct {
-	Requests       int64 `json:"requests"`
-	Streams        int64 `json:"streams"`
-	Canceled       int64 `json:"canceled"`
-	InjectedErrors int64 `json:"injected_errors"`
+	Requests       int64            `json:"requests"`
+	Streams        int64            `json:"streams"`
+	Canceled       int64            `json:"canceled"`
+	InjectedErrors int64            `json:"injected_errors"`
+	ByKey          map[string]int64 `json:"by_key"` // 按上游 key 的请求数
 }
 
 // Server 是 mock 上游的 http.Handler。
@@ -90,6 +96,7 @@ type Server struct {
 	streams        atomic.Int64
 	canceled       atomic.Int64
 	injectedErrors atomic.Int64
+	byKey          sync.Map // key -> *atomic.Int64
 	mux            *http.ServeMux
 }
 
@@ -120,11 +127,17 @@ func (s *Server) SetConfig(c Config) error {
 }
 
 func (s *Server) Stats() Stats {
+	byKey := map[string]int64{}
+	s.byKey.Range(func(k, v any) bool {
+		byKey[k.(string)] = v.(*atomic.Int64).Load()
+		return true
+	})
 	return Stats{
 		Requests:       s.requests.Load(),
 		Streams:        s.streams.Load(),
 		Canceled:       s.canceled.Load(),
 		InjectedErrors: s.injectedErrors.Load(),
+		ByKey:          byKey,
 	}
 }
 
@@ -132,8 +145,20 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.requests.Add(1)
 	cfg := s.cfg.Load()
 
-	if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+	key, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
 		writeError(w, http.StatusUnauthorized, openai.ErrTypeAuthentication, "invalid_api_key", "missing bearer token")
+		return
+	}
+	counter, _ := s.byKey.LoadOrStore(key, new(atomic.Int64))
+	counter.(*atomic.Int64).Add(1)
+	if slices.Contains(cfg.AuthFailKeys, key) {
+		writeError(w, http.StatusUnauthorized, openai.ErrTypeAuthentication, "invalid_api_key", "injected: key rejected")
+		return
+	}
+	if slices.Contains(cfg.RateLimitKeys, key) {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusTooManyRequests, openai.ErrTypeRateLimit, "rate_limit_exceeded", "injected: key rate limited")
 		return
 	}
 	var req openai.ChatCompletionRequest
