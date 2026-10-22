@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -187,6 +188,19 @@ func TestMultiInstanceAccuracy(t *testing.T) {
 		limiters[i] = ratelimit.New(rdbs[i], ratelimit.Options{Config: cfg, KeyPrefix: prefix, Logger: quiet})
 	}
 
+	// 3 个独立的连接必须指向同一个 Redis 服务器（同一个 run_id），否则测的不是共享状态。
+	runIDs := map[string]bool{}
+	for _, c := range rdbs {
+		info, err := c.Info(context.Background(), "server").Result()
+		if err != nil {
+			t.Fatal(err)
+		}
+		runIDs[regexp.MustCompile(`run_id:(\w+)`).FindStringSubmatch(info)[1]] = true
+	}
+	if len(runIDs) != 1 {
+		t.Fatalf("instances are connected to %d different Redis servers, want 1", len(runIDs))
+	}
+
 	var allowed, attempts, degraded atomic.Int64
 	start := time.Now()
 	stop := start.Add(window)
@@ -212,7 +226,8 @@ func TestMultiInstanceAccuracy(t *testing.T) {
 	wg.Wait()
 	elapsed := time.Since(start).Seconds()
 	limit := capacity + rate*elapsed
-	t.Logf("attempts=%d allowed=%d bound=%.1f elapsed=%.2fs", attempts.Load(), allowed.Load(), limit, elapsed)
+	t.Logf("redis run_id=%v attempts=%d allowed=%d bound=%.1f pressure=%.0fx elapsed=%.2fs",
+		runIDs, attempts.Load(), allowed.Load(), limit, float64(attempts.Load())/limit, elapsed)
 
 	if degraded.Load() > 0 {
 		t.Fatalf("%d decisions were degraded; the test must measure Redis", degraded.Load())

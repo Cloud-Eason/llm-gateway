@@ -33,8 +33,14 @@ func main() {
 	model := flag.String("model", "deepseek-chat", "upstream model name")
 	keyEnv := flag.String("key-env", "DEEPSEEK_API_KEY", "environment variable holding the API key")
 	flag.Parse()
-	if err := run(*samplesPath, strings.TrimRight(*baseURL, "/"), *model, os.Getenv(*keyEnv)); err != nil {
-		fmt.Fprintln(os.Stderr, "tokencheck:", err)
+	key := os.Getenv(*keyEnv)
+	if err := run(*samplesPath, strings.TrimRight(*baseURL, "/"), *model, key); err != nil {
+		// 上游的错误响应（例如 401）可能回显 key 的片段：任何输出都不能包含 key。
+		msg := err.Error()
+		if key != "" {
+			msg = strings.ReplaceAll(msg, key, "[REDACTED]")
+		}
+		fmt.Fprintln(os.Stderr, "tokencheck:", msg)
 		os.Exit(1)
 	}
 }
@@ -67,6 +73,7 @@ func run(samplesPath, baseURL, model, key string) error {
 	fmt.Println("|---|---|---:|---:|---:|---:|")
 
 	ratios := map[string][]float64{}
+	points := map[string][][2]float64{} // (估算, 实际)
 	for _, s := range samples {
 		msgs := []openai.Message{{Role: "user", Content: mustJSON(s.Text)}}
 		e := est.Prompt(msgs)
@@ -77,6 +84,9 @@ func run(samplesPath, baseURL, model, key string) error {
 		r := float64(e) / float64(actual)
 		ratios[s.Lang] = append(ratios[s.Lang], r)
 		ratios["all"] = append(ratios["all"], r)
+		pt := [2]float64{float64(e), float64(actual)}
+		points[s.Lang] = append(points[s.Lang], pt)
+		points["all"] = append(points["all"], pt)
 		fmt.Printf("| %s | %s | %d | %d | %d | %.3f |\n", s.ID, s.Lang, len([]rune(s.Text)), e, actual, r)
 	}
 
@@ -96,7 +106,39 @@ func run(samplesPath, baseURL, model, key string) error {
 		}
 		fmt.Printf("| %s | %d | %.3f | %.3f | %.3f |\n", l, len(rs), sum/float64(len(rs)), lo, hi)
 	}
+
+	// 线性拟合 实际 ≈ a × 估算 + b：a 反映分词器差异，b 反映估算公式没有覆盖的每请求固定开销（模板）。
+	fmt.Println("\n线性拟合：实际 ≈ a × 估算 + b（最小二乘）")
+	fmt.Println()
+	fmt.Println("| 语言 | 样本数 | a | b | R² |")
+	fmt.Println("|---|---:|---:|---:|---:|")
+	for _, l := range langs {
+		a, b, r2 := fit(points[l])
+		fmt.Printf("| %s | %d | %.3f | %.1f | %.4f |\n", l, len(points[l]), a, b, r2)
+	}
 	return nil
+}
+
+func fit(pts [][2]float64) (a, b, r2 float64) {
+	n := float64(len(pts))
+	var sx, sy, sxx, sxy float64
+	for _, p := range pts {
+		sx, sy, sxx, sxy = sx+p[0], sy+p[1], sxx+p[0]*p[0], sxy+p[0]*p[1]
+	}
+	den := n*sxx - sx*sx
+	if n < 2 || den == 0 {
+		return math.NaN(), math.NaN(), math.NaN()
+	}
+	a = (n*sxy - sx*sy) / den
+	b = (sy - a*sx) / n
+	mean := sy / n
+	var ssRes, ssTot float64
+	for _, p := range pts {
+		d := p[1] - (a*p[0] + b)
+		ssRes += d * d
+		ssTot += (p[1] - mean) * (p[1] - mean)
+	}
+	return a, b, 1 - ssRes/ssTot
 }
 
 func mustJSON(s string) json.RawMessage {
