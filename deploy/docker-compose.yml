@@ -69,10 +69,12 @@ services:
     mem_limit: 512m
 
   # Cache instance (DESIGN.md §16.2): maxmemory + allkeys-lru, so when full only old cache entries are evicted; RediSearch provides the vector index for the semantic cache.
+  # CACHE_MAXMEMORY must stay well below mem_limit (about 80%): maxmemory counts only the dataset, so at or above
+  # the limit the container is OOM-killed before LRU eviction ever starts. Raise both together.
   redis-cache:
     image: redis/redis-stack-server:7.4.0-v6
     environment:
-      REDIS_ARGS: "--maxmemory ${CACHE_MAXMEMORY:-256mb} --maxmemory-policy allkeys-lru"
+      REDIS_ARGS: "--maxmemory ${CACHE_MAXMEMORY:-400mb} --maxmemory-policy allkeys-lru"
     ports: ["127.0.0.1:${REDIS_CACHE_HOST_PORT:-6380}:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

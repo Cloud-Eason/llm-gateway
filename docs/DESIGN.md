@@ -1398,7 +1398,8 @@ auth → parse → model permission → cache eligibility (§16.5)
 
 ### 16.2 Separate cache Redis instance
 
-- The cache lives in a **separate Redis Stack instance**, `redis-cache`: `maxmemory 256mb` (compose default, configurable) + `maxmemory-policy allkeys-lru`.
+- The cache lives in a **separate Redis Stack instance**, `redis-cache`: `maxmemory 400mb` (compose default, configurable) + `maxmemory-policy allkeys-lru`.
+  - `maxmemory` must stay **below the container memory limit, with headroom** (compose: 400mb under `mem_limit: 512m`, about 80%). `maxmemory` counts only the dataset; the process also needs memory for client buffers, the RediSearch index structures, and fragmentation. If `maxmemory` is at or above the limit, a full cache gets the container OOM-killed before `allkeys-lru` eviction ever starts — the cache goes down instead of evicting. `CACHE_MAXMEMORY` and `mem_limit` are raised together.
 - Rate limiting, quota counters, auth L2, and key cooldowns stay on the **main instance**, `redis`, explicitly configured with `maxmemory-policy noeviction`.
 - **Why**: `maxmemory` and the eviction policy are **instance-level** and cannot be set per key prefix.
   - Sharing one instance with `allkeys-lru`: once cache writes push memory to the limit, LRU evicts **any** key — including rate-limit token buckets (an evicted bucket is recreated full, effectively resetting the limit and letting more through), today's quota counters (quota reset to zero), and key cooldown state (a cooling-down key gets used again). The cache would crowd out correctness.
