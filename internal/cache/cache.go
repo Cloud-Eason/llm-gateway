@@ -24,9 +24,12 @@ type Options struct {
 	Index        *Index
 	Embedder     Embedder
 	EmbedTimeout time.Duration
-	QueueSize    int
-	Metrics      *observability.Metrics
-	Logger       *slog.Logger
+	// SkipLanguages lists languages (see Language) whose queries use the exact cache only: neither looked up in nor written to
+	// the semantic index.
+	SkipLanguages []string
+	QueueSize     int
+	Metrics       *observability.Metrics
+	Logger        *slog.Logger
 }
 
 // Cache combines the exact cache, semantic cache, version tracking, singleflight, and asynchronous writes.
@@ -36,6 +39,7 @@ type Cache struct {
 	index    *Index
 	embedder Embedder
 	embedTO  time.Duration
+	skipLang map[string]bool
 	group    *Group
 	m        *observability.Metrics
 	log      *slog.Logger
@@ -56,7 +60,10 @@ func New(opts Options) *Cache {
 	}
 	c := &Cache{store: opts.Store, versions: opts.Versions, index: opts.Index, embedder: opts.Embedder,
 		embedTO: opts.EmbedTimeout, group: NewGroup(), m: opts.Metrics, log: opts.Logger,
-		writes: make(chan writeJob, opts.QueueSize)}
+		writes: make(chan writeJob, opts.QueueSize), skipLang: map[string]bool{}}
+	for _, l := range opts.SkipLanguages {
+		c.skipLang[l] = true
+	}
 	for i := 0; i < 2; i++ {
 		c.wg.Add(1)
 		go c.writer()
@@ -105,6 +112,10 @@ func (c *Cache) Get(ctx context.Context, l Lookup) (*Hit, []float32) {
 		return hit, nil
 	}
 	if !l.Decision.Semantic || !c.Semantic() || l.Material.Query == "" {
+		return nil, nil
+	}
+	if c.skipLang[Language(l.Material.Query)] {
+		c.m.CacheLookups.WithLabelValues(LayerSemantic, "skipped_language").Inc()
 		return nil, nil
 	}
 	vec := c.embed(ctx, l.Material.Query)
@@ -214,7 +225,7 @@ func (c *Cache) writer() {
 			c.m.CacheWriteDropped.WithLabelValues(LayerExact).Inc()
 			continue
 		}
-		if !l.Decision.Semantic || !c.Semantic() || l.Material.Query == "" {
+		if !l.Decision.Semantic || !c.Semantic() || l.Material.Query == "" || c.skipLang[Language(l.Material.Query)] {
 			continue
 		}
 		vec := job.vec

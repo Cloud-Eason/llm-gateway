@@ -59,6 +59,7 @@ cache:
     timeout: 150ms             # skip the semantic cache on timeout
     dim: 384                   # intfloat/multilingual-e5-small (also bge-small-en-v1.5)
     prefix: "query: "          # E5 expects "query: "; use "" for bge-small-en-v1.5
+    skip_languages: [zh]       # these queries use the exact cache only: e5-small is unsafe for Chinese (DESIGN.md §16.10); [] allows all
   write_queue: 1000
 
 # Resilience, see docs/DESIGN.md §14

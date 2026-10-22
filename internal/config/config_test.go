@@ -141,3 +141,23 @@ func fallbackWarnings(cfg *config.Config) []string {
 	}
 	return out
 }
+
+func TestSkipLanguages(t *testing.T) {
+	cfg, err := config.Load(writeConfig(t, baseYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *cfg.Cache.Embedding.SkipLanguages; len(got) != 1 || got[0] != "zh" {
+		t.Errorf("default skip_languages = %v, want [zh]", got)
+	}
+	cfg, err = config.Load(writeConfig(t, baseYAML+"cache:\n  embedding:\n    skip_languages: []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *cfg.Cache.Embedding.SkipLanguages; len(got) != 0 {
+		t.Errorf("explicit [] = %v, want empty (every language allowed)", got)
+	}
+	if _, err := config.Load(writeConfig(t, baseYAML+"cache:\n  embedding:\n    skip_languages: [ja]\n")); err == nil {
+		t.Error("an undetected language must be rejected")
+	}
+}

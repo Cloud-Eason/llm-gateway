@@ -250,3 +250,18 @@ func TestSingleflight(t *testing.T) {
 		t.Fatal("a published flight must be removed")
 	}
 }
+
+func TestLanguage(t *testing.T) {
+	for text, want := range map[string]string{
+		"北京到上海多远":                           cache.LangZH,
+		"如何用 Python 读取 CSV 文件":              cache.LangZH, // 7 Han characters, 2 words
+		"What does 你好 mean?":                "",           // 2 Han characters, 3 words
+		"How far is Beijing from Shanghai?": "",
+		"":                                  "",
+		"12345 + 678":                       "",
+	} {
+		if got := cache.Language(text); got != want {
+			t.Errorf("Language(%q) = %q, want %q", text, got, want)
+		}
+	}
+}

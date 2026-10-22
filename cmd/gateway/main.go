@@ -298,9 +298,11 @@ func buildCache(cfg *config.Config, main *redis.Client, metrics *observability.M
 	}
 	if cc.Embedding.URL != "" {
 		opts.Embedder, opts.EmbedTimeout = cache.NewTEI(cc.Embedding.URL, cc.Embedding.Prefix), cc.Embedding.Timeout
+		opts.SkipLanguages = *cc.Embedding.SkipLanguages
 		// Vector writes and queries need a longer timeout than ordinary operations: HNSW inserts are slower than GET/SET.
 		opts.Index = cache.NewIndex(rdb, cc.Redis.KeyPrefix, cc.Embedding.Dim, max(cc.Redis.OpTimeout, 200*time.Millisecond))
-		log.Info("semantic cache available", slog.String("embedding", cc.Embedding.URL), slog.Int("dim", cc.Embedding.Dim))
+		log.Info("semantic cache available", slog.String("embedding", cc.Embedding.URL), slog.Int("dim", cc.Embedding.Dim),
+			slog.Any("skip_languages", opts.SkipLanguages))
 	}
 	c := cache.New(opts)
 	return c, func() {
