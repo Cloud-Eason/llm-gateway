@@ -1,4 +1,4 @@
-# LLM Gateway 设计文档（v0.2，已确认）
+# LLM Gateway 设计文档（v0.3，已确认）
 
 > 本文档是写代码之前的设计基线：整体架构、核心接口、数据模型、关键设计取舍。
 > 确认后各 Phase 按此实现；实现中如有偏离，回到这里更新。
@@ -95,10 +95,12 @@ llm-gateway/
     cache/          # exact、semantic、singleflight、embedding client
     batch/          # RabbitMQ topology、producer、consumer
     metering/       # UsageEvent、Kafka publisher(带本地缓冲)、consumer 聚合
-    store/          # pgx 连接池、各表 repository（新增；避免 auth/metering/batch 各自散落 SQL）
+    store/          # pgx 连接池、各表 repository、事务 + 审计写入（避免 auth/metering/batch 各自散落 SQL）
+    admin/          # Admin API：handler、admin token 与 X-Admin-Actor 中间件（Phase 2）
+    testinfra/      # testcontainers：PG/Redis 容器启动、每个测试独立 schema / Redis 前缀（Phase 2）
     observability/  # metrics.go、tracing.go、logger.go
     config/
-  migrations/       # 0001_init.up.sql ...（golang-migrate 格式）
+  migrations/       # goose 格式 00001_init.sql ...，embed.go 打包进二进制
   deploy/{docker-compose.yml, grafana/, prometheus/, nginx/}
   loadtest/{scripts/, data/, REPORT.md}
   docs/DESIGN.md
@@ -308,7 +310,7 @@ type Publisher interface {
 CREATE TABLE tenants (
     id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name        TEXT NOT NULL UNIQUE,
-    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
+    status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -317,8 +319,8 @@ CREATE TABLE api_keys (
     tenant_id       UUID NOT NULL REFERENCES tenants(id),
     name            TEXT NOT NULL,
     key_hash        BYTEA NOT NULL UNIQUE,           -- SHA-256(明文)
-    key_prefix      TEXT NOT NULL,                   -- 'sk-gw-AbC1'，仅用于展示/排查
-    allowed_models  TEXT[] NOT NULL DEFAULT '{}',    -- 逻辑别名；空数组 = 不允许任何模型（显式授权）
+    key_prefix      TEXT NOT NULL,                   -- 'sk-gw-' + 随机部分前 8 位，仅用于展示/排查
+    allowed_models  TEXT[] NOT NULL DEFAULT '{}',    -- 逻辑别名；'{*}' = 全部；空数组 = 不允许任何模型（显式授权）
     rpm_limit       INT NOT NULL,
     tpm_limit       INT NOT NULL,
     status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
@@ -334,6 +336,23 @@ CREATE TABLE quotas (
     monthly_token_limit   BIGINT,
     updated_at            TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- 只允许追加：UPDATE/DELETE/TRUNCATE 由触发器拒绝（§10.5）
+CREATE TABLE audit_log (
+    id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    actor           TEXT NOT NULL,                   -- X-Admin-Actor，调用方自报（§10.6）
+    actor_verified  BOOLEAN NOT NULL DEFAULT false,  -- 预留：升级为每人独立 token 后为 true
+    action          TEXT NOT NULL,                   -- tenant.create | key.update | ...
+    target_type     TEXT NOT NULL,
+    target_id       TEXT NOT NULL,
+    before          JSONB,
+    after           JSONB,
+    request_id      TEXT NOT NULL,
+    remote_addr     TEXT
+);
+CREATE INDEX ON audit_log (target_id, id DESC);
+CREATE INDEX ON audit_log (actor, id DESC);
 
 CREATE TABLE model_prices (
     upstream_model        TEXT NOT NULL,
@@ -397,8 +416,8 @@ CREATE TABLE batch_items (
 ```
 
 **设计说明**
-- **为什么 SHA-256 而不是 bcrypt/argon2**：API key 是 32 字节随机数（~190 bit 熵），不存在字典攻击，慢哈希的意义是对抗低熵密码。bcrypt 每次 ~50ms 会直接毁掉网关延迟，而且没法按哈希做索引查找。SHA-256 可直接 `WHERE key_hash = $1` 走唯一索引。
-- **Key 格式**：`sk-gw-` + base62(32 bytes)。前缀方便 secret scanner（如 GitHub secret scanning）识别泄漏。
+- **为什么 SHA-256 而不是 bcrypt/argon2**：API key 是 32 字节随机数（256 bit 熵），不存在字典攻击；详细论证见 §10.2。
+- **Key 格式**：`sk-gw-` + base62(32 bytes)，固定 49 字符。固定前缀方便 secret scanner（如 GitHub secret scanning）识别泄漏。
 - **usage_daily 是最终一致的账本**，实时配额判断用 Redis 计数器（见 §5.2）；两者通过 Admin API 的“对账”可以比对。
 - **成本** 在 metering consumer 里按事件日期查 `model_prices` 计算，而不是网关计算——价格变更不需要重启网关，也方便事后重算。
 
@@ -452,10 +471,9 @@ CREATE TABLE batch_items (
 
 ### 5.2 两级认证缓存
 
-- L1：进程内 expirable LRU，TTL 30s；L2：Redis，TTL 5min；L3：PG。
-- **失效**：Admin 禁用 key 时删 Redis 并通过 Redis Pub/Sub 广播，各实例清 L1。Pub/Sub 消息可能丢（实例断线），所以 L1 TTL 是兜底上限——“禁用 key 最多 30s 生效”是明确写出的 SLA。
-- **负缓存**：不存在的 key 也缓存 30s，防止拿随机 key 打穿 DB。
-- 缓存的是 key 的“授权快照”（tenant、allowed_models、rpm/tpm、quota 上限、status），不缓存明文。
+- L1：进程内 expirable LRU，TTL 30s；L2：Redis，TTL 5min；L3：PG。无效 key 负缓存 10s。
+- **失效**：先改 PG → 再删 Redis → 再 Pub/Sub 广播，各实例清 L1；Pub/Sub 不保证送达，最坏生效延迟 = L1 TTL（30s）。
+- 缓存的是 key 的“授权快照”，不缓存明文。完整设计（失效顺序的理由、延迟双删、租户停用）见 §10.3。
 
 ### 5.3 熔断器（自研）
 
@@ -531,6 +549,9 @@ return 503 (all candidates unavailable) / 504 (budget exhausted by timeouts)
 - **`ctx` 标签 = 除最后一条用户消息之外所有消息（system prompt + 历史）的哈希**。只对最后一条用户消息做 embedding 是计划里的设计，但如果不按上下文过滤，“上面那段代码有什么问题？”在不同对话里会互相命中——这是语义缓存最常见的错命中来源。默认只对单轮（或上下文完全相同）启用。
 - 阈值评测：准备 (a) 改写对（应命中）(b) 语义相近但答案不同的对（“北京到上海的距离” vs “北京到广州的距离”，不应命中）。扫描阈值 0.80–0.98，输出命中率 / 误命中率曲线，选择误命中率 ≤ 目标值（如 1%）下命中率最高的点。数据集与脚本放 `loadtest/semantic/`。
 
+### 5.5.1 Embedding 模型
+按评测数据集的语言选择：数据集以中文为主 → `BAAI/bge-small-zh-v1.5`（512 维，CPU 可跑），由 HuggingFace text-embeddings-inference 在 compose 的 `embedding` profile 中提供；若以英文为主则换 `bge-small-en-v1.5`。模型名和维度写进配置，向量索引的 `DIM` 从配置读取，换模型需要重建索引。
+
 ### 5.6 异步批处理
 - **为什么实时请求不走 MQ**：(1) 延迟：多一跳 broker + 消费者轮询，P99 增加且不可控；(2) request-reply：需要临时回复队列 + correlation ID，网关实例要挂着等，等于用 MQ 模拟 RPC；(3) SSE 流式要逐 chunk 回传，MQ 做这个就是在重新发明 HTTP；(4) 实时场景的背压就是 429，客户端自己会重试，不需要队列缓冲。MQ 的价值是**时间解耦**，实时聊天恰恰不需要时间解耦。
 - 拓扑：`batch.requests`（x-max-priority=10，可选）→ 失败时 nack 到 `batch.retry.{5s,30s,2m}`（TTL + DLX 回到主队列，实现延迟重试）→ 超过 `max_attempts` → `batch.dlq`。
@@ -553,9 +574,6 @@ return 503 (all candidates unavailable) / 504 (budget exhausted by timeouts)
 
 - **去重表按天分区，保留 7 天**：分区键 `day` 取自**事件自带的时间戳**（不是消费时间），同一个 request_id 无论何时被重放都落进同一个分区，去重才成立。metering 启动时及每天预建未来 3 天的分区，并 `DROP` 7 天前的分区（DROP 分区是元数据操作，不像 `DELETE` 那样产生大量死元组）。
 - **约束**：Kafka topic 的 `retention.ms` 必须小于 7 天（设为 3 天），否则可能重放出一条去重记录已被删除的事件而重复计费。这条约束写在 topic 创建脚本的注释里。
-
-### 5.5.1 Embedding 模型
-按评测数据集的语言选择：数据集以中文为主 → `BAAI/bge-small-zh-v1.5`（512 维，CPU 可跑），由 HuggingFace text-embeddings-inference 在 compose 的 `embedding` profile 中提供；若以英文为主则换 `bge-small-en-v1.5`。模型名和维度写进配置，向量索引的 `DIM` 从配置读取，换模型需要重建索引。
 
 ### 5.8 可观测性
 - 标签基数控制：`tenant` 标签可接受（企业内部几十到几百）；**绝不用 api_key、request_id、user 作标签**。租户数量多时（上千），`llm_cost_usd_total` 去掉 `tenant` 标签，租户维度的成本统计改由 PG 的 `usage_daily` 提供（Grafana 直接查 PG 数据源），避免 Prometheus 标签基数膨胀；Prometheus 只保留按模型的总量。
@@ -583,8 +601,8 @@ Retry-After: <seconds>             (仅 429/503)
 | 码 | 场景 | error.type / code |
 |---|---|---|
 | 400 | 请求格式错误 | invalid_request_error |
-| 401 | key 缺失/无效/过期 | authentication_error / invalid_api_key |
-| 403 | key 被禁用、模型不在白名单 | permission_error / model_not_allowed |
+| 401 | key 缺失/无效/禁用/过期、租户停用 | authentication_error / missing_api_key, invalid_api_key, api_key_disabled, api_key_expired, tenant_disabled（§10.4） |
+| 403 | 模型不在 key 的白名单 | permission_error / model_not_allowed |
 | 429 | RPM/TPM 超限 | rate_limit_error / rate_limit_exceeded |
 | 429 | 日/月配额耗尽 | insufficient_quota |
 | 502 | 上游返回无法解析/非预期错误 | upstream_error |
@@ -675,7 +693,201 @@ cache:
 **Phase 1（已完成）**
 - 沿用已有代码：ServeMux、koanf、openaicompat 适配器、SSE 解析、首 chunk 提交点、断开取消上游、优雅关闭。
 - 新增：
-  - chunk 间空闲超时（`providers[].timeouts.idle`，默认 `min(30s, total)`）：每次 `Recv` 前启动、返回后立即停表，写客户端的耗时不计入；超时后以 SSE error 事件 `upstream_idle_timeout` 结束并取消上游。
+  - chunk 间空闲超时（`providers[].timeouts.idle`，默认 `min(30s, total)`）：每次 `Recv` 前启动、返回后立即停表，写客户端的耗时不计入；超时后以 SSE error 事件 `upstream_idle_timeout` 结束并取消上游。上游的 `: keep-alive` 注释在解析器内部跳过，**不会重置计时器**（只发心跳不发 chunk 仍算卡住；首个 chunk 之前由 TTFT 负责），有用真实 SSE 上游的测试覆盖。
   - 指标框架 `internal/observability/metrics.go`：全部指标已注册，Phase 1 埋点 `llm_requests_total`、`llm_request_duration_seconds`、`llm_time_to_first_token_seconds`、`llm_tokens_total`、`gateway_inflight_requests` 和 Go runtime/进程指标。
   - compose profiles（默认 / `obs`），Prometheus（DNS 服务发现，支持 `--scale`）与 Grafana 数据源/dashboard provisioning。
+- 提交：`cd33d0c`，tag `phase-1`。
 - 验证：`make test-race` 全部通过；`make up PROFILES=obs` 后 `scripts/smoke.sh` 6 项检查通过，Prometheus target 为 up，Grafana 数据源健康检查通过；容器内 SIGTERM 时进行中的流完整结束（收到 `[DONE]`）后进程才退出。
+
+## 10. Phase 2 详细设计：多租户、认证与 Admin API（v0.3，已确认）
+
+### 10.1 范围
+
+| 做 | 不做（及原因） |
+|---|---|
+| PG 表 tenants / api_keys / quotas / usage_daily / audit_log，goose 迁移 + `gateway migrate` 子命令 | 多管理员账号、RBAC：本项目重点是高并发能力，管理面用静态 token + 审计日志，局限与升级路径见 §10.6 |
+| API Key 认证中间件：L1 LRU + L2 Redis + PG，负缓存，Pub/Sub 失效 | `last_used_at` 实时更新：每个请求写一次 PG 是热点写，Phase 7 由计量数据推导 |
+| `/v1/models` 与 chat 的模型权限检查 | 限流和配额的执行（Phase 3，本阶段只把限额读进授权快照） |
+| 独立端口的 Admin API：租户、key、配额的增改查，用量查询，审计查询 | 硬删除 key：只能禁用，保证审计和用量数据的外键完整 |
+| testcontainers 集成测试 | — |
+
+### 10.2 API Key 格式与存储
+
+- 格式：`sk-gw-` + base62(32 字节 `crypto/rand`)，随机部分**左补零到固定 43 位**（`⌈256 / log₂62⌉ = 43`），总长 49。固定长度让格式校验很简单：前缀、长度、字符集任一不对直接 401，**不查任何缓存和数据库**。
+- 存储：`key_hash = SHA-256(完整明文)`（BYTEA，唯一索引）；`key_prefix = "sk-gw-" + 随机部分前 8 位`，用于在后台和日志里识别是哪个 key（展示为 `sk-gw-AbCd1234…`）。前 8 位约公开 48 bit，剩余约 208 bit 仍远超暴力破解范围。
+- 明文只在创建接口的响应里出现一次（响应带 `Cache-Control: no-store`），不写日志、不进审计记录（审计里只记 prefix）。
+- **为什么用 SHA-256 而不用 bcrypt / argon2**：
+  1. **威胁模型不同**：慢哈希是为了对抗**低熵密码**的离线字典攻击——人设的密码可能只有 30~40 bit 熵，每次猜测变慢 10⁵ 倍就有意义。我们的 key 是 256 bit 随机数，即使拿到哈希，暴力枚举 2²⁵⁶ 也不可行，加慢没有任何收益。
+  2. **无法按哈希查找**：bcrypt 每条记录有随机盐，同一明文每次哈希结果不同，无法 `WHERE key_hash = $1` 走索引，只能在 token 里额外编码 key ID 再逐条验证。
+  3. **延迟**：bcrypt cost=10 约 50ms CPU。即使有缓存，每次缓存未命中和每个无效 key 都要付这个代价，而且无效 key 恰恰是攻击者可以任意制造的——慢哈希会成为放大 DoS 的工具。
+  4. bcrypt 只处理前 72 字节输入（本例 49 字节不受影响，但这是常见坑）。
+  - 可选加固：用 HMAC-SHA256(服务端 pepper, key) 代替裸 SHA-256，数据库单独泄露时连“验证某个 key 是否有效”都做不到。本项目不做，因为 256 bit 熵已经足够，pepper 还会带来轮换问题。
+- 按哈希查索引的时序侧信道不构成威胁：攻击者即使能逐字节推断出哈希值，也无法从哈希反推出明文。
+
+### 10.3 认证流程与两级缓存
+
+```
+Authorization: Bearer sk-gw-...
+   │ 缺失 ─────────────────────────────────────────────▶ 401 missing_api_key
+   │ 格式不对（前缀/长度/字符集）─────────────────────────▶ 401 invalid_api_key（不查缓存/DB）
+   ▼ h = SHA-256(key)
+ L1  进程内 LRU   正向 TTL 30s / 负向 TTL 10s（两个独立 LRU，容量可配）
+   ▼ miss
+ L2  Redis  {prefix}auth:{h}   正向 TTL 5min / 负向 TTL 10s（值为 "-"）
+   ▼ miss（singleflight：同一个 h 的并发未命中只查一次 PG）
+ L3  PG     api_keys JOIN tenants LEFT JOIN quotas WHERE key_hash = h
+   ▼
+ 授权快照 Principal → 校验状态 → 放入 ctx
+```
+
+- **缓存的是“授权快照”**：key_id、key_prefix、tenant_id、tenant_name、allowed_models、rpm/tpm、日/月配额、key 状态、租户状态、expires_at。状态检查在**取出快照之后**做，而不是把禁用的 key 当成“不存在”：这样禁用、过期、租户停用能返回准确的错误码，过期时间也能精确到秒，不受缓存 TTL 影响。
+- **负缓存 10s**（L1 和 L2 都有）：防止拿随机 key 打穿数据库，L2 的负缓存让多个实例共享。10s 而不是更长，是因为负缓存只防洪峰，不需要长期记住。新建的 key 不会被负缓存误伤，因为没人能提前猜到它。
+- **Redis 不可用**：跳过 L2，直接走 PG（认证的数据源是 PG，不存在 fail-open 问题）。**PG 也不可用**：L1 命中的请求照常通过，未命中的返回 503。
+- **singleflight**：热门 key 的 L1 同时过期时，同一实例上的并发请求只会产生一次 L2/PG 查询。
+
+**失效顺序**（禁用 key、修改限额/模型权限、停用租户时）：
+
+1. **先改 PG**（与审计记录在同一事务内，见 §10.5），提交；
+2. **再删 Redis** `auth:{h}`；
+3. **再 PUBLISH** `{prefix}auth:invalidate`，各实例收到后删 L1。
+
+顺序的理由：每一步执行时，它的下一级必须已经是新值。如果先删缓存再改 PG，删除和提交之间的请求会把旧值重新填回缓存；如果先 PUBLISH 再删 Redis，实例清掉 L1 后可能立刻从 Redis 读回旧值。
+
+仍然存在一个经典的缓存旁路（cache-aside）竞态：某个实例在步骤 1 **之前**从 PG 读到旧值，在步骤 2 **之后**才写入 Redis，结果旧值在 L2 留存最多 5 分钟，还可能被其他实例读进 L1。对策是**延迟双删**：
+
+4. 步骤 3 之后**约 1s**，**异步**（后台 goroutine，不阻塞 Admin 响应）再删一次 Redis，**删除后再发一次 Pub/Sub**——第二次广播是必要的：竞态期间可能已有实例把旧值读进了 L1，只删 Redis 清不掉它们。1s 远大于一次 PG 查询加一次 Redis 写入的耗时（毫秒级），足以覆盖竞态窗口。
+
+**生效延迟（写入文档和 README）**：
+- 正常情况：亚秒级（PUBLISH 到达即生效）。
+- **Pub/Sub 不保证送达**（实例与 Redis 断线期间的消息直接丢失，没有重放）：此时该实例的 L1 继续使用旧快照直到过期，**最坏生效延迟 = L1 TTL = 30s**。
+- 步骤 2 删除 Redis 失败（同步重试 3 次仍失败）：PG 已提交，不回滚。Admin 响应里返回 `"cache_invalidation": "degraded"` 并计数告警，同时交给**后台重试**（指数退避 1s→30s，成功后补发一次 Pub/Sub）。后台重试最多持续一个 L2 TTL（5min）——超过之后旧条目已自然过期，再删没有意义。因此即使 Redis 持续不可用，最坏生效延迟也是 L2 TTL = 5min。
+- 后台任务（延迟双删、失败重试）在优雅关闭时等待完成或随关闭超时取消；进程崩溃时丢失的任务由 TTL 兜底。
+- 实例重连 Redis 后主动清空整个 L1：把“断线丢消息”的最坏情况从 30s 缩短为重连耗时，代价只是一次缓存回源。
+
+**租户停用**：同一事务内更新租户状态，然后查出该租户所有 key 的哈希，pipeline 批量删除 Redis 中的条目，再广播一条 `tenant:<id>` 消息，各实例遍历 L1 删除该租户的条目（O(L1 大小)，停用租户是低频操作，可以接受）。
+
+### 10.4 状态码与模型权限
+
+| 情况 | 状态码 | code |
+|---|---|---|
+| 没有 Authorization 头 / 不是 Bearer | 401 | `missing_api_key` |
+| 格式不对或查不到 | 401 | `invalid_api_key` |
+| key 被禁用 | 401 | `api_key_disabled` |
+| key 已过期 | 401 | `api_key_expired` |
+| 租户被停用（其下所有 key 失效） | 401 | `tenant_disabled` |
+| 别名存在但不在 key 的 allowed_models 中 | 403 | `model_not_allowed` |
+| 别名不存在 | 404 | `model_not_found`（Phase 1 已有） |
+
+- 禁用、过期、租户停用都用 401 而不是 403：从调用方看，这把 key **已经不是有效凭证**，正确的处理是换 key，而不是申请权限。
+- **为什么可以区分具体原因（`api_key_disabled` / `api_key_expired` / `tenant_disabled`）而不统一成 `invalid_api_key`**：key 是 256 位随机串，无法枚举，攻击者不可能靠试探拿到“某个 key 被禁用了”这种回应——能看到具体原因的人本来就持有这个 key，所以不泄露额外信息；同时合法用户可以自己判断是该找管理员续期、还是该换 key，减少排查成本。（对比：用户名 + 密码登录统一返回“用户名或密码错误”，是因为用户名可以枚举。）
+- 403 仅用于“凭证有效、但无权使用这个资源”。403 和 404 的区别会让持有有效 key 的调用方知道某个别名存在；企业内网可以接受。如需隐藏，可以统一返回 404（一行配置），默认不开启。
+- `allowed_models` 是逻辑别名列表；空数组表示无任何权限（显式授权，默认拒绝）。
+- `["*"]` 表示**当前和将来的全部别名**：之后在配置里新增的模型别名会自动对这个 key 开放，不需要逐个修改 key。这是有意的取舍——适合内部平台型的 key；需要严格控制成本的 key 应该列出具体别名，新增昂贵模型时不会被自动放开。授权列表中的别名不要求当前存在（允许先授权、后上线模型）。
+- `/v1/models` 返回 `allowed_models ∩ 当前可用的别名`。
+
+### 10.5 Admin API
+
+**监听与认证**
+- 独立的 `http.Server`，配置 `admin.addr` 默认 `127.0.0.1:8081`。与业务端口共享优雅关闭流程。
+- Docker 中的注意点：容器内如果绑定 `127.0.0.1`，宿主机通过端口映射也访问不到（容器的 loopback 不是宿主机的 loopback）。因此 compose 中容器内设 `GATEWAY_ADMIN__ADDR=:8081`，端口映射写成 `127.0.0.1:8081:8081`，**只在宿主机的 loopback 上暴露**。
+- **端口隔离只是额外的一层，真正的防线是 token**：compose 网络内的其他容器（mockllm、prometheus 等）仍然能直接访问 `gateway:8081`。端口隔离减少的是暴露面（不会被宿主机所在网络扫描到），而不是访问控制；任何能到达 8081 的进程都必须持有 admin token 才能操作。
+- `admin.token` 由配置注入（`${ADMIN_TOKEN}`）。**未配置时不启动 Admin 监听**（fail-safe），长度不足 32 字符时拒绝启动。
+- 比较：两边各取 SHA-256 后用 `crypto/subtle.ConstantTimeCompare` 比较。先哈希是因为 `ConstantTimeCompare` 在两边长度不同时会立即返回，泄露 token 长度。
+- `Authorization: Bearer <admin token>`；失败返回 401，并计数 `gateway_admin_auth_failures_total`。
+
+**接口**
+
+| 方法 | 路径 | 说明 | 审计 action |
+|---|---|---|---|
+| POST | `/admin/tenants` | 创建租户 | `tenant.create` |
+| GET | `/admin/tenants` | 列表 | — |
+| PATCH | `/admin/tenants/{id}` | 修改状态（active/disabled）、名称 | `tenant.update` |
+| POST | `/admin/keys` | 创建 key，**唯一一次返回明文** | `key.create` |
+| GET | `/admin/keys?tenant_id=` | 列表（只有 prefix） | — |
+| GET | `/admin/keys/{id}` | 详情 | — |
+| PATCH | `/admin/keys/{id}` | 修改 name / allowed_models / rpm / tpm / status / expires_at | `key.update` |
+| PUT | `/admin/keys/{id}/quota` | 设置日/月 token 配额 | `key.quota.update` |
+| GET | `/admin/usage?tenant_id=&key_id=&from=&to=` | 查 `usage_daily`（Phase 7 之前为空） | — |
+| GET | `/admin/audit?actor=&target_id=&action=&before_id=&limit=` | 查审计日志（按 id 倒序做游标分页） | — |
+
+错误格式沿用 OpenAI error schema。PATCH 使用 JSON merge 语义（只改出现的字段）。
+
+**审计日志**
+
+- 所有写操作必须带 `X-Admin-Actor`（`^[A-Za-z0-9._@-]{1,64}$`），缺失或不合法返回 400，**不执行修改**。读操作不要求、不审计。
+- **审计与业务修改在同一个 PG 事务里**：
+  ```
+  BEGIN
+    SELECT ... FROM api_keys WHERE id = $1 FOR UPDATE      -- 修改前的值（行锁）
+    UPDATE api_keys SET ... RETURNING ...                  -- 修改后的值
+    INSERT INTO audit_log (actor, action, target, before, after, request_id, ...)
+  COMMIT
+  → 然后按 §10.3 的顺序失效缓存
+  ```
+  - 为什么必须在同一个事务：分两步写时，业务提交后审计写失败，会留下**无人知晓的修改**；先写审计、业务回滚，会留下**虚假的修改记录**。同一事务保证“有修改 ⇔ 有记录”。
+  - 为什么用 `FOR UPDATE`：两个管理员并发修改同一个 key 时，每条审计记录的 before 都是被它覆盖的那个值，before/after 能首尾相连地串起完整历史——这是基于审计记录做回滚的前提。
+- **只允许追加**：`BEFORE UPDATE OR DELETE` 行级触发器 + `BEFORE TRUNCATE` 语句级触发器（TRUNCATE 不触发行级触发器，必须单独加），都直接抛异常，有集成测试覆盖。触发器对表的 owner 同样生效。
+- **触发器的定位：防误操作，不防恶意 DBA**。拥有 owner 或超级用户权限的人可以 `ALTER TABLE ... DISABLE TRIGGER`、`DROP TRIGGER`，或者直接改数据文件。真正防篡改需要（只写文档，不实现）：
+  1. **角色拆分**：迁移用 owner 角色；网关运行时角色对 audit_log 只有 `INSERT, SELECT`；DBA 账号与应用运维账号分离。
+  2. **外部只追加存储**：审计记录异步复制到写入后不可修改的存储（如开启 Object Lock 的 S3、独立的日志系统），或对记录做哈希链（每条记录包含上一条的哈希），篡改任何一条都能被发现。
+- 审计记录内容：`actor`、`action`、`target_type`、`target_id`、`before`/`after`（JSONB，敏感字段只记 prefix）、`request_id`（与访问日志关联）、`remote_addr`、`at`。
+- **价值**（面试时讲三层）：
+  1. **为什么需要**：可追溯（谁在何时把哪个 key 的 TPM 从 X 改成了 Y）、可回滚（before 就是回滚的目标值）、合规（权限和额度变更留痕）。
+  2. **为什么和业务修改同一事务**：见上。
+  3. **局限与升级路径**：见 §10.6。
+
+### 10.6 已知局限：actor 是调用方自报的
+
+- `X-Admin-Actor` **不经过验证**：任何持有 admin token 的人都可以填写任意名字。审计日志能回答“以谁的名义做了什么”，但**不能防抵赖**。适合内部可信环境（少数运维、token 走密钥管理系统分发）。
+- 表结构已经为升级预留：`audit_log.actor` 之外还有 `actor_verified BOOLEAN`，当前恒为 false。
+- 升级路径：
+  1. **每人一个 token**：新增 `admin_tokens(id, actor, token_hash, created_at, revoked_at)`，actor 由 token 推导，`actor_verified = true`，不再读请求头。改动只在 Admin 认证中间件，审计写入逻辑不变。
+  2. **接入 SSO**：Admin API 前面放 oauth2-proxy 之类的身份代理，由它注入经过验证的身份头，网关只信任来自代理的请求（mTLS 或网络隔离）。
+  3. 需要防篡改时：审计日志异步复制到只追加的外部存储（如开启对象锁的 S3），或者对记录做哈希链。
+
+### 10.7 迁移
+
+- 工具：**goose v3**。选它而不是 golang-migrate 的理由：up/down 写在同一个 `.sql` 文件里（`-- +goose Up` / `-- +goose Down`），评审时一目了然；Provider API 原生支持 `embed.FS` 和 Postgres advisory lock（多个进程同时迁移时只有一个在执行）；通过 pgx 的 `database/sql` 驱动连接，不需要 CGO。
+- 文件：`migrations/00001_init.sql`（tenants、api_keys、quotas、usage_daily、audit_log 及触发器），`migrations/embed.go` 中 `//go:embed *.sql` 打包进二进制。后续阶段各自追加迁移文件（Phase 7 的 processed_events、model_prices、batches）。
+- 子命令：`gateway [-config path] migrate up|down|status`；不带子命令时等同于 `serve`。
+- compose：`migrate` 是一次性容器（同一个镜像，`command: [migrate, up]`），`gateway` 依赖它 `condition: service_completed_successfully`。**网关启动时不自动迁移**：多实例同时启动时会并发迁移；而且回滚网关版本时，不应该让旧二进制碰新 schema。
+- 从本阶段起，PG 和 Redis 是网关运行的必需组件，移入默认 profile：默认 = gateway + mockllm + postgres + redis-stack + migrate。不提供“关闭认证”的模式（这种开关很容易被误开到生产上）。基准压测用 L1 命中的 key，认证开销本身也计入网关开销。
+
+### 10.8 测试
+
+- **单元测试**（不需要 Docker）：key 生成与格式校验、Authenticator 的分层查找逻辑（PG 和 Redis 通过接口注入 fake）、状态码映射、admin token 常量时间比较、actor 校验。涉及 Redis 真实行为的部分（TTL、Pub/Sub 送达与断线）不用 miniredis 模拟，统一放到集成测试里用真实 Redis 测。
+- **集成测试**（testcontainers）：文件带 `//go:build integration` 构建标签。`make test` / `make test-race` 只跑单元测试，不需要 Docker；`make test-integration` 加 `-tags integration -p 2` 运行（`-p 2` 限制同时运行的测试进程数，也就限制了同时存在的 PG/Redis 容器套数，适配 7GB 内存的开发机）。
+  - 每个需要容器的包（`internal/store`、`internal/auth`、`internal/admin`）在自己的 `TestMain` 里启动**一套** PG + Redis，供包内所有测试共用。Go 的每个包是独立的测试进程，无法跨包共享容器，所以按包共享；容器启动逻辑放在 `internal/testinfra`。
+  - **PG 隔离：每个测试一个独立 schema**（`CREATE SCHEMA t_<随机>`，在连接参数里设置 `search_path`，在该 schema 中执行全部迁移，`t.Cleanup` 时 `DROP SCHEMA ... CASCADE`）。不用“事务回滚”的原因：被测代码本身会开启并提交事务（审计必须和业务同事务提交），外层包一个永不提交的事务会改变被测行为，也测不到提交后的失效逻辑。
+  - **Redis 隔离**：所有 Redis key **和 Pub/Sub 频道名**都带可配置前缀（`redis.key_prefix`，生产环境用于多个环境共用一个 Redis），每个测试使用随机前缀。频道名也必须带前缀：Pub/Sub 不按 DB 隔离、对整个 Redis 实例广播，不带前缀时并行测试会收到彼此的失效消息，出现偶发的假通过或假失败。
+  - 关键用例：迁移 up/down/up 可重复执行；审计表的 UPDATE/DELETE/TRUNCATE 被拒绝；修改 key 后审计 before/after 正确；业务失败时审计也不写入；禁用 key 后另一个 Authenticator 实例（模拟另一个网关实例）在 Pub/Sub 送达后立即失效；Pub/Sub 断开时 L1 TTL 到期后失效；租户停用后其下所有 key 返回 401 `tenant_disabled`；负缓存期间 PG 查询次数不增加。
+
+### 10.9 新增配置与指标
+
+```yaml
+postgres:
+  dsn: ${PG_DSN:-postgres://gateway:gateway@localhost:5432/gateway?sslmode=disable}
+  max_conns: 20
+redis:
+  addr: ${REDIS_ADDR:-localhost:6379}
+  key_prefix: "gw:"
+  op_timeout: 50ms
+auth:
+  l1_size: 10000
+  l1_ttl: 30s
+  l2_ttl: 5m
+  negative_ttl: 10s
+admin:
+  addr: 127.0.0.1:8081
+  token: ${ADMIN_TOKEN:-}          # 为空则不启动 Admin API
+```
+
+新增指标：`gateway_auth_requests_total{result=ok|missing|invalid|disabled|expired|tenant_disabled|forbidden_model}`、`gateway_auth_cache_lookups_total{layer=l1|l2|db, result=hit|miss|negative}`、`gateway_admin_auth_failures_total`、`gateway_auth_invalidations_total{source=pubsub|reconnect_flush}`。
+
+访问日志增加 `tenant_id`、`key_prefix` 字段：认证中间件在 RequestID 中间件创建的“请求级日志字段容器”里写入这两个值，访问日志在请求结束时读取（访问日志中间件在认证之外层，直接从 ctx 读不到认证结果）。
+
+### 10.10 交付与验证
+
+- 代码：`internal/store`（pgxpool、repository、事务 + 审计）、`internal/auth`（key 生成、Authenticator、缓存、失效订阅）、`internal/admin`（handler、token/actor 中间件）、`migrations/`、`cmd/gateway` 增加 migrate 子命令和第二个监听。
+- `scripts/smoke.sh` 改为先通过 Admin API 创建租户和 key，再用这个 key 跑原来的检查，并新增：无 key 401、禁用后 401（测量生效时间）、模型无权限 403、`/v1/models` 过滤。
+- 提交：Phase 2 一个提交 + tag `phase-2`。
