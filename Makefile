@@ -1,4 +1,4 @@
-.PHONY: tidy test test-race test-integration test-rules dashboards lint run-mock run-gateway migrate up down reset logs smoke
+.PHONY: tidy test test-race test-integration test-rules dashboards lint run-mock run-gateway migrate up down reset reset-all logs smoke
 
 # Extra compose profiles to enable, comma-separated, e.g. make up PROFILES=obs,data
 PROFILES ?=
@@ -50,8 +50,12 @@ up:
 down:
 	COMPOSE_PROFILES='*' docker compose -f deploy/docker-compose.yml down
 
-# Also deletes the volumes: database, Redis state (quotas, cooldowns), Prometheus data and the downloaded embedding model.
-reset:
+# Clean state: delete the data volumes (Postgres, main Redis, Prometheus) but keep the embedding model cache.
+reset: down
+	docker volume rm -f llm-gateway_postgres-data llm-gateway_redis-data llm-gateway_prometheus-data
+
+# Delete every volume, including the embedding model cache (about 470 MB is downloaded again).
+reset-all:
 	COMPOSE_PROFILES='*' docker compose -f deploy/docker-compose.yml down -v
 
 logs:

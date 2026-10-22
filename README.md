@@ -21,8 +21,10 @@ make smoke                 # smoke test: create a tenant and key via the Admin A
 
 # make down keeps the volumes: tenants and keys (Postgres), quota usage, upstream key cooldowns and dedupe state
 # (main Redis, AOF), and Prometheus data all survive the next make up. The response cache (redis-cache) is not persisted.
-make reset                 # start from a clean state: down -v also deletes every volume, including the
-                           # embedding model cache (about 470 MB is downloaded again on the next start)
+make reset                 # start from a clean state: delete the Postgres, Redis and Prometheus volumes,
+                           # keep the downloaded embedding model
+make reset-all             # delete every volume, including the embedding model cache (about 470 MB is
+                           # downloaded again on the next start)
 
 # Override host ports on conflicts: GATEWAY_HOST_PORT / ADMIN_HOST_PORT / MOCK_HOST_PORT / MOCK_B_HOST_PORT /
 # POSTGRES_HOST_PORT / REDIS_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT, for example:
