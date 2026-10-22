@@ -1,28 +1,47 @@
 # llm-gateway
 
-高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 1 —— 项目骨架、OpenAI 兼容接口、流式转发、Mock 上游、指标框架**。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
+高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 2 —— 多租户、API Key 认证、Admin API**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 快速开始
 
 需要 **Go 1.26+**（`go.mod` 的 go 指令，由 prometheus/client_golang 等依赖决定）与 Docker Compose v2。
 
 ```bash
-make tidy          # 拉取依赖并生成 go.sum
-make test-race     # 单元测试 + 竞态检测
+make tidy               # 拉取依赖
+make test-race          # 单元测试 + 竞态检测（不需要 Docker）
+make test-integration   # 集成测试：testcontainers 启动 PG/Redis（需要 Docker）
 
-# 本地运行（两个终端）
-make run-mock
-make run-gateway
-make smoke         # 冒烟测试
-
-# 或者 Docker 启动（后台运行；make logs 查看日志，make down 停止全部）
-make up                    # gateway + mockllm
+# Docker 启动：gateway + mockllm + postgres + redis-stack，migrate 容器先执行迁移
+export ADMIN_TOKEN=$(openssl rand -hex 32)   # 不设置则不启动 Admin API
+make up                    # 后台运行；make logs 查看日志，make down 停止全部
 make up PROFILES=obs       # 再加 Prometheus(:9090) + Grafana(:3000)
-# 宿主机端口冲突时可覆盖：MOCK_HOST_PORT / GATEWAY_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT
-MOCK_HOST_PORT=19000 make up PROFILES=obs && MOCK=http://localhost:19000 make smoke
+make smoke                 # 冒烟测试：通过 Admin API 建租户和 key，再验证认证、流式、故障注入等
+
+# 宿主机端口冲突时可覆盖：GATEWAY_HOST_PORT / ADMIN_HOST_PORT / MOCK_HOST_PORT / POSTGRES_HOST_PORT /
+# REDIS_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT，例如：
+MOCK_HOST_PORT=19000 REDIS_HOST_PORT=16379 make up && MOCK=http://localhost:19000 make smoke
 ```
 
-指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_inflight_requests`、Go runtime 指标）。
+本地直接运行（PG/Redis 用 compose 起的）：`make migrate && make run-gateway`，另一个终端 `make run-mock`。
+
+## 使用
+
+```bash
+# 1. 管理员创建租户和 key（Admin API 只监听 127.0.0.1:8081；写操作必须带 X-Admin-Actor）
+A=(-H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Admin-Actor: alice")
+curl -s "${A[@]}" localhost:8081/admin/tenants -d '{"name":"acme"}'
+curl -s "${A[@]}" localhost:8081/admin/keys -d '{"tenant_id":"<id>","name":"ci","allowed_models":["*"],"rpm_limit":60,"tpm_limit":100000}'
+#    响应中的 api_key 只出现这一次
+
+# 2. 任何 OpenAI SDK 改 base_url 即可接入
+curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer sk-gw-..." \
+  -d '{"model":"mock-chat","messages":[{"role":"user","content":"hi"}]}'
+```
+
+Admin API：`/admin/tenants`、`/admin/keys`、`/admin/keys/{id}/quota`、`/admin/usage`、`/admin/audit`，详见 DESIGN.md §10.5。
+禁用 key 后亚秒级生效；Pub/Sub 消息丢失时最坏 30s（L1 TTL），Redis 删除失败时最坏 5min（L2 TTL），见 §10.3。
+
+指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_auth_*`、`gateway_inflight_requests`、Go runtime 指标）。
 
 接入真实上游：`export DEEPSEEK_API_KEY=...` 后启动，模型名使用 `chat-default`。
 
@@ -30,7 +49,7 @@ MOCK_HOST_PORT=19000 make up PROFILES=obs && MOCK=http://localhost:19000 make sm
 
 | 路径 | 说明 |
 |---|---|
-| `cmd/gateway` | 网关入口：加载配置、组装依赖、信号处理 |
+| `cmd/gateway` | 网关入口：`serve`（默认）与 `migrate up/down/status` 子命令 |
 | `cmd/mockllm` | 模拟上游（延迟、错误率、429、挂起均可配置，运行时可改） |
 | `internal/openai` | OpenAI 协议类型；未知字段透传；统一错误格式 |
 | `internal/provider` | Provider/Stream 接口、错误分类、注册表 |
@@ -41,3 +60,8 @@ MOCK_HOST_PORT=19000 make up PROFILES=obs && MOCK=http://localhost:19000 make sm
 | `internal/observability` | slog 日志、request_id、Prometheus 指标（全部指标集中定义） |
 | `deploy/` | Dockerfile、compose（按 profile 分组）、Prometheus 与 Grafana provisioning |
 | `internal/config` | YAML + 环境变量 |
+| `internal/auth` | API Key 生成与校验、L1/L2 认证缓存、Pub/Sub 失效、延迟双删 |
+| `internal/admin` | Admin API：静态 token、X-Admin-Actor、审计 |
+| `internal/store` | PostgreSQL 访问层（pgx）、事务内审计、goose 迁移 |
+| `internal/testinfra` | 集成测试用的 testcontainers（每个测试独立 schema / Redis 前缀） |
+| `migrations/` | goose SQL 迁移，embed 进二进制 |

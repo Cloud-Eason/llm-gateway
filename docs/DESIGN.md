@@ -699,6 +699,12 @@ cache:
 - 提交：`cd33d0c`，tag `phase-1`。
 - 验证：`make test-race` 全部通过；`make up PROFILES=obs` 后 `scripts/smoke.sh` 6 项检查通过，Prometheus target 为 up，Grafana 数据源健康检查通过；容器内 SIGTERM 时进行中的流完整结束（收到 `[DONE]`）后进程才退出。
 
+**Phase 2（已完成，tag `phase-2`）**
+- 按 §10 实现：goose 迁移（`gateway migrate`，compose 一次性容器）、`internal/store`（事务内审计、`FOR UPDATE`、无变化不写审计）、`internal/auth`（固定 49 位 key、L1/L2/PG + singleflight、负缓存、Pub/Sub 失效、重连清空 L1、延迟双删、失败后台重试）、`internal/admin`（独立监听、常量时间比较、X-Admin-Actor）、`/v1/models` 过滤与 403。
+- 访问日志增加 `tenant_id`、`key_prefix`；新增 `gateway_auth_*`、`gateway_admin_auth_failures_total` 指标。
+- 验证：`make test-race` 与 `make test-integration`（store 7 / auth 5 / admin 2，共 14 个集成用例）全部通过；compose 起栈后 `scripts/smoke.sh` 通过，包括 401/403、`/v1/models` 过滤、禁用 key 生效（单实例 13ms；跨实例的 Pub/Sub 送达由集成测试覆盖，亚秒级）、审计记录。
+- 与设计的出入：无。实现中确认的细节——go-redis 重连后会通过 `ChannelWithSubscriptions` 投递新的 subscribe 确认，用 `CLIENT KILL TYPE pubsub` 在集成测试中验证了“重连即清空 L1”。
+
 ## 10. Phase 2 详细设计：多租户、认证与 Admin API（v0.3，已确认）
 
 ### 10.1 范围
