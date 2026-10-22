@@ -1596,6 +1596,22 @@ Findings:
 - Output is a table: for each distribution, exact hit rate / semantic hit rate / total hit rate / latency of hits vs misses, with the note that "the hit rate of real traffic has to be observed in production; replay results only show that the mechanism works as intended".
 - These results feed the Phase 8 load-test report (scenario 5); any numbers on a resume can only come from measurements here.
 
+**Embedding latency under load** (`go run ./tools/cachereplay`, report `tools/cachereplay/results/embedding_latency_intfloat_multilingual-e5-small.md`): multilingual-e5-small on text-embeddings-inference 1.8.3, CPU only, on the 4-vCPU development machine (Ryzen 7 6800H under WSL2, shared with the client); one self-built question per request (mean 72 characters) through the gateway's own TEI client; 1,000 measured requests per run.
+
+| Open loop (Poisson arrivals) | P50 | P99 | Over the 150ms budget |
+|---:|---:|---:|---:|
+| 20 req/s | 15.5ms | 59.8ms | 0.1% |
+| 40 req/s | 21.9ms | 96.7ms | 0% |
+| 50 req/s | 28.8ms | 139.8ms | 0.7% |
+| 60 req/s | 48.2ms | 196.2ms | 6.0% |
+| 70 req/s | 91.7ms | 278.3ms | 31.5% |
+| 80 req/s | 149.8ms | 402.5ms | 49.9% |
+
+- A single request takes about 15ms (P99 about 40ms). Throughput saturates at **about 90 embeddings/s** (closed loop with 16–32 in flight); past that, added latency is queueing.
+- **On this machine the 150ms budget holds up to about 50 semantic lookups per second** (P99 140ms). From about 60/s, a growing share of lookups time out and fall back to a miss, as designed; near saturation the latency varies widely between runs (a repeat at 80/s had P50 480ms).
+- Only requests that reach the semantic layer call the embedding service (eligible, exact-cache miss, language not skipped), so the gateway request rate it supports is higher than this by the inverse of that share.
+- Open question, **proposed, not yet implemented**: under overload, timed-out lookups may still be computed by the embedding service (not verified), keeping it saturated. A gateway-side cap on embedding calls in flight (for example 8, the batch size; when full, skip the semantic cache at once, counted as `skipped`) would bound the queue and keep the lookups that are sent within budget.
+
 ### 16.12 Metrics
 
 | Metric | Description |
