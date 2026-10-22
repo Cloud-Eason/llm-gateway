@@ -19,6 +19,11 @@ make up                    # run in the background; make logs to view logs, make
 make up PROFILES=obs       # additionally start Prometheus (:9090) + Grafana (:3000)
 make smoke                 # smoke test: create a tenant and key via the Admin API, then verify auth, streaming, fault injection, etc.
 
+# make down keeps the volumes: tenants and keys (Postgres), quota usage, upstream key cooldowns and dedupe state
+# (main Redis, AOF), and Prometheus data all survive the next make up. The response cache (redis-cache) is not persisted.
+make reset                 # start from a clean state: down -v also deletes every volume, including the
+                           # embedding model cache (about 470 MB is downloaded again on the next start)
+
 # Override host ports on conflicts: GATEWAY_HOST_PORT / ADMIN_HOST_PORT / MOCK_HOST_PORT / MOCK_B_HOST_PORT /
 # POSTGRES_HOST_PORT / REDIS_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT, for example:
 MOCK_HOST_PORT=19000 MOCK_B_HOST_PORT=19001 REDIS_HOST_PORT=16379 make up

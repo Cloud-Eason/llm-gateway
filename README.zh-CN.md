@@ -19,6 +19,11 @@ make up                    # 后台运行；make logs 查看日志，make down �
 make up PROFILES=obs       # 再加 Prometheus(:9090) + Grafana(:3000)
 make smoke                 # 冒烟测试：通过 Admin API 建租户和 key，再验证认证、流式、故障注入等
 
+# make down 保留数据卷：租户和 key（Postgres）、配额用量、上游 key 冷却和去重状态（主 Redis，AOF）、
+# Prometheus 数据，下次 make up 都会延续。响应缓存（redis-cache）不持久化。
+make reset                 # 从干净状态开始：down -v 会删除所有数据卷，
+                           # 包括 embedding 模型缓存（下次启动需重新下载约 470MB）
+
 # 宿主机端口冲突时可覆盖：GATEWAY_HOST_PORT / ADMIN_HOST_PORT / MOCK_HOST_PORT / MOCK_B_HOST_PORT /
 # POSTGRES_HOST_PORT / REDIS_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT，例如：
 MOCK_HOST_PORT=19000 MOCK_B_HOST_PORT=19001 REDIS_HOST_PORT=16379 make up

@@ -1,4 +1,4 @@
-.PHONY: tidy test test-race test-integration test-rules dashboards lint run-mock run-gateway migrate up down logs smoke
+.PHONY: tidy test test-race test-integration test-rules dashboards lint run-mock run-gateway migrate up down reset logs smoke
 
 # Extra compose profiles to enable, comma-separated, e.g. make up PROFILES=obs,data
 PROFILES ?=
@@ -49,6 +49,10 @@ up:
 # down always includes every profile, to avoid leftover containers
 down:
 	COMPOSE_PROFILES='*' docker compose -f deploy/docker-compose.yml down
+
+# Also deletes the volumes: database, Redis state (quotas, cooldowns), Prometheus data and the downloaded embedding model.
+reset:
+	COMPOSE_PROFILES='*' docker compose -f deploy/docker-compose.yml down -v
 
 logs:
 	$(COMPOSE) logs -f

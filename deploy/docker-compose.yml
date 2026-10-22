@@ -59,6 +59,7 @@ services:
     image: redis/redis-stack-server:7.4.0-v6
     environment:
       REDIS_ARGS: "--maxmemory-policy noeviction --appendonly yes"
+    volumes: [redis-data:/data]   # AOF lives here: quotas, key cooldowns and dedupe state survive `down` (`down -v` resets them)
     ports: ["127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -159,4 +160,5 @@ services:
 volumes:
   prometheus-data:
   postgres-data:
+  redis-data:
   embedding-models:
