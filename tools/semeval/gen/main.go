@@ -9,6 +9,7 @@
 //	go run ./tools/semeval/gen -out tools/semeval/data               # generate anchors.jsonl + report + review sample
 //	go run ./tools/semeval/gen -out tools/semeval/data -topics 1     # pilot run on the first topic (cost check)
 //	go run ./tools/semeval/gen -out tools/semeval/data -sample 200   # only rewrite the review sample
+//	go run ./tools/semeval/gen -out tools/semeval/data -regen number,time_unit   # regenerate the hard negatives of some categories
 //
 // The prompts are in this file and are committed together with the dataset.
 package main
@@ -37,7 +38,7 @@ import (
 // element differs, so the correct answer differs.
 var Categories = map[string]string{
 	"entity":    "a different entity: replace a place, person, product, brand, organization, language or similar with another one (e.g. \"How long is the train ride from Boston to New York?\" -> \"How long is the train ride from Boston to Philadelphia?\")",
-	"number":    "a different number: replace one number written in digits (a quantity, price, budget, age, size, version or other value) with a different number (e.g. \"Best laptop for programming under $800?\" -> \"Best laptop for programming under $2,000?\")",
+	"number":    "a different number: replace one number written in digits (a quantity, price, budget, age, size, version or other value; not a year, date or time of day, which belong to time_unit) with a different number (e.g. \"Best laptop for programming under $800?\" -> \"Best laptop for programming under $2,000?\")",
 	"time_unit": "a different time, unit or range: change a date, duration, season, unit of measure, or lower/upper bound (e.g. \"Can I return shoes within 14 days?\" -> \"Can I return shoes within 90 days?\"; \"in miles\" -> \"in kilometers\")",
 }
 
@@ -67,6 +68,7 @@ Output JSON only, in this format:
 type HardNeg struct {
 	Category string `json:"category"`
 	Text     string `json:"text"`
+	Answer   string `json:"answer,omitempty"` // the generator's short answer to Text (regenerated categories only, for auditing)
 }
 
 // Anchor is one anchor question with its paraphrases and hard negatives.
@@ -76,6 +78,7 @@ type Anchor struct {
 	Lang          string    `json:"lang"`
 	Split         string    `json:"split"` // tune | test
 	Text          string    `json:"anchor"`
+	Answer        string    `json:"anchor_answer,omitempty"`
 	Paraphrases   []string  `json:"paraphrases"`
 	HardNegatives []HardNeg `json:"hard_negatives"`
 }
@@ -150,6 +153,7 @@ func main() {
 	perTopic := flag.Int("anchors", 26, "anchors per topic")
 	nTopics := flag.Int("topics", len(Topics), "use only the first n topics (pilot runs)")
 	sample := flag.Int("sample", 0, "only (re)write the human review sample of this many pairs")
+	regen := flag.String("regen", "", "comma-separated categories whose hard negatives are regenerated for the existing anchors")
 	concurrency := flag.Int("concurrency", 6, "parallel requests")
 	flag.Parse()
 
@@ -166,7 +170,7 @@ func main() {
 		if err != nil {
 			fail(err)
 		}
-		if err := writeSample(filepath.Join(*out, "review_sample.md"), anchors, *sample); err != nil {
+		if err := writeSample(filepath.Join(*out, "review_sample.md"), anchors, *sample, nil); err != nil {
 			fail(err)
 		}
 		return
@@ -175,6 +179,12 @@ func main() {
 		fail(errors.New("DEEPSEEK_API_KEY is not set"))
 	}
 	c := &client{url: "https://api.deepseek.com", key: key, model: "deepseek-flash", http: &http.Client{Timeout: 5 * time.Minute}}
+	if *regen != "" {
+		if err := runRegen(c, *out, strings.Split(*regen, ","), *concurrency); err != nil {
+			fail(err)
+		}
+		return
+	}
 
 	var catList strings.Builder
 	for _, k := range sortedKeys(Categories) {
@@ -224,7 +234,7 @@ func main() {
 	if err := writeReport(filepath.Join(*out, "generation_report.md"), report); err != nil {
 		fail(err)
 	}
-	if err := writeSample(filepath.Join(*out, "review_sample.md"), final, 200); err != nil {
+	if err := writeSample(filepath.Join(*out, "review_sample.md"), final, 200, nil); err != nil {
 		fail(err)
 	}
 	fmt.Fprintf(os.Stderr, "anchors=%d failed requests=%d usage=%+v\n", len(final), len(failed), c.usage)
@@ -484,7 +494,8 @@ func fmtCounts(m map[string]int) string {
 
 // writeSample writes a stratified random sample for human review: a paraphrase must have exactly the
 // same meaning and answer; a hard negative must have a different answer.
-func writeSample(path string, anchors []Anchor, n int) error {
+// Only limits the sample to these categories ("paraphrase" or hard-negative categories); nil means all.
+func writeSample(path string, anchors []Anchor, n int, only []string) error {
 	r := rand.New(rand.NewPCG(20261022, 6))
 	type row struct{ cat, a, b, id string }
 	byCat := map[string][]row{}
@@ -496,6 +507,13 @@ func writeSample(path string, anchors []Anchor, n int) error {
 			byCat[hn.Category] = append(byCat[hn.Category], row{hn.Category, a.Text, hn.Text, a.ID})
 		}
 	}
+	if only != nil {
+		for c := range byCat {
+			if !slices.Contains(only, c) {
+				delete(byCat, c)
+			}
+		}
+	}
 	cats := sortedKeys(byCat)
 	if len(cats) == 0 {
 		return errors.New("no pairs to sample")
@@ -503,8 +521,8 @@ func writeSample(path string, anchors []Anchor, n int) error {
 	per := n / len(cats)
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Human review sample (%d pairs, stratified by category, fixed seed)\n\n", per*len(cats))
-	b.WriteString("Fill in the Verdict column: ✅ label correct / ❌ label wrong (the paraphrase actually means something different, " +
-		"or the hard negative actually has the same answer) / ❓ unsure.\n\n")
+	b.WriteString("Fill in the Verdict column: ok (label correct) / wrong (the paraphrase actually means something different, " +
+		"or the hard negative actually has the same answer) / unsure.\n\n")
 	for _, c := range cats {
 		rows := byCat[c]
 		r.Shuffle(len(rows), func(i, j int) { rows[i], rows[j] = rows[j], rows[i] })

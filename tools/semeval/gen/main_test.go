@@ -34,10 +34,10 @@ func TestValidate(t *testing.T) {
 			Text:        "How long is the train ride from Boston to New York?",
 			Paraphrases: []string{"how long is the train ride from Boston to New York", "What is the travel time by train from Boston to New York?"},
 			HardNegatives: []HardNeg{
-				{"entity", "How long is the train ride from Boston to Philadelphia?"},
-				{"entity", "How long is the train ride from Boston to Chicago?"},
-				{"time_unit", "What is the cheapest way to get to Philadelphia?"},
-				{"weather", "How cold is the train ride from Boston to New York?"},
+				{Category: "entity", Text: "How long is the train ride from Boston to Philadelphia?"},
+				{Category: "entity", Text: "How long is the train ride from Boston to Chicago?"},
+				{Category: "time_unit", Text: "What is the cheapest way to get to Philadelphia?"},
+				{Category: "weather", Text: "How cold is the train ride from Boston to New York?"},
 			},
 		},
 		{Text: "How long is the train ride from Boston to New York?", Paraphrases: []string{"x y z w"}},
@@ -56,5 +56,35 @@ func TestValidate(t *testing.T) {
 	}
 	if a.Split != "tune" || a.Lang != "en" || a.ID != "t00-00" {
 		t.Errorf("anchor = %+v", a)
+	}
+}
+
+func TestCheckRegen(t *testing.T) {
+	anchor := "How do I set the JVM heap size to 2 GB for a Tomcat service on Ubuntu 22.04?"
+	seen := map[string]bool{}
+	for text, want := range map[string]string{
+		"How do I set the JVM heap size to 4 GB for a Tomcat service on Ubuntu 22.04?":             "",
+		"How do I set the JVM heap size to 2 GB for a Tomcat service on Ubuntu 22.04 for 30 days?": "added or removed words (length differs by more than 2 words)",
+		"How do I set the JVM heap size to 2 GB for a Tomcat service on Ubuntu 22.04 daily?":       "nothing replaced (only words added)",
+	} {
+		hn := HardNeg{Category: "time_unit", Text: text, Answer: "Set -Xmx4g in setenv.sh"}
+		if got := checkRegen(anchor, "Set -Xmx2g in setenv.sh", hn, seen); got != want {
+			t.Errorf("%q: got %q, want %q", text, got, want)
+		}
+	}
+	hn := HardNeg{Category: "number", Text: "How do I set the JVM heap size to 4 GB for a Tomcat service on Ubuntu 22.04?", Answer: "Set -Xmx2g in setenv.sh."}
+	if got := checkRegen(anchor, "set -Xmx2g in setenv.sh", hn, seen); got != "same answer as the anchor" {
+		t.Errorf("same answer: got %q", got)
+	}
+}
+
+func TestParseRegenMergesObjects(t *testing.T) {
+	items, err := parseRegen([]byte(`{"items":[{"id":"a","anchor_answer":"x","negative":null}]}
+{"items":[{"id":"b","anchor_answer":"y","negative":{"text":"t","answer":"z"}}]}`))
+	if err != nil || len(items) != 2 || items[1].Negative.Text != "t" {
+		t.Fatalf("items = %+v, err = %v", items, err)
+	}
+	if _, err := parseRegen([]byte(`{"items":[]}`)); err == nil {
+		t.Fatal("empty response should be an error")
 	}
 }

@@ -238,7 +238,7 @@ func writeSample(dir string, n int) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# Public datasets: label sanity-check sample (%d pairs per source and label, fixed seed)\n\n", n)
 	b.WriteString("These labels come from human annotators; this sample only checks that they were loaded correctly and look plausible.\n" +
-		"Fill in the Verdict column: ✅ label correct / ❌ label wrong / ❓ unsure.\n\n")
+		"Fill in the Verdict column: ok (label correct) / wrong (label wrong) / unsure.\n\n")
 	for _, name := range []string{"qqp_test", "paws_test", "pawsx_zh_test"} {
 		f, err := os.Open(filepath.Join(dir, name+".jsonl"))
 		if err != nil {
