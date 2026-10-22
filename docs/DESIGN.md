@@ -1,4 +1,4 @@
-# LLM Gateway 设计文档（v0.5，已确认）
+# LLM Gateway 设计文档（v0.6，已确认）
 
 > 本文档是写代码之前的设计基线：整体架构、核心接口、数据模型、关键设计取舍。
 > 确认后各 Phase 按此实现；实现中如有偏离，回到这里更新。
@@ -1263,3 +1263,114 @@ models:
 ### 14.8 交付与提交
 
 `internal/resilience`（熔断器、退避、重试预算）、`internal/provider` 的 Key 池、`internal/router` 的编排、handler 改为调用编排、配置、指标、compose 第二个 mock；按模块分几次提交，最后打 tag `phase-4`。
+
+## 15. Phase 5 详细设计：指标、SLO 告警与 Dashboard（v0.6，已确认）
+
+### 15.1 直方图分桶
+
+默认分桶（5ms ~ 10s）对这个网关两头都不合适：完整的 LLM 请求经常超过 10s（推理模式、长输出，别名超时到 360s），超过 10s 的全部挤在 +Inf；而网关自身开销通常在毫秒以下，5ms 以下没有任何分辨率。因此三类耗时分别设计：
+
+| 指标 | 分桶（秒） | 设计依据 |
+|---|---|---|
+| `llm_request_duration_seconds` 总耗时 | 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600 | 覆盖到 10 分钟（别名超时 360s 之上留余量）；秒级以上按 ~2 倍递增 |
+| `llm_time_to_first_token_seconds` / `llm_time_to_first_content_token_seconds` | 0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 20, 30, 60 | 实测 TTFT 在 300~450ms（§13.1），这一段桶最密；覆盖到 TTFT 超时上限（30s）之上的 1 分钟 |
+| `gateway_processing_seconds` 网关处理开销 | 0.0001, 0.0002, 0.0003, 0.0005, 0.00075, 0.001, 0.0015, 0.002, 0.003, 0.004, 0.005, 0.0075, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1 | 正常路径是亚毫秒（L1 认证 + 一次 Redis Lua ≈ 0.5ms，§11 实测）：下限 0.1ms，**0.1ms ~ 5ms 之间加密**，压测报告里“网关自身增加的延迟”需要这一段的分辨率；50ms 是 SLO 阈值 |
+| `gateway_resilience_wait_seconds` 容错等待 | 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5 | 上游名额排队最多 2s、单次退避最多 2s（cap） |
+
+- 分位数由 `histogram_quantile` 在桶内线性插值得到，**误差上限是所在桶的宽度**，所以桶边界放在 SLO 阈值上（TTFT 的 1s / 3s、开销的 50ms 都是桶边界），SLO 判定本身不受插值误差影响。
+- 标签基数：总耗时 `{model, provider, stream}`、TTFT `{model, provider}`、处理开销 `{model, stream}`、容错等待 `{model, kind}`；桶数 × 别名数 × provider 数，远低于需要担心的量级。
+- 不使用 Prometheus 原生直方图：经典直方图在 promtool 规则测试、Grafana 和各种查询工具中的支持最一致，桶是确定的，便于把 SLO 阈值对齐到桶边界。
+
+### 15.2 新增指标
+
+| 指标 | 类型 | 说明 |
+|---|---|---|
+| `gateway_processing_seconds{model, stream}` | histogram | **网关处理开销 = 总耗时 − 上游耗时 − 容错等待**，只含网关自身的处理（认证、限流、token 估算、路由与编排、序列化）。**用于 SLO 和压测报告中的“网关自身增加的延迟”**：上游故障时它不会变大，只反映处理效率。上游耗时是所有尝试打开连接的墙钟时间之和（流式算到流结束）；流式请求里“向客户端写数据”与“读上游”交替进行，写入时间被计入上游耗时——慢客户端由 `stream_write_timeout` 单独约束。 |
+| `gateway_resilience_wait_seconds{model, kind}` | histogram | **容错等待**，`kind` = `upstream_queue`（上游速率/并发名额的排队等待）或 `retry_backoff`（重试前的退避）。每个请求按 kind 各记录一次总和（为 0 时不记录）。放在容错面板：它变大说明上游在限流或故障，而不是网关变慢。 |
+| `llm_time_to_first_content_token_seconds{model, provider}` | histogram | 从收到请求到第一个**正文** chunk（`delta.content` 或 `delta.tool_calls` 非空）写给客户端的时间。与 TTFT 的区别：TTFT 包含角色 chunk 与推理 chunk（`reasoning_content`），反映上游是否活着；首个正文 token 反映用户什么时候开始看到回答（§13.1 实测思考模式下晚 100~480ms）。 |
+| `llm_requests_recovered_total{model, mechanism}` | counter | 成功、但经历过至少一次失败尝试的请求，`mechanism` = `key_switch` / `retry` / `fallback`（取最终生效的那一种）。这些请求**不算错误**，但单独展示上游的真实健康度。 |
+| `llm_upstream_balance{provider, key_id, currency}`、`llm_upstream_available{provider, key_id}`、`llm_upstream_balance_alert_threshold{provider}` | gauge | 对配置了余额接口的 provider，每个上游 key 每 5 分钟轮询一次（DeepSeek `/user/balance`，§14.2 约定余额只用于告警）。**key 只以 key id 出现在标签里**，secret 不出现在任何指标和日志中。告警阈值来自配置（`providers[].balance.alert_below`），以 gauge 形式导出，告警规则与它比较——改阈值只需改网关配置，不需要改告警规则。轮询失败时保持上次的值并计数 `llm_upstream_balance_poll_failures_total{provider, key_id}`。 |
+
+### 15.3 错误率（可用性 SLI）的定义
+
+```
+错误 = 网关返回 5xx 的请求（含流已开始后以 SSE error 事件结束的请求，指标中记为对应的 5xx）
+总数 = 全部 chat 请求 − 429（限流/配额拒绝）− 499（客户端主动断开）
+SLI  = 1 − 错误 / 总数
+```
+
+- **5xx 算错误**：502（上游错误）、503（全部目标不可用、Redis fail-closed）、504（超时）都是服务没能完成本应完成的请求。
+- **用户的 429 不算错误，也不进分母**：它是正确执行了限流策略；放进分母会让一个被限流、疯狂重试的 key 把可用性“刷高”。
+- **499 不进分母**：客户端主动放弃，不能算成功，也不是服务的失败。
+- **其他 4xx（400/401/403/404）算成功**：网关正确地拒绝了无效请求。
+- **上游失败但被换 key、重试或 fallback 救回的请求算成功**，但通过 `llm_requests_recovered_total` 与 `llm_upstream_attempts_total{outcome!="ok"}` 单独展示：用户没有感知到失败，但上游在变差，这是熔断和容量规划的早期信号。
+- 因此**可用性 SLO 统计的是网关最终没能救回的失败**：它衡量的是网关的容错能力（上游失败时能否通过换 key、重试、fallback 完成请求），而不是上游本身的可用性；上游可用性看 `llm_upstream_attempts_total` 的失败比例。
+
+### 15.4 SLO 与多窗口、多燃烧率告警
+
+**SLO（初始值，Phase 8 压测和运行一段时间后校准）**：
+
+| SLO | 目标 | 窗口 |
+|---|---|---|
+| 可用性 | 99.5%（错误预算 0.5%） | 30 天 |
+| 网关处理开销 | 99% 的请求 `gateway_processing_seconds` < 50ms | 30 天 |
+| 流式 TTFT | 95% 的流式请求 TTFT < 3s | 30 天（依赖上游，只发工单级告警） |
+
+**燃烧率**：`燃烧率 = 窗口内错误率 ÷ (1 − SLO)`。燃烧率 1 表示正好在 30 天内用完错误预算。按 Google SRE Workbook 第 5 章的推荐组合：
+
+| 级别 | 长窗口 | 短窗口 | 燃烧率 | 含义 |
+|---|---|---|---|---|
+| page | 1h | 5m | 14.4 | 1 小时内消耗 2% 的月度预算 |
+| page | 6h | 30m | 6 | 6 小时内消耗 5% 的月度预算 |
+| ticket | 1d | 2h | 3 | 1 天内消耗 10% |
+| ticket | 3d | 6h | 1 | 3 天内消耗 10%，按这个速度月底会超 |
+
+- **为什么要两个窗口**：只看长窗口，故障恢复后告警还会持续很久（长窗口里还留着故障期的错误）；只看短窗口，短暂的抖动就会误报。两个窗口**同时**超过阈值才告警：长窗口保证“确实消耗了足够多的预算”，短窗口保证“现在仍在发生”，恢复后几分钟内告警就会消失。
+- 错误率先用**记录规则**按窗口预先计算（`slo:availability_errors:ratio_rate5m` … `ratio_rate3d`），告警规则只做比较，查询便宜且两组规则共用。
+- 网关处理开销 SLO 用同样的方式（“慢请求”= 处理开销 ≥ 50ms），只配置 ticket 级。它不包含容错等待，上游故障时不会误触发。
+
+**其他告警**：
+
+| 告警 | 条件 | 级别 | 说明 |
+|---|---|---|---|
+| `GatewayErrorBudgetBurn` | 上表四组 | page / ticket | |
+| `CircuitBreakerOpen` | `max by (provider, model) (llm_circuit_breaker_state) == 2` 持续 1m | warning | 状态在每个实例本地，取各实例最大值 |
+| `UpstreamAllKeysCoolingDown` | `max by (provider) (llm_upstream_keys_available) == 0` **且** `sum by (provider) (rate(llm_upstream_attempts_total{outcome="skip_no_key"}[5m])) > 0`，持续 1m | critical | 只看 gauge 会误报：gauge 只在选 key 时更新，没有流量时会一直停在 0；加上“确实有请求因无 key 被跳过”的条件 |
+| `RateLimiterRedisDegraded` | `max (llm_ratelimit_degraded) == 1` 持续 2m | warning | 限流退化为本地 1/N，精度下降；配额执行放宽（§11.6） |
+| `UpstreamBalanceLow` | `llm_upstream_balance < on (provider) group_left llm_upstream_balance_alert_threshold` 或 `llm_upstream_available == 0` | warning | 阈值来自网关配置（gauge），见 §15.2 |
+| `GatewayDown` | `up{job="gateway"} == 0` 持续 1m | critical | |
+
+- compose 中不部署 Alertmanager 与通知渠道：告警在 Prometheus 的 Alerts 页面和 Grafana 中可见；接入 Alertmanager 只需要在 `prometheus.yml` 加 `alerting` 配置。
+
+### 15.5 规则测试
+
+- 规则文件：`deploy/prometheus/rules/slo.yml`（记录规则 + 燃烧率告警）、`deploy/prometheus/rules/alerts.yml`（其余告警）。
+- 测试文件：`deploy/prometheus/tests/*.yml`，用 `promtool test rules`。用 `input_series` 构造时间序列，`alert_rule_test` 断言在某个时刻**会**或**不会**触发、触发时的标签：
+  - 快速燃烧：错误率 20%（燃烧率 40）持续 10 分钟 → 1h/5m 组触发 page；
+  - 短暂抖动：错误率 20% 只持续 3 分钟 → 不触发（短窗口过后长窗口未达阈值）；
+  - 恢复：故障结束 10 分钟后 → page 告警消失（短窗口回落）；
+  - 慢速燃烧：错误率 1%（燃烧率 2）持续 1 天 → 只触发 ticket，不触发 page；
+  - 429 与 499 不影响 SLI：大量 429 时错误率不变；
+  - 熔断器打开不足 1 分钟不告警；全部 key 冷却但没有流量时不告警。
+- 运行：`make test-rules` 用 `prom/prometheus` 镜像里的 `promtool`（`promtool check rules` + `promtool test rules`），不需要本机安装。
+
+### 15.6 Dashboard（配置即代码）
+
+- 一个 dashboard “LLM Gateway”，JSON 文件 `deploy/grafana/dashboards/llm-gateway.json`，随 compose 自动加载（Phase 1 已配好 provisioning，`allowUiUpdates: false`）。
+- JSON 由 `tools/dashgen`（Go）生成：面板用代码描述，统一的单位、颜色和布局；`make dashboards` 重新生成；单元测试断言**已提交的 JSON 与生成结果一致**（防止有人只改了 JSON 或只改了生成器），并且每个面板的 PromQL 都能被 Prometheus 的解析器解析。
+- 变量：`model`、`provider`（来自 `llm_requests_total` 的标签值）、`tenant`（来自 `llm_cost_usd_total`，只作用于成本面板——其他指标没有 tenant 标签，§5.8 的基数约束）。
+- 面板分四组：
+
+| 组 | 面板 |
+|---|---|
+| 总览 | QPS（按状态码）、可用性 SLI 与剩余错误预算、P50/P95/P99 总耗时、TTFT 与首个正文 token 的 P95、网关处理开销 P50/P99、进行中请求数、goroutine 数 |
+| 成本 | 按模型的 token 速率（prompt / completion）、按模型和租户的费用（`llm_cost_usd_total`，Phase 7 开始有数据；租户多时改由 PG 的 `usage_daily` 提供，§5.8） |
+| 缓存 | 占位（Phase 6）：命中率趋势、按层（exact / semantic）的命中数 |
+| 容错 | 熔断器状态时间线、fallback 速率（from → to）、被救回的请求（按 mechanism）、**容错等待 P95（按 kind）**、上游尝试按结果、key 冷却与可用 key 数、限流拒绝按维度、Redis 降级状态与 Redis 延迟 P99、上游余额 |
+
+### 15.7 测试与交付
+
+- 单元测试：新指标的埋点（处理开销 = 总耗时 − 上游耗时 − 容错等待，上游故障与退避不计入处理开销；首个正文 token 跳过角色 chunk 与推理 chunk；recovered 的 mechanism 判定）、余额轮询（httptest 模拟 `/user/balance`）、dashboard 生成与 PromQL 解析。
+- 规则测试：`make test-rules`。
+- 端到端：compose 起栈（`obs` profile），运行 smoke 产生流量后，用 Prometheus API 查询 dashboard 中每个面板的表达式，断言都返回数据。**豁免**（面板上标注，检查脚本中显式列出）：缓存组全部面板（Phase 6 才有数据）、按租户/模型的费用面板（`llm_cost_usd_total` 在 Phase 7 开始写入）、上游余额（compose 中的 mock 上游没有余额接口）。Grafana API 确认 dashboard 已加载。
+- 提交：指标、规则与测试、dashboard 生成器与 JSON、文档，分几次提交，最后打 tag `phase-5`。
