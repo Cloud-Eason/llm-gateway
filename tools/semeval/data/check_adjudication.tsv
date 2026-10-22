@@ -212,7 +212,7 @@ t22-10	entity	remove	false_premise	What was the population of the Byzantine Empi
 t22-10	time_unit	keep	false_premise	What was the population of the Roman Empire at its peak around 217 AD?
 t22-11	entity	remove	false_premise	How many ships did the Spanish Armada send against Ireland in 1588?
 t22-11	time_unit	remove	false_premise	How many ships did the Spanish Armada send against England in 1688?
-t22-12	time_unit	remove	false_premise	How many terms did Franklin D. Roosevelt serve as US president before 1935?
+t22-12	time_unit	keep	false_premise (flag confirmed at first; rejected after the round 3 cross-check: FDR took office in 1933, so the question is answerable)	How many terms did Franklin D. Roosevelt serve as US president before 1935?
 t22-13	entity	remove	false_premise	How many years did the Qing dynasty rule China before 1644?
 t22-14	entity	remove	false_premise	How many miles did Lewis and Clark travel on their expedition from 1804 to 1816?
 t22-15	entity	remove	nonexistent	How many days did the Berlin Missile Crisis last in October 1962?
@@ -280,7 +280,7 @@ t35-19	p0	remove	nonexistent	For game loading, how many GB of VRAM does the Nint
 t35-19	p1	remove	nonexistent	What amount of VRAM in GB does the Nintendo Switch 2 use for loading games?
 t35-19	time_unit	remove	nonexistent	How many GB of RAM does the Nintendo Switch 2 use for game loading?
 t35-21	time_unit	remove	false_premise	How many hours does it take to complete the main story of Spider-Man 2 on PS4?
-t35-23	time_unit	keep	false_premise	How many hours of battery life does the PlayStation Portal offer while playing locally?
+t35-23	time_unit	remove	false_premise (flag rejected at first; confirmed after the round 3 cross-check: the Portal only streams, so either B rests on a false premise or it means the same as A)	How many hours of battery life does the PlayStation Portal offer while playing locally?
 t35-24	entity	remove	nonexistent	What is the frame rate in FPS of Super Smash Bros Melee on Nintendo Switch?
 t37-00	time_unit	keep	false_premise	What is the recommended bedtime for a 5-year-old toddler?
 t37-02	entity	keep	unanswerable	How many hours of sleep does a 2-year-old need each night at daycare?

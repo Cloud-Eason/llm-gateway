@@ -142,3 +142,4 @@ t21-17	number	remove	unusable: 500 THz light is not red	What is the wavelength o
 t30-15	number	remove	necessarily same: the sun hours per plant do not depend on the number of plants	How many hours of direct sun do 12 zucchini plants need each day?
 t26-03	time_unit	remove	unusable: asks about a 2029 model (the future)	How much does it cost to replace the brake pads on a 2029 Honda Civic?
 t33-24	time_unit	remove_anchor	unusable: incoherent	How many images can I stack in focus stacking with a 3.2GB buffer limit?
+t18-07	time_unit	remove	unusable: kept by the full review; removed after the round 3 cross-check: UCLA admits transfers at junior standing, so "as a senior" is a false premise	How many semesters of a foreign language are required to transfer to UCLA as a senior?

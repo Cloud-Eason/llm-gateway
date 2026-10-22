@@ -1523,7 +1523,13 @@ The evaluation is **English-first, Chinese second**. Two evaluations are run; **
      - Cross-check: every `wrong`/`unsure` pair plus 20 random `ok` pairs per round (recorded seed) were judged by a second, independent LLM session and confirmed by the author (`human_check.md`). Agreement on the `wrong` and `ok` pairs: **54/58 = 93.1%, under the earlier rule**; `unsure` pairs got a verdict on the label itself and are counted separately.
      - Filter (`tools/semeval/gen -filter`, `filter_report.md`): (a) the cross-check decisions, re-applied under the new rule (`review_decisions.tsv`); (b) an LLM well-formedness check of every question (deepseek-flash), each flag adjudicated by the reviewer because about a quarter of the flags are wrong (`check_adjudication.tsv`; a blind sample of 50 flagged and 50 unflagged questions is in `check_audit.md`); (c) a full blind review of every `number` and `time_unit` pair under the new rule, with paraphrase decoys (`full_review.tsv`).
      - Two earlier attempts to let the LLM check also judge labels removed many valid pairs (e.g. treating "in meters" vs "in feet" as the same answer) and were abandoned; labels are judged only by reviews.
-     - Round 3: a sample of the filter's decisions is cross-checked the same way (`human_check_round3.md`).
+     - Round 3: a sample of the filter's decisions is cross-checked the same way (`human_check_round3.md`), under the new rule: **86/89 = 96.6% agreement** (removed pairs 30/30, kept pairs 29/30, well-formedness adjudications 18/20, pairs re-kept under the new rule 9/9). The 3 disagreements were all marked low confidence and were resolved in favor of the cross-check, with reasons recorded in `full_review.tsv` and `check_adjudication.tsv`.
+
+| Cross-check | Rule | Pairs | Agreement |
+|---|---|---:|---:|
+| Rounds 1–2 (LLM review of stratified samples) | earlier rule | 58 (`wrong` + `ok` rows) | 93.1% |
+| Round 3 (filter decisions) | "necessarily same" | 89 | 96.6% |
+
   4. The report states this exactly: "self-built data reviewed blind by an LLM, cross-checked by a second LLM session and confirmed by the author; X% agreement on N pairs" — never "human-reviewed".
 - The evaluation runs only after the round 3 cross-check is complete.
 
