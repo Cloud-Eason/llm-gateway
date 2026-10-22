@@ -38,6 +38,13 @@ type Metrics struct {
 	UpstreamKeyCooldowns *prometheus.CounterVec // llm_upstream_key_cooldowns_total{provider, reason}（Phase 4）
 
 	Inflight prometheus.Gauge // gateway_inflight_requests
+
+	// 认证与管理面（Phase 2）。
+	AuthRequests             *prometheus.CounterVec // gateway_auth_requests_total{result}
+	AuthCacheLookups         *prometheus.CounterVec // gateway_auth_cache_lookups_total{layer=l1|l2|db, result}
+	AuthInvalidations        *prometheus.CounterVec // gateway_auth_invalidations_total{source=local|pubsub|reconnect_flush}
+	AuthInvalidationFailures *prometheus.CounterVec // gateway_auth_invalidation_failures_total{op=delete|publish}
+	AdminAuthFailures        prometheus.Counter     // gateway_admin_auth_failures_total
 }
 
 // 桶边界针对 LLM 调用定制：默认桶（5ms~10s）对动辄几十秒的生成请求没有分辨率。
@@ -83,6 +90,17 @@ func NewMetrics() *Metrics {
 		Inflight: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "gateway_inflight_requests", Help: "Requests currently being served.",
 		})).(prometheus.Gauge),
+		AuthRequests: f.counter("gateway_auth_requests_total", "API key authentication outcomes.",
+			"result"),
+		AuthCacheLookups: f.counter("gateway_auth_cache_lookups_total", "Auth cache lookups by layer and result.",
+			"layer", "result"),
+		AuthInvalidations: f.counter("gateway_auth_invalidations_total", "Local auth cache invalidations by trigger.",
+			"source"),
+		AuthInvalidationFailures: f.counter("gateway_auth_invalidation_failures_total", "Failed shared-cache invalidation steps (cache_invalidation=degraded).",
+			"op"),
+		AdminAuthFailures: f.register(prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "gateway_admin_auth_failures_total", Help: "Admin API requests rejected for a missing or wrong admin token.",
+		})).(prometheus.Counter),
 	}
 }
 

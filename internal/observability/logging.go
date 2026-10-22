@@ -60,3 +60,23 @@ func NewRequestID() string {
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
+
+// RequestInfo 是请求级的可变字段容器。由最外层中间件创建并放入 context，
+// 内层（如认证中间件）写入，外层的访问日志在请求结束时读取——
+// 内层通过 r.WithContext 派生的新 context 对外层不可见，所以需要一个共享的指针。
+type RequestInfo struct {
+	TenantID  string
+	KeyPrefix string
+}
+
+type requestInfoKey struct{}
+
+func WithRequestInfo(ctx context.Context, info *RequestInfo) context.Context {
+	return context.WithValue(ctx, requestInfoKey{}, info)
+}
+
+// RequestInfoFrom 返回请求级字段容器；没有时返回 nil。
+func RequestInfoFrom(ctx context.Context) *RequestInfo {
+	info, _ := ctx.Value(requestInfoKey{}).(*RequestInfo)
+	return info
+}

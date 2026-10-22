@@ -34,6 +34,7 @@ func RequestID(base *slog.Logger) Middleware {
 			}
 			w.Header().Set(HeaderRequestID, id)
 			ctx := observability.WithRequestID(r.Context(), id)
+			ctx = observability.WithRequestInfo(ctx, &observability.RequestInfo{})
 			ctx = observability.WithLogger(ctx, base.With(slog.String("request_id", id)))
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -69,14 +70,18 @@ func AccessLog(next http.Handler) http.Handler {
 				status = 499
 			}
 		}
-		observability.LoggerFrom(r.Context()).Info("http request",
+		attrs := []any{
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.Int("status", status),
 			slog.Int64("bytes", rec.bytes),
 			slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
 			slog.Bool("client_canceled", clientGone),
-		)
+		}
+		if info := observability.RequestInfoFrom(r.Context()); info != nil && info.TenantID != "" {
+			attrs = append(attrs, slog.String("tenant_id", info.TenantID), slog.String("key_prefix", info.KeyPrefix))
+		}
+		observability.LoggerFrom(r.Context()).Info("http request", attrs...)
 	})
 }
 
