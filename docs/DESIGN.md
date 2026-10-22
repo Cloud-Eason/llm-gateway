@@ -1,4 +1,4 @@
-# LLM Gateway 设计文档（v0.6，已确认）
+# LLM Gateway 设计文档（v0.7，已确认）
 
 > 本文档是写代码之前的设计基线：整体架构、核心接口、数据模型、关键设计取舍。
 > 确认后各 Phase 按此实现；实现中如有偏离，回到这里更新。
@@ -328,14 +328,7 @@ CREATE TABLE audit_log (
 CREATE INDEX ON audit_log (target_id, id DESC);
 CREATE INDEX ON audit_log (actor, id DESC);
 
-CREATE TABLE model_prices (
-    upstream_model        TEXT NOT NULL,
-    provider              TEXT NOT NULL,
-    input_usd_per_mtok    NUMERIC(12,6) NOT NULL,
-    output_usd_per_mtok   NUMERIC(12,6) NOT NULL,
-    effective_from        DATE NOT NULL,
-    PRIMARY KEY (provider, upstream_model, effective_from)  -- 价格有历史，按事件日期取
-);
+-- （model_prices 表已作废：单价放在目标配置里，计量时保存单价快照，见 §16.13）
 
 CREATE TABLE usage_daily (
     day               DATE NOT NULL,
@@ -393,7 +386,7 @@ CREATE TABLE batch_items (
 - **为什么 SHA-256 而不是 bcrypt/argon2**：API key 是 32 字节随机数（256 bit 熵），不存在字典攻击；详细论证见 §10.2。
 - **Key 格式**：`sk-gw-` + base62(32 bytes)，固定 49 字符。固定前缀方便 secret scanner（如 GitHub secret scanning）识别泄漏。
 - **usage_daily 是最终一致的账本**，实时配额判断用 Redis 计数器（见 §5.2）；两者通过 Admin API 的“对账”可以比对。
-- **成本** 在 metering consumer 里按事件日期查 `model_prices` 计算，而不是网关计算——价格变更不需要重启网关，也方便事后重算。
+- **成本**：单价放在目标配置里，网关在生成用量事件时按**当时的单价**计算成本并把单价快照写进事件，`usage_daily` 保存快照，不事后重算（§16.13）。
 
 ---
 
@@ -478,6 +471,8 @@ return 503 (all candidates unavailable) / 504 (budget exhausted by timeouts)
 **某个 provider 的所有 key 都在冷却 → 视为该 provider 不可用，直接 fallback 到下一个候选**：不重试、不退避（冷却通常以秒到小时计，退避几百毫秒没有意义），也**不计入熔断器失败**（这是额度问题，不是上游健康问题，计入会让额度恢复后熔断器仍然打开）。响应头 `x-gateway-attempts` 中记为 `deepseek:no_key`。整条链都不可用时返回 503，`Retry-After` 取所有候选中最早结束的冷却剩余时间。
 
 ### 5.5 缓存
+
+> Phase 6 的完整设计见 §16；与本节不一致之处以 §16 为准（例如显式允许缓存的请求头取值为 `allow` / `bypass` / `refresh`，fallback 响应不缓存，缓存使用独立的 Redis 实例）。
 
 **精确缓存**
 - key = `SHA-256(tenantID ‖ alias ‖ canonical_json(messages) ‖ canonical(temperature, top_p, max_tokens, stop, seed, tools, response_format, ...))`。canonical JSON：键排序、去掉无关空白。**白名单**影响输出的参数而不是黑名单——新增参数默认参与 key，宁可少命中也不能错命中。
@@ -833,7 +828,7 @@ Authorization: Bearer sk-gw-...
 ### 10.7 迁移
 
 - 工具：**goose v3**。选它而不是 golang-migrate 的理由：up/down 写在同一个 `.sql` 文件里（`-- +goose Up` / `-- +goose Down`），评审时一目了然；Provider API 原生支持 `embed.FS` 和 Postgres advisory lock（多个进程同时迁移时只有一个在执行）；通过 pgx 的 `database/sql` 驱动连接，不需要 CGO。
-- 文件：`migrations/00001_init.sql`（tenants、api_keys、quotas、usage_daily、audit_log 及触发器），`migrations/embed.go` 中 `//go:embed *.sql` 打包进二进制。后续阶段各自追加迁移文件（Phase 7 的 processed_events、model_prices、batches）。
+- 文件：`migrations/00001_init.sql`（tenants、api_keys、quotas、usage_daily、audit_log 及触发器），`migrations/embed.go` 中 `//go:embed *.sql` 打包进二进制。后续阶段各自追加迁移文件（Phase 7 的 processed_events、batches；单价不入库，见 §16.13）。
 - 子命令：`gateway [-config path] migrate up|down|status`；不带子命令时等同于 `serve`。
 - compose：`migrate` 是一次性容器（同一个镜像，`command: [migrate, up]`），`gateway` 依赖它 `condition: service_completed_successfully`。**网关启动时不自动迁移**：多实例同时启动时会并发迁移；而且回滚网关版本时，不应该让旧二进制碰新 schema。
 - 从本阶段起，PG 和 Redis 是网关运行的必需组件，移入默认 profile：默认 = gateway + mockllm + postgres + redis-stack + migrate。不提供“关闭认证”的模式（这种开关很容易被误开到生产上）。基准压测用 L1 命中的 key，认证开销本身也计入网关开销。
@@ -1382,3 +1377,190 @@ SLI  = 1 − 错误 / 总数
 - 规则测试：`make test-rules`。
 - 端到端：compose 起栈（`obs` profile），运行 smoke 产生流量后，用 Prometheus API 查询 dashboard 中每个面板的表达式，断言都返回数据。**豁免**（面板上标注，检查脚本中显式列出）：缓存组全部面板（Phase 6 才有数据）、按租户/模型的费用面板（`llm_cost_usd_total` 在 Phase 7 开始写入）、上游余额（compose 中的 mock 上游没有余额接口）。Grafana API 确认 dashboard 已加载。
 - 提交：指标、规则与测试、dashboard 生成器与 JSON、文档，分几次提交，最后打 tag `phase-5`。
+
+## 16. Phase 6 详细设计：响应缓存（v0.7，已确认）
+
+### 16.1 在请求链路中的位置
+
+```
+auth → 解析 → 模型权限 → 缓存资格判断（§16.5）
+   ├─ 资格不满足 / bypass ─────────────────────────────▶ 原链路（§11 预扣 → §14 编排）
+   └─ 查精确缓存 →（未命中且语义缓存开启）查语义缓存
+        ├─ 命中：只扣 RPM（单桶脚本，§11.1）→ 回放（非流式直接返回 / 流式按 SSE 回放）
+        └─ 未命中：预扣 RPM+TPM+配额 → singleflight（§16.8）→ 编排器 → 写缓存（异步，§16.6）
+```
+
+- 命中的请求**不扣 TPM 和配额**（没有花上游 token），但**扣 RPM**（否则命中的请求完全不受限流约束）。
+- 缓存只服务**别名的首选目标**产生的响应（§16.3）；回放时响应头 `X-Gateway-Cache: HIT-EXACT | HIT-SEMANTIC | MISS | BYPASS`，`X-Gateway-Provider` 为原始响应的来源。
+
+### 16.2 独立的缓存 Redis 实例
+
+- 缓存放在**独立的 Redis Stack 实例** `redis-cache`：`maxmemory 256mb`（compose 默认，可配置）+ `maxmemory-policy allkeys-lru`。
+- 限流、配额计数、认证 L2、key 冷却留在**主实例** `redis`，显式配置 `maxmemory-policy noeviction`。
+- **原因**：`maxmemory` 与淘汰策略是**实例级**的，不能按 key 前缀分别设置。
+  - 共用一个实例并用 `allkeys-lru`：缓存写入把内存推到上限后，LRU 会淘汰**任何** key——包括限流令牌桶（被淘汰的桶重建时是满的，相当于限流被重置、放行更多）、当天的配额计数（配额被清零）、key 冷却状态（冷却中的 key 重新被使用）。缓存挤掉的是正确性。
+  - 共用一个实例并用 `noeviction`：内存满时**所有写入**都报 OOM，限流脚本也写不进去，网关进入限流降级模式。缓存把限流拖垮。
+  - 分开之后：缓存实例满了只会淘汰旧的缓存条目（这正是缓存该有的行为），主实例的内存只由有界的状态占用（每个 key 几个桶和计数器，都有 TTL）。
+- 缓存实例不可用时：查找超时（`op_timeout` 50ms）即视为未命中，写入失败直接丢弃——缓存永远不影响请求成功。语义缓存的向量索引（RediSearch）在 key 被淘汰时会自动从索引中移除对应文档。
+- 配置：`cache.redis.addr`（为空时使用主实例，只用于本地开发，启动时打警告）。
+
+### 16.3 fallback 响应不缓存
+
+- **只缓存首选目标的响应**：fallback 目标产生的响应不缓存；首选目标经过换 key 或重试之后成功的响应照常缓存（模型没有变）。
+- 原因：fallback 是降级模式。缓存 fallback 的响应，会把一次上游故障的影响延长到整个 TTL（首选目标恢复后，用户在数小时内仍然拿到备用模型的回答）；同一个别名的缓存里也会混入不同模型的输出。
+- 代价：首选目标故障期间，新请求的缓存命中率下降（只能命中故障前写入的条目）——这是可以接受的，故障期间用户本来就在走 fallback。
+- 缓存条目仍然记录来源（`provider/model` 与版本），用于调试和 §16.4 的版本比较。
+
+### 16.4 模型版本
+
+- 每个目标维护“最近一次观测到的版本” = 响应中的 `model` + `system_fingerprint`（没有 fingerprint 的上游只用 `model`）。网关每收到首选目标的成功响应就更新本地值；变化时写入缓存实例的 `{prefix}cachever:{provider/model}`，其他实例每 10s 同步一次。
+- 缓存条目保存写入时的版本；**命中时版本与该目标当前版本不一致，视为未命中**（并顺手删除该条目）。`deepseek-flash` 这类滚动名称升级到新版本后，旧回答不会再被返回。
+- 风险：有的上游 `system_fingerprint` 会在不同的后端节点之间来回变化，那样缓存会频繁失效。增加指标 `llm_cache_version_changes_total{target}` 观察；如果某个目标的版本频繁抖动，可以按目标配置 `cache_version_source: model`，只用 `model` 字段判断版本。
+- 已知的观测：DeepSeek 在 2026-10-22 的 36 次请求中 fingerprint 保持不变（§11.3）。
+
+### 16.5 cache key 与资格
+
+**cache key** = SHA-256(缓存 schema 版本 ‖ 租户 ID ‖ 别名 ‖ 首选目标 ID ‖ 规范化后的**有效请求体**)
+
+- **有效请求体**：客户端请求 + 首选目标注入的默认参数（`params`，如 `thinking: {type: disabled}`）− 首选目标的 `drop_params`，即真正发给首选目标的那个请求（`model` 字段替换为目标 ID）。客户端不传 `thinking` 与显式传 `thinking: {type: disabled}` 发给上游的内容相同，得到相同的 key；与 `thinking: {type: enabled}` 不同。
+- **排除**的字段（不影响输出）：`stream`、`stream_options`、`user`。其余字段**全部参与**，包括网关不认识的字段——新增参数默认参与 key，宁可少命中，不能错命中。
+- **规范化的原则：上游解析后看到的内容不同，就不共用缓存**。因此只做 JSON 层面没有语义的规范化：
+  - 对象键按字典序排序、去掉键值之间无意义的空白：RFC 8259 中 JSON 对象的键是无序的，上游解析后得到的是同一个对象；
+  - 数字保持原文（`json.Number`，不经过 float）：`0.7` 与 `0.70` 发给上游的文本不同，按原则视为不同；
+  - **不做** Unicode NFC 规范化：NFC 等价的两个字符串显示相同，但码点序列不同，分词器可能切出不同的 token，上游看到的输入不同；
+  - **不做**单文本片段折叠：`[{"type":"text","text":"hi"}]` 与 `"hi"` 是不同的 JSON，上游套用模板时不保证得到相同的输入；
+  - **不**去除首尾空白、不改大小写：这些都会改变上游看到的 prompt。
+  - 代价：少数“看起来一样”的请求不能共用缓存，命中率略低；换来的是缓存永远不会因为规范化而返回一个上游本来可能给出不同结果的回答。
+- **租户隔离**：租户 ID 在 key 里，语义缓存按租户标签过滤，不同租户永远不共享缓存。
+- cache key 不包含 API Key ID：同一租户的不同 key 共享缓存（属于同一个组织）。
+
+**资格（什么时候读/写缓存）**：
+
+- `temperature = 0` 的输出也**不完全确定**：GPU 浮点运算的顺序、服务端的动态批处理、MoE 的路由都会让同样的输入偶尔得到不同的输出；各家文档也只说“基本确定”。**缓存会让它变成完全确定**——在 TTL 内同样的请求永远得到同一个回答。对大多数场景这是好事（一致、便宜），但会改变语义：例如调用方想通过重试得到一个不同的回答，缓存会让重试无效。
+- 因此资格的定义：
+  - 请求头 `X-Gateway-Cache: allow`：**客户端显式允许缓存**，不论 temperature（调用方接受“相同请求得到相同回答”）；
+  - 请求头 `X-Gateway-Cache: bypass`：不读也不写；
+  - 请求头 `X-Gateway-Cache: refresh`：不读但写入（强制刷新一条缓存）；
+  - 没有请求头：只有 `temperature` **显式为 0** 时才使用缓存（未传 temperature 时上游默认值通常是 1，不缓存）；别名可以用 `cache.exact.implicit_temperature_zero: false` 关闭这条规则，只接受显式 allow。
+  - OpenAI SDK 都支持 `extra_headers`，不需要改请求体。
+- 别名级开关 `models[].cache.exact.enabled`（默认开启）与 TTL（默认 1h）。
+
+### 16.6 写入与不缓存的情况
+
+- 写入在响应完成后**异步**进行（有界队列，满了丢弃并计数），不增加请求延迟。
+- **不缓存**：
+  - 错误响应（任何非 200，包括流开始后以 error 事件结束的流）；
+  - 不完整的流：上游中途断开、客户端中途断开、没有收到 `[DONE]`；
+  - `finish_reason` 不在 `stop`、`length`、`tool_calls` 中的响应——尤其是 `content_filter`（被内容过滤的响应不应被重复返回，过滤策略也可能变化）；`length` 可以缓存，因为 `max_tokens` 在 key 里，同样的请求本来就会被同样截断；
+  - fallback 目标的响应（§16.3）；
+  - `n > 1` 且任一 choice 不满足上述条件。
+- 存储内容：完整的响应 JSON（含 usage）、来源目标、版本、写入时间；**不单独存储 prompt 原文**（key 是哈希；语义缓存只存向量）。
+
+### 16.7 命中时的回放
+
+- **非流式**：返回缓存的响应 JSON，`id` 换成新的 `chatcmpl-…`、`created` 换成当前时间（避免客户端以 id 去重时把两次请求当成一次）。
+- **流式**：把缓存的完整响应拆成 SSE chunk 回放，不加人为延迟：
+  1. 角色 chunk（`delta.role = "assistant"`）；
+  2. 正文按约 32 个字符切成若干 `delta.content` chunk（工具调用作为一个 `delta.tool_calls` chunk）；
+  3. 带 `finish_reason` 的 chunk；
+  4. **只有客户端请求了 `stream_options.include_usage` 才发送 usage chunk**（与未命中时的规则一致，见 Phase 1 的流式转发）；
+  5. `data: [DONE]`。
+- usage 中的数值为原始响应的 usage（这次请求“本来要”消耗的 token），网关的计量（Phase 7）把命中记为 0 成本并单独统计“节省的成本”。
+- 命中时 TTFT 与首个正文 token 时间都很小，指标带 `cache_hit` 维度，SLO 面板可以区分。
+
+### 16.8 singleflight
+
+- **只做进程内合并**，key 为 cache key。
+- **不做跨实例的分布式锁**：跨实例的重复调用最多是实例数 N 次（N 很小）；分布式锁要在每次未命中时多一次 Redis 往返，持有锁的实例崩溃时其他等待者要等锁超时，还要实现“等待—轮询—超时后自己调用”的协议。用确定的、很小的重复成本，换掉一个每次请求都要付的延迟和一个新的故障模式。
+- **非流式**：第一个请求（leader）用**脱离请求的 context**（`context.WithoutCancel` + 别名超时）调用上游，结果分发给所有等待者；**等待者计数**降为 0（所有客户端都断开）时才取消上游调用。避免“leader 的客户端断开导致所有等待者一起失败”。
+- **流式**：
+  - 有进行中的同 key 调用时（leader 是流式或非流式都一样，`stream` 不在 key 里），流式请求**等待它完成后从结果回放**；等待上限为首选目标的 TTFT 超时，超时则自己调用上游。
+  - 没有进行中的调用时，流式请求自己成为 leader：边向自己的客户端转发边拼装完整响应，完成后分发给等待者并写缓存。流式 leader 使用自己的请求 context（客户端断开就中断上游），此时等待者收到“leader 失败”，各自调用上游。
+  - 取舍（与 §5.5 相同）：等待者的 TTFT 退化为 leader 的完整生成时间，换来不需要实时 fan-out 广播（慢消费者、晚加入者的补发、广播缓冲的内存上限）。
+- 等待者的限流：等待者已经预扣了 RPM+TPM，拿到 leader 的结果后按**实际用量 0** 对账（没有消耗上游 token），效果与缓存命中相同；上游名额只由 leader 持有。
+- leader 的结果不可缓存（错误、不完整、fallback）时，等待者**各自调用上游**，而不是复用一个错误。
+
+### 16.9 语义缓存
+
+- **默认关闭**。别名配置 `models[].cache.semantic: off | opt_in | on`：`off` 不使用；`opt_in` 只对开启了语义缓存的租户生效（`tenants.semantic_cache` 字段，Admin API 可修改，进入授权快照）；`on` 对所有租户生效。资格判断同 §16.5（显式 allow 或 temperature = 0）。
+- **只在精确缓存未命中时查询**；只对**最后一条用户消息**做 embedding，其余部分（system prompt、历史消息、所有参数）的规范化哈希作为 `ctx` 标签精确过滤：只有“除了最后一个问题，其他都完全相同”的请求之间才可能语义命中（§5.5，避免“上面那段代码有什么问题？”在不同对话之间互相命中）。
+- **embedding 服务**：compose 的 `embedding` profile 运行 text-embeddings-inference（CPU）+ `BAAI/bge-small-zh-v1.5`（512 维，§5.5.1）。网关调用设**短超时**（默认 150ms），超时或出错就**跳过语义缓存**（按未命中处理），不影响请求。
+- **向量索引**：缓存实例上的 `FT.CREATE {prefix}semcache ON HASH PREFIX 1 {prefix}sc: SCHEMA tenant TAG alias TAG ctx TAG version TAG vec VECTOR HNSW 6 TYPE FLOAT32 DIM 512 DISTANCE_METRIC COSINE`；查询 `(@tenant:{t} @alias:{a} @ctx:{h} @version:{v})=>[KNN 1 @vec $q AS dist]`，相似度 = 1 − 余弦距离，≥ 别名的阈值（`models[].cache.semantic_threshold`，默认取 §16.10 评测得到的值）即命中。
+- **写入向量索引在响应完成后异步进行**，复用查询时已经算好的 embedding（不再调用一次）；写入队列有界，满了丢弃并计数。
+- 指标：`llm_cache_embedding_seconds{result=ok|timeout|error}`。
+
+### 16.10 语义缓存阈值评测
+
+两种评测，**阈值以检索评测为准，成对评测作为参考**。数据与工具在 `tools/semeval/`，embedding 直接调用 embedding 服务（不经过网关），评测结果写入 DESIGN.md 与 README。
+
+**数据集**（JSONL，以中文为主，与 embedding 模型匹配）：
+
+- **成对数据**（`pairs.jsonl`：`{id, a, b, label: same|different, category, split}`）：
+  - 正例（应命中）：同一问题的改写——换说法、换语序、口语与书面语、加减礼貌用语、同义词替换；
+  - **难负例**（不应命中，但表面上非常相似），按类别分层：
+    - 地点/实体不同：“北京到上海的高铁要多久” vs “北京到广州的高铁要多久”；
+    - 正反操作：“如何开启双重认证” vs “如何关闭双重认证”；
+    - 数字不同：“3 的阶乘是多少” vs “5 的阶乘是多少”、“预算 5000 元推荐笔记本” vs “预算 15000 元推荐笔记本”；
+    - 时间/单位/范围不同、主语与宾语互换、否定（“哪些食物含麸质” vs “哪些食物不含麸质”）；
+  - 普通负例（话题不同），用于对照。
+  - **调参集与测试集分开**，按类别分层；阈值只在调参集上选，测试集只用来报告。
+  - **测试集的难负例 ≥ 1000 个**：Wilson 95% 区间在 n = 1000 时，观测到 0.5% 的误命中，上界约 1.2%；观测到 0 个，上界约 0.4%——“误命中率 ≤ 1%”的结论才有统计意义。（n = 200 时，观测到 2 个误命中（1%），区间是 0.3% ~ 3.6%，什么也说明不了。）
+- **规模化生成**：用 LLM 按类别生成（DeepSeek，生成脚本与提示词随数据集一起提交），再做规则检查（两句不完全相同、去重、长度范围、负例两句必须在关键成分上不同），最后**人工抽查**：每个类别随机抽样（共不少于 200 对）人工判断标签，抽查结果和发现的标签错误率随数据集一起记录。
+- **数据集准备好后先给你审核**（包括抽查样本），审核通过再跑评测。
+
+**成对评测**：对每一对计算余弦相似度，在调参集上扫描阈值（0.80 ~ 0.99，步长 0.005），选“**误命中率 ≤ 1% 时命中率最高**”的阈值；在测试集上报告命中率与误命中率，附 Wilson 95% 置信区间，并按难负例类别分别报告。
+
+**检索评测（选阈值的依据）**：成对评测只回答“两句话像不像”；线上的问题是“在一个装满历史问题的索引里，查到的最近邻是不是对的”。索引越大，难负例周围的“近邻”越多，误命中率越高。
+
+- 做法：先把一批**基础问题**写入向量索引（与生产相同的 RediSearch HNSW 索引），再用两类查询：
+  - **改写查询**（基础问题的改写）：top-1 必须是对应的基础问题且相似度 ≥ 阈值才算**正确命中**；top-1 是别的问题且 ≥ 阈值算**错误命中**（返回了另一个问题的答案，比未命中更糟）；
+  - **难负例查询**（与某个基础问题表面相似但含义不同）：top-1 相似度 ≥ 阈值即为**误命中**。
+- 在**多个索引规模**下分别测量（基础问题 + 填充问题：1k、5k、20k 条），填充问题来自同样的生成流程、话题分布广。报告每个规模下的正确命中率、错误命中率、误命中率（附 Wilson 区间），观察误命中率随索引规模的变化。
+- **阈值的选择**：在**最大的索引规模**上，选“（误命中 + 错误命中）≤ 1% 时正确命中率最高”的阈值。生产中按租户、别名、上下文哈希过滤（§16.9）后，单次查询面对的候选集远小于整个索引，因此用最大规模选出的阈值是偏保守的。
+- 成对评测的阈值与检索评测的阈值并列写出，差异本身说明了索引规模的影响。
+
+### 16.11 回放数据集的命中率
+
+- 命中率完全取决于请求分布，**不报告单一数字**。回放实验（mock 上游，`tools/cachereplay`）明确写出前提：
+  - 唯一问题池大小 K、请求总数 N、问题被选中的分布（均匀、Zipf s = 1.0、Zipf s = 1.2）；
+  - 改写比例（多少比例的重复请求是改写而不是原文，只有语义缓存能命中这部分）；
+  - temperature = 0 / 显式 allow 的请求比例；
+  - TTL 与回放时长的关系。
+- 输出为表格：每种分布下 精确命中率 / 语义命中率 / 总命中率 / 命中与未命中的延迟对比，并说明“真实流量的命中率需要在生产上观测，回放结果只说明机制按预期工作”。
+- 这些结果用于 Phase 8 的压测报告（场景 5），简历上的数字只能来自这里的实测。
+
+### 16.12 指标
+
+| 指标 | 说明 |
+|---|---|
+| `llm_cache_lookups_total{layer, result}` | `layer` = exact / semantic；`result` = hit / miss / version_mismatch / skipped（不满足资格、embedding 超时、缓存实例不可用） |
+| `llm_cache_hits_total{layer}` | Phase 1 已注册，按层的命中数 |
+| `llm_cache_saved_tokens_total{model, type}`、`llm_cache_saved_cost_usd_total{model}` | 命中节省的 token 与成本，按原始响应的 usage 与目标单价计算（§16.13） |
+| `llm_cache_embedding_seconds{result}` | embedding 耗时（含超时） |
+| `llm_cache_semantic_similarity{outcome}` | 语义查询最近邻的相似度分布，`outcome` = hit / miss。分桶在阈值附近加密（0.80 ~ 1.00 每 0.01 一个桶）：hit 的分布显示命中离阈值多远，miss 中贴近阈值的部分提示阈值可能偏高 |
+| `llm_cache_coalesced_total{model}` | 被 singleflight 合并、没有调用上游的请求数 |
+| `llm_cache_write_dropped_total{layer}` | 异步写入队列满而丢弃的次数 |
+| `llm_cache_version_changes_total{target}` | 目标版本变化次数（§16.4） |
+
+Dashboard 的缓存组（Phase 5 的占位面板）替换为：按层命中率、节省的成本、embedding 耗时 P95、相似度分布（hit/miss 叠加）、合并的请求数；数据检查不再豁免缓存组。
+
+### 16.13 单价
+
+- **单价放在目标配置里（`models[].targets[].price`），作为长期方案**，不建 `model_prices` 表（§4 中的该表作废）。单价跟着上游模型走，与路由配置一起评审和发布；价格变化是低频事件，改配置、滚动发布即可。
+- 三项，均为**每百万 token、美元**（上游以其他币种计价时按配置时的汇率换算，配置里注明）：
+  - `input_cache_hit`：命中上游 prompt 缓存的输入 token（DeepSeek 的 `prompt_cache_hit_tokens`、OpenAI 的 `prompt_tokens_details.cached_tokens`）；
+  - `input_cache_miss`：其余输入 token；
+  - `output`：输出 token。**思考模式的推理 token 按输出计价**——它们本来就包含在 `completion_tokens` 里（`completion_tokens_details.reasoning_tokens` 只是其中的明细），不单独定价。
+- 上游 usage 没有返回缓存命中明细时，全部输入按 `input_cache_miss` 计价（偏高、保守）。`openai.Usage` 增加这几个可选字段的解析。
+- **Phase 7 的计量**在写入用量事件和 `usage_daily` 时**保存当时的单价快照**（事件里带三项单价和算好的成本；`usage_daily` 把单价作为分组的一部分，同一天内调价会形成两行），**不事后用最新单价重算**：历史账单反映的是当时实际的价格，改配置不会改写过去的成本。
+- 缓存“节省的成本”同样用原始响应 usage 的拆分和当时的单价计算。
+
+### 16.14 测试
+
+- 单元测试：规范化（键顺序、NFC、单文本片段折叠、数字原文、排除字段、目标默认参数参与 key）；资格判断（allow / bypass / refresh / temperature）；不缓存的情况；流式回放（include_usage 控制 usage chunk、`[DONE]`、工具调用）；版本不一致视为未命中；singleflight（非流式等待者计数、leader 客户端断开不影响等待者、全部等待者离开才取消上游、流式等待后回放、leader 失败时等待者各自调用）；语义缓存超时跳过。
+- 集成测试（真实 Redis Stack）：精确缓存读写与 TTL；`allkeys-lru` 实例上的淘汰；向量索引的创建、KNN 查询、按 tenant/ctx/version 过滤、被淘汰的 key 从索引中消失；embedding 服务用 httptest 模拟（固定向量），评测才用真实模型。
+- 端到端：compose 增加 `redis-cache`（默认）与 `embedding`（profile）；smoke 增加 temperature=0 的重复请求命中、`bypass`、流式命中回放；dashboard 数据检查覆盖缓存组。
+
+### 16.15 交付与提交
+
+缓存 Redis 实例与配置；目标单价与 usage 明细解析；精确缓存；singleflight；流式回放；语义缓存与 embedding 客户端；租户开关（迁移 + Admin API）；指标与 dashboard；`tools/semeval`（数据集生成、成对评测与检索评测，数据集审核后运行）；`tools/cachereplay`（回放实验）。分几次提交，评测与回放结果写入文档后打 tag `phase-6`。
