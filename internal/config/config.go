@@ -156,6 +156,9 @@ type ServerConfig struct {
 	// 让负载均衡器摘掉本实例，再停止监听。docker-compose 下可为 0，K8s 下建议 5s 左右。
 	DrainDelay   time.Duration `koanf:"drain_delay"`
 	MaxBodyBytes int64         `koanf:"max_body_bytes"`
+	// ExposeAttemptsHeader 控制是否在响应中返回 X-Gateway-Attempts（每次尝试的目标、key id 与结果）。
+	// 默认关闭：它暴露了上游拓扑与 key 编号；完整记录总是写进访问日志。
+	ExposeAttemptsHeader bool `koanf:"expose_attempts_header"`
 }
 
 type LogConfig struct {
@@ -356,6 +359,32 @@ func setDefault[T comparable](field *T, def T) {
 	if *field == zero {
 		*field = def
 	}
+}
+
+// Warnings 返回不影响启动、但很可能是配置错误的情况。
+func (c *Config) Warnings() []string {
+	totals := make(map[string]time.Duration, len(c.Providers))
+	for _, p := range c.Providers {
+		totals[p.Name] = p.Timeouts.Total
+	}
+	var out []string
+	for _, m := range c.Models {
+		if len(m.Targets) < 2 {
+			continue
+		}
+		budget := m.Timeout
+		if budget <= 0 {
+			for _, t := range m.Targets {
+				budget = max(budget, totals[t.Provider])
+			}
+		}
+		if primary := totals[m.Targets[0].Provider]; primary >= budget {
+			out = append(out, fmt.Sprintf(
+				"model %q: primary target total timeout (%s) >= model timeout (%s): if the primary hangs, the whole budget is spent and fallback cannot happen; set models[].timeout above the primary's total",
+				m.Name, primary, budget))
+		}
+	}
+	return out
 }
 
 // Validate 只做结构性校验。"某个 provider 没配 Key"不算错误：启动时禁用它并告警，

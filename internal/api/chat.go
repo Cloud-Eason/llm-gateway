@@ -112,18 +112,22 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeRouting 写出调试用的路由响应头：最终服务的目标、是否 fallback、每次尝试的结果。
-func writeRouting(w http.ResponseWriter, rep *router.Report) {
-	h := w.Header()
+// writeRouting 写出路由响应头：最终服务的目标、是否 fallback；每次尝试的记录默认只进访问日志，
+// 开启 server.expose_attempts_header 后才写进响应头（它暴露上游拓扑与 key 编号）。
+func (h *ChatHandler) writeRouting(w http.ResponseWriter, r *http.Request, rep *router.Report) {
+	if info := observability.RequestInfoFrom(r.Context()); info != nil && len(rep.Attempts) > 0 {
+		info.Attempts, info.Fallback = rep.AttemptsHeader(), rep.Fallback
+	}
+	hdr := w.Header()
 	if rep.Served != nil {
-		h.Set(HeaderProvider, rep.Served.Provider)
-		h.Set(HeaderUpstreamModel, rep.Served.Model)
+		hdr.Set(HeaderProvider, rep.Served.Provider)
+		hdr.Set(HeaderUpstreamModel, rep.Served.Model)
 	}
 	if rep.Fallback {
-		h.Set(HeaderFallback, "1")
+		hdr.Set(HeaderFallback, "1")
 	}
-	if len(rep.Attempts) > 0 {
-		h.Set(HeaderAttempts, rep.AttemptsHeader())
+	if h.opts.ExposeAttempts && len(rep.Attempts) > 0 {
+		hdr.Set(HeaderAttempts, rep.AttemptsHeader())
 	}
 }
 
@@ -183,7 +187,7 @@ func validate(req *openai.ChatCompletionRequest) *openai.HTTPError {
 
 func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *slog.Logger, call router.Call, start time.Time) result {
 	resp, rep, err := h.opts.Executor.Unary(r.Context(), call)
-	writeRouting(w, rep)
+	h.writeRouting(w, r, rep)
 	res := result{provider: rep.Provider}
 	if err != nil {
 		res.status, res.stage = h.fail(w, r, log, err), rep.Stage
@@ -216,7 +220,7 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 	wantUsage bool, start time.Time) (res result) {
 
 	sess, rep, err := h.opts.Executor.Stream(r.Context(), call)
-	writeRouting(w, rep)
+	h.writeRouting(w, r, rep)
 	res.provider = rep.Provider
 	if err != nil {
 		res.status, res.stage = h.fail(w, r, log, err), rep.Stage

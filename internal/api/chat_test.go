@@ -575,3 +575,37 @@ func TestTargetParamsAreInjectedWithoutOverridingClient(t *testing.T) {
 		t.Fatalf("thinking sent upstream = %q, want [disabled (default), enabled (client)]", got)
 	}
 }
+
+func TestAttemptsHeaderIsOptInButAlwaysLogged(t *testing.T) {
+	calls := 0
+	fake := &providertest.Fake{ProviderName: "fake", ChatFunc: func(context.Context, *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error) {
+		calls++
+		if calls == 1 {
+			return nil, &provider.UpstreamError{Kind: provider.KindServer, StatusCode: 500}
+		}
+		return &openai.ChatCompletionResponse{Raw: json.RawMessage(`{}`)}, nil
+	}}
+	reg, _ := provider.NewRegistry(fake)
+	rt, _ := router.New([]router.Route{{Alias: "test-model", Targets: []router.Target{{Provider: "fake", Model: "up"}}}}, reg.Has)
+	for _, expose := range []bool{false, true} {
+		calls = 0
+		h := api.NewHandler(withLimits(reg, api.Options{Router: rt, ExposeAttempts: expose,
+			Authenticate: asPrincipal(&auth.Principal{AllowedModels: []string{"*"}, RPMLimit: 60, TPMLimit: 100000})}))
+		info := &observability.RequestInfo{}
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(unaryBody))
+		req = req.WithContext(observability.WithRequestInfo(req.Context(), info))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		const want = "fake/up#k0:500,fake/up#k0:ok"
+		if got := rec.Header().Get(api.HeaderAttempts); (got == want) != expose || (!expose && got != "") {
+			t.Errorf("expose=%v: X-Gateway-Attempts = %q", expose, got)
+		}
+		if rec.Header().Get(api.HeaderProvider) != "fake" {
+			t.Errorf("X-Gateway-Provider must always be returned")
+		}
+		if info.Attempts != want {
+			t.Errorf("expose=%v: access log attempts = %q, want %q", expose, info.Attempts, want)
+		}
+	}
+}

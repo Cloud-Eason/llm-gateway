@@ -60,7 +60,7 @@ HDRS=$(curl -sS -D - -o /dev/null "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BO
 check "primary 100% errors -> served by fallback" "$(echo "$HDRS" | head -1 | awk '{print $2}')" 200
 check "X-Gateway-Fallback" "$(echo "$HDRS" | grep -i '^x-gateway-fallback' | awk '{print $2}')" 1
 check "X-Gateway-Provider" "$(echo "$HDRS" | grep -i '^x-gateway-provider' | awk '{print $2}')" mock-b
-echo "     attempts: $(echo "$HDRS" | grep -i '^x-gateway-attempts' | cut -d' ' -f2-)"
+echo "     （完整的尝试记录见网关访问日志的 upstream_attempts 字段）"
 curl -fsS -X PUT "$MOCK_B/mock/config" -d '{"error_rate":1}' >/dev/null
 check "all upstreams fail -> 502" "$(code "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BODY")" 502
 curl -fsS -X PUT "$MOCK/mock/config" -d '{"error_rate":0}' >/dev/null

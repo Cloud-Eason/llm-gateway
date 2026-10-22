@@ -80,6 +80,9 @@ func run(cfgPath string) error {
 		return err
 	}
 	slog.SetDefault(logger)
+	for _, w := range cfg.Warnings() {
+		logger.Warn("config warning", slog.String("warning", w))
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -165,6 +168,7 @@ func run(cfgPath string) error {
 		MaxBodyBytes:       cfg.Server.MaxBodyBytes,
 		BodyReadTimeout:    cfg.Server.BodyReadTimeout,
 		StreamWriteTimeout: cfg.Server.StreamWriteTimeout,
+		ExposeAttempts:     cfg.Server.ExposeAttemptsHeader,
 		Metrics:            metrics,
 	})
 	srvOpts := []server.Option{server.WithMetrics(metrics.Handler())}

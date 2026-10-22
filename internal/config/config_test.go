@@ -106,3 +106,28 @@ func TestTargetParams(t *testing.T) {
 		t.Fatalf("expected reserved param error, got %v", err)
 	}
 }
+
+func TestWarningWhenFallbackCannotHappen(t *testing.T) {
+	twoTargets := strings.Replace(baseYAML, `      - provider: mock
+        model: mock-1
+`, `      - provider: mock
+        model: mock-1
+      - provider: mock
+        model: mock-2
+`, 1)
+	cfg, err := config.Load(writeConfig(t, twoTargets))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := cfg.Warnings(); len(w) != 1 || !strings.Contains(w[0], "fallback cannot happen") {
+		t.Fatalf("warnings = %v, want one about fallback (primary total == default model timeout)", w)
+	}
+	withTimeout := strings.Replace(twoTargets, "  - name: mock-chat\n", "  - name: mock-chat\n    timeout: 400s\n", 1)
+	cfg, err = config.Load(writeConfig(t, withTimeout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := cfg.Warnings(); len(w) != 0 {
+		t.Fatalf("model timeout above the primary's total must not warn: %v", w)
+	}
+}

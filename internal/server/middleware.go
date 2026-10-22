@@ -78,8 +78,13 @@ func AccessLog(next http.Handler) http.Handler {
 			slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
 			slog.Bool("client_canceled", clientGone),
 		}
-		if info := observability.RequestInfoFrom(r.Context()); info != nil && info.TenantID != "" {
-			attrs = append(attrs, slog.String("tenant_id", info.TenantID), slog.String("key_prefix", info.KeyPrefix))
+		if info := observability.RequestInfoFrom(r.Context()); info != nil {
+			if info.TenantID != "" {
+				attrs = append(attrs, slog.String("tenant_id", info.TenantID), slog.String("key_prefix", info.KeyPrefix))
+			}
+			if info.Attempts != "" {
+				attrs = append(attrs, slog.String("upstream_attempts", info.Attempts), slog.Bool("fallback", info.Fallback))
+			}
 		}
 		observability.LoggerFrom(r.Context()).Info("http request", attrs...)
 	})

@@ -67,6 +67,9 @@ func NewRequestID() string {
 type RequestInfo struct {
 	TenantID  string
 	KeyPrefix string
+	// Attempts 是上游尝试的完整记录（与 X-Gateway-Attempts 同格式），Fallback 表示由非首选目标服务。
+	Attempts string
+	Fallback bool
 }
 
 type requestInfoKey struct{}

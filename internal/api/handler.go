@@ -36,6 +36,8 @@ type Options struct {
 	MaxBodyBytes       int64
 	BodyReadTimeout    time.Duration
 	StreamWriteTimeout time.Duration
+	// ExposeAttempts 为 true 时在响应中返回 X-Gateway-Attempts；无论如何都会写进访问日志。
+	ExposeAttempts bool
 	// Metrics 为 nil 时使用一个不对外暴露的实例（方便测试）。
 	Metrics *observability.Metrics
 }
