@@ -133,7 +133,7 @@ models:
     cache:
       exact: { ttl: 1h }         # on by default; used when temperature is explicitly 0 or the request header X-Gateway-Cache: allow is set
       semantic: opt_in           # applies only to tenants that enabled semantic_cache
-      semantic_threshold: 0.95   # per the retrieval evaluation results in §16.10
+      semantic_threshold: 0.993  # §16.10 retrieval evaluation (multilingual-e5-small, English); re-evaluate when changing the embedding model
     targets:
       - provider: mock
         model: mock-1

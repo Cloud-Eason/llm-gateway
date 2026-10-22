@@ -80,9 +80,10 @@ var (
 	// Gateway processing time: floor 0.1ms, denser between 0.1ms and 5ms (the "latency added by the gateway itself" in the load test report); 50ms is the SLO threshold.
 	processingBuckets = []float64{0.0001, 0.0002, 0.0003, 0.0005, 0.00075, 0.001, 0.0015, 0.002, 0.003, 0.004,
 		0.005, 0.0075, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1}
-	// Semantic similarity: one bucket per 0.01 near the threshold (0.80~1.00).
+	// Semantic similarity: one bucket per 0.01 from 0.80, and per 0.001 above 0.99, where the evaluated threshold (0.993) sits
+	// and hit rates change by several points per 0.001 (DESIGN.md §16.10).
 	similarityBuckets = []float64{0.5, 0.6, 0.7, 0.75, 0.8, 0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89,
-		0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1}
+		0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 0.991, 0.992, 0.993, 0.994, 0.995, 0.996, 0.997, 0.998, 0.999, 1}
 	// Resilience wait: upstream permit queuing is at most 2s, a single backoff at most 2s.
 	waitBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5}
 )

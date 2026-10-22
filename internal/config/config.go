@@ -384,7 +384,7 @@ func (c *Config) applyDefaults() {
 		mc := &c.Models[i].Cache
 		setDefault(&mc.Exact.TTL, time.Hour)
 		setDefault(&mc.Semantic, "off")
-		setDefault(&mc.SemanticThreshold, 0.95)
+		setDefault(&mc.SemanticThreshold, 0.993) // DESIGN.md §16.10: multilingual-e5-small, English retrieval at 20k entries
 	}
 	rt, br := &c.Resilience.Retry, &c.Resilience.Breaker
 	setDefault(&rt.MaxAttempts, 2)
