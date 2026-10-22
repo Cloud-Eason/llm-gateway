@@ -1,6 +1,6 @@
 # llm-gateway
 
-高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 2 —— 多租户、API Key 认证、Admin API**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
+高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 3 —— 分布式限流（RPM/TPM/配额）与上游保护**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 快速开始
 
@@ -41,7 +41,12 @@ curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer sk-gw-..." 
 Admin API：`/admin/tenants`、`/admin/keys`、`/admin/keys/{id}/quota`、`/admin/usage`、`/admin/audit`，详见 DESIGN.md §10.5。
 禁用 key 后亚秒级生效；Pub/Sub 消息丢失时最坏 30s（L1 TTL），Redis 删除失败时最坏 5min（L2 TTL），见 §10.3。
 
-指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_auth_*`、`gateway_inflight_requests`、Go runtime 指标）。
+限流（DESIGN.md §11）：每个 key 的 RPM、TPM 与日/月 token 配额在一个 Redis Lua 脚本里原子检查，被拒绝的请求不消耗任何额度。
+每个响应都带 OpenAI 格式的 `x-ratelimit-{limit,remaining,reset}-{requests,tokens}`，429 带 `Retry-After`。
+TPM 按“prompt 估算 + 输出上限”预扣，请求结束后按上游真实 usage 多退少补；上游侧有 Redis 令牌桶（速率）和本地信号量（并发），打满时最多等 2s，之后返回 503。
+Redis 故障时（50ms 超时，连续 5 次失败后短路 5s）默认退化为进程内令牌桶（每实例 1/N 额度）。
+
+指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_auth_*`、`gateway_redis_*`、`gateway_inflight_requests`、Go runtime 指标）。
 
 接入真实上游：`export DEEPSEEK_API_KEY=...` 后启动，模型名使用 `chat-default`。
 
@@ -63,5 +68,8 @@ Admin API：`/admin/tenants`、`/admin/keys`、`/admin/keys/{id}/quota`、`/admi
 | `internal/auth` | API Key 生成与校验、L1/L2 认证缓存、Pub/Sub 失效、延迟双删 |
 | `internal/admin` | Admin API：静态 token、X-Admin-Actor、审计 |
 | `internal/store` | PostgreSQL 访问层（pgx）、事务内审计、goose 迁移 |
+| `internal/ratelimit` | 令牌桶 Lua 脚本、TPM 预扣与对账、配额、Redis 短路与降级、上游速率/并发保护 |
+| `internal/tokenize` | tiktoken（o200k_base，离线编码表）估算 prompt tokens |
+| `tools/tokencheck` | 对比 tiktoken 估算与上游真实 prompt_tokens（需要真实 API key） |
 | `internal/testinfra` | 集成测试用的 testcontainers（每个测试独立 schema / Redis 前缀） |
 | `migrations/` | goose SQL 迁移，embed 进二进制 |

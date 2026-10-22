@@ -1,0 +1,92 @@
+[
+  {
+    "id": "zh-1",
+    "lang": "zh",
+    "text": "你好"
+  },
+  {
+    "id": "zh-2",
+    "lang": "zh",
+    "text": "请用三句话介绍一下杭州西湖。"
+  },
+  {
+    "id": "zh-3",
+    "lang": "zh",
+    "text": "帮我写一封请假邮件，说明下周三因为家里有事需要请假一天，工作已经交接给同事小王。"
+  },
+  {
+    "id": "zh-4",
+    "lang": "zh",
+    "text": "在分布式系统中，限流是保护后端服务的重要手段。常见的算法包括固定窗口、滑动窗口和令牌桶。令牌桶允许一定程度的突发流量，同时把长期平均速率控制在设定值以内，因此被广泛用于 API 网关。请比较这几种算法的优缺点，并说明在多实例部署时如何保证限流的准确性。"
+  },
+  {
+    "id": "zh-5",
+    "lang": "zh",
+    "text": "以下是一段会议纪要，请提炼出三个行动项并标注负责人：本周例会讨论了第三季度的产品规划。产品部门认为需要优先完成移动端的支付功能改版，预计需要六周时间，由李明负责。技术部门指出当前数据库在高峰期的响应时间超过两秒，建议先进行分库分表的评估，由张伟在两周内给出方案。市场部门希望在十月份上线一次大型促销活动，需要与产品和技术部门提前对齐时间表，由王芳负责协调。此外，大家一致认为需要建立更完善的线上监控和告警体系，具体方案下次例会再讨论。"
+  },
+  {
+    "id": "zh-6",
+    "lang": "zh",
+    "text": "床前明月光，疑是地上霜。举头望明月，低头思故乡。请解释这首诗的意境，并分析其中使用的修辞手法。"
+  },
+  {
+    "id": "zh-7",
+    "lang": "zh",
+    "text": "我们公司的年度营收从2023年的1.2亿元增长到2024年的1.85亿元，同比增长54.2%；毛利率从38%提升到41.5%。请计算毛利的绝对增长额，并给出三条可能的原因分析。"
+  },
+  {
+    "id": "en-1",
+    "lang": "en",
+    "text": "Hello"
+  },
+  {
+    "id": "en-2",
+    "lang": "en",
+    "text": "Summarize the plot of Romeo and Juliet in two sentences."
+  },
+  {
+    "id": "en-3",
+    "lang": "en",
+    "text": "Write a polite email to a customer explaining that their order will be delayed by three business days due to a warehouse inventory issue, and offer a 10% discount on their next purchase."
+  },
+  {
+    "id": "en-4",
+    "lang": "en",
+    "text": "In distributed systems, rate limiting protects backend services from overload. Common algorithms include fixed windows, sliding windows, and token buckets. The token bucket allows controlled bursts while keeping the long-term average rate within a configured limit, which is why it is widely used in API gateways. Compare these algorithms and explain how to keep limits accurate when the gateway runs as multiple instances behind a load balancer."
+  },
+  {
+    "id": "en-5",
+    "lang": "en",
+    "text": "Here are the meeting notes. Extract three action items with owners: This week's meeting covered the Q3 roadmap. Product wants to prioritize the mobile payment redesign, estimated at six weeks, owned by Michael. Engineering pointed out that database latency exceeds two seconds at peak and proposed evaluating sharding first; Wei will deliver a proposal within two weeks. Marketing plans a major promotion in October and needs the schedule aligned with product and engineering; Fiona will coordinate. Everyone agreed we need better production monitoring and alerting, to be discussed next time."
+  },
+  {
+    "id": "en-6",
+    "lang": "en",
+    "text": "Revenue grew from $12.0M in 2023 to $18.5M in 2024, a 54.2% increase, while gross margin improved from 38% to 41.5%. Compute the absolute growth in gross profit and list three plausible drivers."
+  },
+  {
+    "id": "mix-1",
+    "lang": "mix",
+    "text": "请把下面这句话翻译成英文：The quick brown fox jumps over the lazy dog 是一个包含所有英文字母的句子。"
+  },
+  {
+    "id": "mix-2",
+    "lang": "mix",
+    "text": "解释一下 Kubernetes 中 Deployment、StatefulSet 和 DaemonSet 的区别，并说明各自适用的场景，例如 Redis、Nginx、node-exporter。"
+  },
+  {
+    "id": "code-1",
+    "lang": "code",
+    "text": "Explain what this Go function does and find the bug:\nfunc sum(xs []int) int {\n\ttotal := 0\n\tfor i := 1; i < len(xs); i++ {\n\t\ttotal += xs[i]\n\t}\n\treturn total\n}"
+  },
+  {
+    "id": "code-2",
+    "lang": "code",
+    "text": "将下面的 Python 代码改写为使用列表推导式，并解释性能差异：\nresult = []\nfor x in range(100):\n    if x % 3 == 0:\n        result.append(x * x)\nprint(result)"
+  },
+  {
+    "id": "code-3",
+    "lang": "code",
+    "text": "{\"user_id\": 42, \"items\": [{\"sku\": \"A-100\", \"qty\": 2, \"price\": 19.99}, {\"sku\": \"B-205\", \"qty\": 1, \"price\": 5.5}], \"coupon\": null}\nValidate this JSON order and compute the total."
+  }
+]

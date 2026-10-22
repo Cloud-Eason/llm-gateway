@@ -649,6 +649,17 @@ cache:
 - 验证：`make test-race` 与 `make test-integration`（store 7 / auth 5 / admin 2，共 14 个集成用例）全部通过；compose 起栈后 `scripts/smoke.sh` 通过，包括 401/403、`/v1/models` 过滤、禁用 key 生效（单实例 13ms；跨实例的 Pub/Sub 送达由集成测试覆盖，亚秒级）、审计记录。
 - 与设计的出入：无。实现中确认的细节——go-redis 重连后会通过 `ChannelWithSubscriptions` 投递新的 subscribe 确认，用 `CLIENT KILL TYPE pubsub` 在集成测试中验证了“重连即清空 L1”。
 
+**Phase 3（代码完成；DeepSeek 估算偏差待用真实 key 测量后打 tag `phase-3`）**
+- 按 §11 实现：`internal/ratelimit`（`reserve.lua` / `settle.lua` + 公共函数，RPM/TPM/配额全过或全不过；欠账下限；Retry-After 公式；Redis 短路器；local/open/closed 降级；上游 Redis 令牌桶 + 本地信号量）、`internal/tokenize`（tiktoken o200k_base，离线编码表）、handler 接入（预扣、`x-ratelimit-*` 响应头、所有路径对账）。
+- 实现中发现并修复：go-redis v9 默认 `ContextTimeoutEnabled=false`，context 截止时间不作用于连接读写，50ms 的 `op_timeout` 实际不生效（Redis 卡住时会等到默认 3s 读超时）。网关和测试的 Redis 客户端都已开启，`CLIENT PAUSE` 集成测试验证每次调用在 50ms 级别返回。
+- 验证：
+  - 单元测试覆盖短路器（超时计为失败、只放行一个探测）、本地令牌桶、三种降级策略、响应头格式、§11.4 表中每条对账路径（含客户端在首 chunk 前/流中途断开）。
+  - 集成测试（真实 Redis，注入时间）覆盖补充与容量上限、欠账下限与 Retry-After（40s / 70s 两个精确值）、request_too_large、全过或全不过（TPM 或配额拒绝时不消耗 RPM）、配额按实际累加、生产路径使用 Redis TIME。
+  - **多实例准确性**：3 个 Limiter（独立连接）、24 个并发 goroutine、3 秒内发起 32815 次请求（压力约为上界的 180 倍），放行 179 次，理论上界 C + r·T = 180。
+  - `CLIENT PAUSE` 降级与恢复；上游并发等待 150ms 后 503、Retry-After 超过等待预算时立即失败。
+  - compose 起栈后 `scripts/smoke.sh` 新增 RPM 打满后 429（响应头与 Retry-After）、配额先检查后扣减，全部通过；栈上 Redis 平均延迟约 0.5ms/次。
+- 待办：`tools/tokencheck` 用真实 DeepSeek key 测量估算偏差（§11.3），结果写入 README。
+
 ## 10. Phase 2 详细设计：多租户、认证与 Admin API（v0.3，已确认）
 
 ### 10.1 范围
