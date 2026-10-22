@@ -48,6 +48,18 @@ ratelimit:
 upstream:
   acquire_timeout: 2s        # 上游限流/并发许可打满时最多等待，超时返回 503
 
+# 响应缓存，见 docs/DESIGN.md §16。缓存使用独立的 Redis 实例（maxmemory + allkeys-lru）：
+# 内存上限与淘汰策略是实例级的，与限流共用实例会让缓存挤掉限流状态。
+cache:
+  redis:
+    addr: ${CACHE_REDIS_ADDR:-localhost:6380}
+    op_timeout: 50ms
+  embedding:                   # 语义缓存的 embedding 服务（text-embeddings-inference）；url 为空时不启用语义缓存
+    url: ${EMBEDDING_URL:-}
+    timeout: 150ms             # 超时就跳过语义缓存
+    dim: 512                   # BAAI/bge-small-zh-v1.5
+  write_queue: 1000
+
 # 容错，见 docs/DESIGN.md §14
 resilience:
   retry:
@@ -116,8 +128,14 @@ models:
   - name: mock-chat
     max_output_tokens: 4096
     timeout: 90s                 # 整个请求（重试、fallback）的预算，大于单个目标的 total
+    cache:
+      exact: { ttl: 1h }         # 默认开启；temperature 显式为 0 或请求头 X-Gateway-Cache: allow 时使用
+      semantic: opt_in           # 只对开启了 semantic_cache 的租户生效
+      semantic_threshold: 0.95   # 以 §16.10 检索评测的结果为准
     targets:
-      - { provider: mock, model: mock-1 }
+      - provider: mock
+        model: mock-1
+        price: { input_cache_hit: 0.1, input_cache_miss: 1.0, output: 2.0 }   # 示例单价（mock 上游，仅用于演示“节省的成本”）
       - { provider: mock-b, model: mock-1 }
 
   # DeepSeek 官方默认开启思考模式。chat-default 默认关闭（客户端显式传 thinking 时不覆盖），
@@ -131,6 +149,7 @@ models:
         model: deepseek-flash
         params: { thinking: { type: disabled } }
         capabilities: [tools, json_mode]
+        # price: { input_cache_hit: …, input_cache_miss: …, output: … }   # 按 DeepSeek 官方价格填写（每百万 token，美元）
       - provider: openai
         model: gpt-4o-mini
         capabilities: [tools, json_mode, json_schema, vision]

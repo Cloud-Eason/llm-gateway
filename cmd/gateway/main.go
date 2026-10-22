@@ -18,8 +18,10 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/admin"
 	"github.com/Cloud-Eason/llm-gateway/internal/api"
 	"github.com/Cloud-Eason/llm-gateway/internal/auth"
+	"github.com/Cloud-Eason/llm-gateway/internal/cache"
 	"github.com/Cloud-Eason/llm-gateway/internal/config"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
+	"github.com/Cloud-Eason/llm-gateway/internal/pricing"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider/openaicompat"
 	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
@@ -166,10 +168,15 @@ func run(cfgPath string) error {
 		Metrics: metrics, Logger: logger,
 	})
 
+	responseCache, closeCache := buildCache(cfg, rdb, metrics, logger)
+	defer closeCache()
+
 	app := api.NewHandler(api.Options{
 		Authenticate:       authn.Middleware,
 		Reserve:            api.LimiterReserve(limiter),
+		ReserveRequest:     limiter.ReserveRequest,
 		Executor:           executor,
+		Cache:              responseCache,
 		Estimator:          estimator,
 		DefaultMaxTokens:   cfg.RateLimit.DefaultMaxTokens,
 		Router:             rt,
@@ -253,17 +260,52 @@ func buildRouter(cfg *config.Config, reg *provider.Registry, timeouts map[string
 				params[k] = b
 			}
 			targets = append(targets, router.Target{Provider: tc.Provider, Model: tc.Model, Timeouts: timeouts[tc.Provider],
-				Params: params, Capabilities: tc.Capabilities, DropParams: tc.DropParams})
+				Params: params, Capabilities: tc.Capabilities, DropParams: tc.DropParams, Price: pricing.Price(tc.Price)})
 		}
 		if len(targets) == 0 {
 			log.Warn("model alias disabled: no available target", slog.String("model", mc.Name))
 			continue
 		}
-		routes = append(routes, router.Route{Alias: mc.Name, Targets: targets, MaxOutputTokens: mc.MaxOutputTokens, DefaultMaxTokens: mc.DefaultMaxTokens, Timeout: mc.Timeout})
+		mcc := mc.Cache
+		policy := cache.Policy{
+			Enabled: mcc.Exact.Enabled == nil || *mcc.Exact.Enabled, TTL: mcc.Exact.TTL,
+			ImplicitTemperatureZero: mcc.Exact.ImplicitTemperatureZero == nil || *mcc.Exact.ImplicitTemperatureZero,
+			Semantic:                cache.ParseSemanticMode(mcc.Semantic), SemanticThreshold: mcc.SemanticThreshold,
+		}
+		routes = append(routes, router.Route{Alias: mc.Name, Targets: targets, MaxOutputTokens: mc.MaxOutputTokens,
+			DefaultMaxTokens: mc.DefaultMaxTokens, Timeout: mc.Timeout, Cache: policy})
 		log.Info("model alias enabled", slog.String("model", mc.Name), slog.Int("targets", len(targets)))
 	}
 	if len(routes) == 0 {
 		return nil, errors.New("no model alias is available, check provider API keys")
 	}
 	return router.New(routes, reg.Has)
+}
+
+// buildCache 创建响应缓存（DESIGN.md §16）。缓存使用独立的 Redis 实例（maxmemory + allkeys-lru）；
+// 未配置时退回主实例（只用于本地开发，Config.Warnings 会告警）。配置了 embedding 服务时启用语义缓存。
+func buildCache(cfg *config.Config, main *redis.Client, metrics *observability.Metrics, log *slog.Logger) (*cache.Cache, func()) {
+	cc := cfg.Cache
+	addr, password, db := cc.Redis.Addr, cc.Redis.Password, cc.Redis.DB
+	if addr == "" {
+		addr, password, db = cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB
+	}
+	// RESP2：FT.SEARCH 的结果按数组解析。ContextTimeoutEnabled：让 op_timeout 作用于连接读写（§12）。
+	rdb := redis.NewClient(&redis.Options{Addr: addr, Password: password, DB: db, Protocol: 2, ContextTimeoutEnabled: true})
+	opts := cache.Options{
+		Store:     cache.NewStore(rdb, cc.Redis.KeyPrefix, cc.Redis.OpTimeout),
+		Versions:  cache.NewVersions(rdb, cc.Redis.KeyPrefix, cc.Redis.OpTimeout, metrics),
+		QueueSize: cc.WriteQueue, Metrics: metrics, Logger: log,
+	}
+	if cc.Embedding.URL != "" {
+		opts.Embedder, opts.EmbedTimeout = cache.NewTEI(cc.Embedding.URL), cc.Embedding.Timeout
+		// 向量写入与查询的超时要大于普通操作：HNSW 插入比 GET/SET 慢。
+		opts.Index = cache.NewIndex(rdb, cc.Redis.KeyPrefix, cc.Embedding.Dim, max(cc.Redis.OpTimeout, 200*time.Millisecond))
+		log.Info("semantic cache available", slog.String("embedding", cc.Embedding.URL), slog.Int("dim", cc.Embedding.Dim))
+	}
+	c := cache.New(opts)
+	return c, func() {
+		c.Close()
+		_ = rdb.Close()
+	}
 }

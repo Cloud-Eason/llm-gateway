@@ -103,6 +103,24 @@ done
 echo "OK   disabled key rejected after $(( ($(date +%s%N) - start) / 1000000 ))ms (cache_invalidation=$inv)"
 check "disabled code" "$(curl -sS "${AUTH[@]}" "$GW/v1/models" | json 'd["error"]["code"]')" api_key_disabled
 
-echo "== 10. 审计日志"
+echo "== 10. 响应缓存"
+C_KEY=$(admin POST /admin/keys "{\"tenant_id\":\"$TENANT\",\"name\":\"cache\",\"allowed_models\":[\"*\"],\"rpm_limit\":600,\"tpm_limit\":1000000}" | json 'd["api_key"]')
+AUTH=(-H "Authorization: Bearer $C_KEY" -H 'Content-Type: application/json')   # 第 9 步已经禁用了原来的 key
+CBODY="{\"model\":\"mock-chat\",\"temperature\":0,\"messages\":[{\"role\":\"user\",\"content\":\"cache $(date +%s%N)\"}]}"
+hdr() { curl -sS -D - -o /dev/null "${AUTH[@]}" "$GW/v1/chat/completions" "$@" | tr -d '\r' | grep -i '^x-gateway-cache:' | awk '{print $2}'; }
+check "temperature 0, first request" "$(hdr -d "$CBODY")" MISS
+sleep 0.5   # 缓存写入是异步的
+check "same request again" "$(hdr -d "$CBODY")" HIT-EXACT
+check "X-Gateway-Cache: bypass" "$(hdr -H 'X-Gateway-Cache: bypass' -d "$CBODY")" BYPASS
+check "temperature unset is not cached" "$(hdr -d "$BODY")" BYPASS
+SBODY=$(echo "$CBODY" | sed 's/"temperature":0/"temperature":0,"stream":true/')
+check "stream request replays the cached answer" "$(hdr -N -d "$SBODY")" HIT-EXACT
+check "replayed stream ends with [DONE]" "$(curl -fsS -N "${AUTH[@]}" "$GW/v1/chat/completions" -d "$SBODY" | grep -c '^data: \[DONE\]')" 1
+# singleflight：两个相同的新请求几乎同时到达，第二个由第一个的上游调用服务
+NBODY=$(echo "$CBODY" | sed "s/cache [0-9]*/sf $(date +%s%N)/")
+hdr -d "$NBODY" >/dev/null & sleep 0.05; second=$(hdr -d "$NBODY"); wait
+check "concurrent identical request is coalesced" "$([ "$second" = COALESCED ] || [ "$second" = HIT-EXACT ] && echo yes)" yes
+
+echo "== 11. 审计日志"
 check "audit actions for the key" "$(admin GET "/admin/audit?target_id=$KEY_ID" | json '",".join(e["action"] for e in d["data"])')" "key.update,key.create"
 echo "all smoke checks passed"

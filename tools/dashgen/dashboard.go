@@ -10,9 +10,9 @@ const (
 
 // 豁免“必须返回数据”检查的原因（检查脚本与面板描述共用）。
 const (
-	exemptPhase6  = "No data until Phase 6 (response cache)."
-	exemptPhase7  = "No data until Phase 7 (usage metering writes llm_cost_usd_total)."
-	exemptBalance = "No data when no provider has a balance endpoint configured (e.g. mock upstreams)."
+	exemptSemantic = "No data when the semantic cache is not enabled (embedding profile and EMBEDDING_URL)."
+	exemptPhase7   = "No data until Phase 7 (usage metering writes llm_cost_usd_total)."
+	exemptBalance  = "No data when no provider has a balance endpoint configured (e.g. mock upstreams)."
 )
 
 func dashboardSpec() []row {
@@ -49,10 +49,19 @@ func dashboardSpec() []row {
 				q(`sum by (tenant) (rate(llm_cost_usd_total{`+selModel+`,tenant=~"$tenant"}`+rate+`)) * 3600`, "{{tenant}}")), exemptPhase7),
 		}},
 		{Title: "Cache", Panels: []panel{
-			exempt(ts("Cache hit ratio", "percentunit", 12,
-				q(`sum(rate(llm_cache_hits_total`+rate+`)) / sum(rate(llm_requests_total{`+sel+`}`+rate+`))`, "hit ratio")), exemptPhase6),
-			exempt(ts("Cache hits by layer", "reqps", 12,
-				q(`sum by (layer) (rate(llm_cache_hits_total`+rate+`))`, "{{layer}}")), exemptPhase6),
+			ts("Cache hit ratio by layer", "percentunit", 8,
+				q(`sum by (layer) (rate(llm_cache_hits_total`+rate+`)) / ignoring (layer) group_left sum(rate(llm_requests_total{`+sel+`}`+rate+`))`, "{{layer}}")),
+			ts("Cache lookups by result", "reqps", 8,
+				q(`sum by (layer, result) (rate(llm_cache_lookups_total`+rate+`))`, "{{layer}} {{result}}")),
+			ts("Saved upstream cost (USD/hour)", "currencyUSD", 8,
+				q(`sum by (model) (rate(llm_cache_saved_cost_usd_total{`+selModel+`}`+rate+`)) * 3600`, "{{model}}")),
+			ts("Coalesced requests (singleflight)", "reqps", 8,
+				q(`sum by (model) (rate(llm_cache_coalesced_total{`+selModel+`}`+rate+`))`, "{{model}}")),
+			exempt(ts("Embedding latency P95 (semantic cache)", "s", 8,
+				quantile(0.95, "llm_cache_embedding_seconds", "", "result")), exemptSemantic),
+			exempt(ts("Semantic similarity of the nearest neighbour (P10 / P50)", "percentunit", 8,
+				quantileAs(0.1, "llm_cache_semantic_similarity", "", "outcome", "{{outcome}} p10"),
+				quantileAs(0.5, "llm_cache_semantic_similarity", "", "outcome", "{{outcome}} p50")), exemptSemantic),
 		}},
 		{Title: "Resilience", Panels: []panel{
 			breakerTimeline("Circuit breaker state", 12,
