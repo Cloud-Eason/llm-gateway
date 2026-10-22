@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
 
 func TestWordJaccard(t *testing.T) {
 	a := "How long is the train ride from Boston to New York?"
@@ -86,5 +89,33 @@ func TestParseRegenMergesObjects(t *testing.T) {
 	}
 	if _, err := parseRegen([]byte(`{"items":[]}`)); err == nil {
 		t.Fatal("empty response should be an error")
+	}
+}
+
+func TestApplyDecisions(t *testing.T) {
+	path := t.TempDir() + "/d.tsv"
+	content := "# comment\n" +
+		"t00-00\tnumber\tremove\tnecessarily same: policy\tCan I return 8 items?\n" +
+		"t00-00\tentity\tkeep\tcoincidentally same: year changed\tCan I return 5 items to Gap?\n" +
+		"t00-01\tparaphrase\tremove_anchor\tanchor is ill-formed: drop\tGarbled?\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := readDecisions(path)
+	if err != nil || len(ds) != 3 {
+		t.Fatalf("decisions = %+v, err = %v", ds, err)
+	}
+	anchors := []Anchor{
+		{ID: "t00-00", Text: "Can I return 5 items?", Paraphrases: []string{"Is returning 5 items allowed?"},
+			HardNegatives: []HardNeg{{Category: "number", Text: "can I return 8 items"}, {Category: "entity", Text: "Can I return 5 items to Gap?"}}},
+		{ID: "t00-01", Text: "x y z w", Paraphrases: []string{"Garbled?"}, HardNegatives: []HardNeg{{Category: "entity", Text: "x y z q"}}},
+	}
+	step := newStep("test")
+	out := applyDecisions(anchors, ds, step)
+	if len(out) != 1 || len(out[0].HardNegatives) != 1 || out[0].HardNegatives[0].Category != "entity" {
+		t.Fatalf("out = %+v", out)
+	}
+	if step.Pairs["number"]["necessarily same"] != 1 || step.Anchors["anchor ill-formed"] != 1 {
+		t.Errorf("step = %+v", step)
 	}
 }

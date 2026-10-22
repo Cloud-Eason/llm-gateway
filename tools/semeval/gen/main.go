@@ -11,6 +11,7 @@
 //	go run ./tools/semeval/gen -out tools/semeval/data -append       # add anchors for topics not yet in anchors.jsonl
 //	go run ./tools/semeval/gen -out tools/semeval/data -sample 200   # only rewrite the review sample
 //	go run ./tools/semeval/gen -out tools/semeval/data -regen number,time_unit   # regenerate the hard negatives of some categories
+//	go run ./tools/semeval/gen -out tools/semeval/data -filter       # apply the cross-checked review and an LLM validity check
 //
 // The prompts are in this file and are committed together with the dataset.
 package main
@@ -158,6 +159,7 @@ func main() {
 	nTopics := flag.Int("topics", 30, "use only the first n topics (pilot runs); the first run used 30")
 	appendNew := flag.Bool("append", false, "generate only topics missing from anchors.jsonl and append them")
 	sample := flag.Int("sample", 0, "only (re)write the human review sample of this many pairs")
+	filter := flag.Bool("filter", false, "apply the cross-checked review (human_check.md) and an LLM validity check to anchors.jsonl")
 	regen := flag.String("regen", "", "comma-separated categories whose hard negatives are regenerated for the existing anchors")
 	concurrency := flag.Int("concurrency", 6, "parallel requests")
 	flag.Parse()
@@ -184,6 +186,12 @@ func main() {
 		fail(errors.New("DEEPSEEK_API_KEY is not set"))
 	}
 	c := &client{url: "https://api.deepseek.com", key: key, model: "deepseek-flash", http: &http.Client{Timeout: 5 * time.Minute}}
+	if *filter {
+		if err := runFilter(c, *out, *concurrency); err != nil {
+			fail(err)
+		}
+		return
+	}
 	if *regen != "" {
 		if err := runRegen(c, *out, strings.Split(*regen, ","), *concurrency); err != nil {
 			fail(err)
