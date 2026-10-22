@@ -1,0 +1,42 @@
+# QQP wrong-hit audit (intfloat/multilingual-e5-small, test split, every wrong hit at the tune threshold, index 5000 and 20000)
+# Question: is the entry that was hit the same question as the query (would its cached answer necessarily answer the query)?
+# Reviewed by an LLM (Claude) looking only at the query and the hit, not the expected anchor; not cross-checked. Texts are not included (QQP is not redistributed): SHA-256 prefixes of the exact query and hit texts.
+id	similarity	query_sha256	hit_sha256	verdict	note
+qqp-5000-01	0.9924	9847dfeb2691	5c5e8d57045d	same	wording only
+qqp-5000-02	0.9948	20bd387e7f2f	11211918c5d4	same	wording only
+qqp-5000-03	0.9920	538c34d64420	7571fde4ba50	same	wording only
+qqp-5000-04	0.9970	a42b74841068	df6755a93568	same	wording only
+qqp-5000-05	0.9965	2121d8bcf493	acf64b65a14a	same	wording only
+qqp-5000-06	0.9987	0df4754ce7bf	095453c8c57d	same	wording only
+qqp-5000-07	0.9987	0df4754ce7bf	095453c8c57d	same	wording only
+qqp-5000-08	0.9976	c2a2b6975a22	2360880ff87a	same	wording only
+qqp-5000-09	0.9953	760de9c4cf0c	ea43bc47f13c	same	wording only
+qqp-20000-01	0.9962	8bc61f917a0d	56959729735d	same	wording only
+qqp-20000-02	0.9966	01bfad433dac	080f66868a31	same	wording only
+qqp-20000-03	0.9946	a7fa357991b8	c95d843cc1d6	same	wording only
+qqp-20000-04	0.9964	da1daae33f3f	b7682f428ed0	same	wording only
+qqp-20000-05	0.9970	a42b74841068	df6755a93568	same	wording only
+qqp-20000-06	0.9972	2121d8bcf493	f851220f7836	same	wording only
+qqp-20000-07	0.9976	5e7a742a079a	de5bef74c617	same	wording only
+qqp-20000-08	0.9983	2b52621d6deb	a711530d9331	same	wording only
+qqp-20000-09	0.9984	6c10834acc15	9a1587f48cdd	same	wording only
+qqp-20000-10	0.9987	0df4754ce7bf	095453c8c57d	same	wording only
+qqp-20000-11	0.9948	ca10cbf6908e	eaef2e2568dd	same	wording only
+qqp-20000-12	0.9951	3ce6d7c47bb3	a117e4a84072	same	wording only
+qqp-20000-13	0.9959	3fd497e90388	43802207b176	same	wording only
+qqp-20000-14	0.9945	f4ce33d19c7a	2d89b4eb38d0	same	wording only
+qqp-20000-15	0.9987	28b13e3a0156	864f8285d19d	same	wording only
+qqp-20000-16	0.9962	742f8ba39f54	730dfadc8d5a	same	wording only
+qqp-20000-17	0.9983	2b52621d6deb	a711530d9331	same	wording only
+qqp-20000-18	0.9987	0df4754ce7bf	095453c8c57d	same	wording only
+qqp-20000-19	0.9944	5fdecf044c23	f4c03920af10	same	wording only
+qqp-20000-20	0.9976	c2a2b6975a22	2360880ff87a	same	wording only
+qqp-20000-21	0.9950	da23e3500be3	32a288de94d4	same	wording only
+qqp-20000-22	0.9950	2b9692a0a281	3a8426fd8e4e	same	wording only
+qqp-20000-23	0.9953	760de9c4cf0c	ea43bc47f13c	same	wording only
+qqp-20000-24	0.9986	92da14d793ea	ae2592d17e50	same	wording only
+qqp-20000-25	0.9935	73d50f364d83	e29af0318b33	same	wording only
+qqp-20000-26	0.9943	775a9a945b0d	338e8fcdc586	same	wording only
+qqp-20000-27	0.9944	683ec17192d9	4c1f0b42328f	same	wording only
+qqp-20000-28	0.9945	9cf75e55ebda	382d4437ac0d	different	the query also asks why; the cached answer may not explain
+qqp-20000-29	0.9946	47af421e2d2b	53ac3236d3d0	same	wording only
