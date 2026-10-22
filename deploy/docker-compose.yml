@@ -157,8 +157,10 @@ services:
     depends_on: [prometheus]
     mem_limit: 256m
 
+# Explicit names (the same names compose generated before) so the Makefile's reset target can refer to them
+# without depending on the project name.
 volumes:
-  prometheus-data:
-  postgres-data:
-  redis-data:
-  embedding-models:
+  prometheus-data: { name: llm-gateway_prometheus-data }
+  postgres-data: { name: llm-gateway_postgres-data }
+  redis-data: { name: llm-gateway_redis-data }
+  embedding-models: { name: llm-gateway_embedding-models }

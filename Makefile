@@ -51,6 +51,7 @@ down:
 	COMPOSE_PROFILES='*' docker compose -f deploy/docker-compose.yml down
 
 # Clean state: delete the data volumes (Postgres, main Redis, Prometheus) but keep the embedding model cache.
+# The volume names are set explicitly in deploy/docker-compose.yml.
 reset: down
 	docker volume rm -f llm-gateway_postgres-data llm-gateway_redis-data llm-gateway_prometheus-data
 
