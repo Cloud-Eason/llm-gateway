@@ -22,6 +22,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
 	tcredis "github.com/testcontainers/testcontainers-go/modules/redis"
+	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/Cloud-Eason/llm-gateway/internal/store"
 )
@@ -77,7 +78,11 @@ func start(ctx context.Context) (*Env, error) {
 		return e, err
 	}
 
-	rd, err := tcredis.Run(ctx, RedisImage)
+	// The redis module waits only 10s for the port (Postgres gets the 60s default). Under `go test -p 2 -race`, with every
+	// package starting its own containers, Docker can take longer and the run failed once with "external check ... context
+	// deadline exceeded" after Redis had logged it was ready. Same checks, with a limit inside Main's 3 minutes.
+	rd, err := tcredis.Run(ctx, RedisImage, testcontainers.WithWaitStrategyAndDeadline(2*time.Minute,
+		wait.ForListeningPort("6379/tcp").WithStartupTimeout(2*time.Minute), wait.ForLog("* Ready to accept connections")))
 	if rd != nil {
 		e.stop = append(e.stop, func() { _ = testcontainers.TerminateContainer(rd) })
 	}
