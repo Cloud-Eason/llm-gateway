@@ -23,8 +23,25 @@ type Embedder interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
 }
 
+// EvaluatedModel and EvaluatedPrefix are the embedding model and input prefix that the default semantic_threshold and
+// semantic_languages were evaluated with (DESIGN.md §16.10); with any other model they need a new evaluation.
+const (
+	EvaluatedModel  = "intfloat/multilingual-e5-small"
+	EvaluatedPrefix = "query: "
+)
+
+// EvaluationWarning returns a warning when the served model or the prefix is not the evaluated one, or "".
+func EvaluationWarning(modelID, prefix string) string {
+	if modelID == EvaluatedModel && prefix == EvaluatedPrefix {
+		return ""
+	}
+	return fmt.Sprintf("the embedding service serves %q with prefix %q, but semantic_threshold and semantic_languages were evaluated for %q with prefix %q (DESIGN.md §16.10): similarities are not comparable across models, so re-run tools/semeval before relying on the semantic cache",
+		modelID, prefix, EvaluatedModel, EvaluatedPrefix)
+}
+
 // TEI calls HuggingFace text-embeddings-inference's POST /embed (DESIGN.md §16.9).
 type TEI struct {
+	base   string
 	url    string
 	prefix string
 	client *http.Client
@@ -32,7 +49,34 @@ type TEI struct {
 
 // NewTEI returns a client that prepends prefix to every input (E5 models expect "query: ", §5.5.1).
 func NewTEI(baseURL, prefix string) *TEI {
-	return &TEI{url: strings.TrimRight(baseURL, "/") + "/embed", prefix: prefix, client: &http.Client{}}
+	base := strings.TrimRight(baseURL, "/")
+	return &TEI{base: base, url: base + "/embed", prefix: prefix, client: &http.Client{}}
+}
+
+// Prefix is the input prefix the client prepends.
+func (t *TEI) Prefix() string { return t.prefix }
+
+// ModelID asks the service which model it serves (GET /info).
+func (t *TEI) ModelID(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, t.base+"/info", nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("embedding service /info: status %d", resp.StatusCode)
+	}
+	var info struct {
+		ModelID string `json:"model_id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
+		return "", err
+	}
+	return info.ModelID, nil
 }
 
 func (t *TEI) Embed(ctx context.Context, text string) ([]float32, error) {

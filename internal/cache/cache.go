@@ -28,8 +28,8 @@ type Options struct {
 	// language use the exact cache only (neither looked up in nor written to the semantic index). nil: every language.
 	SemanticLanguages []string
 	QueueSize         int
-	Metrics       *observability.Metrics
-	Logger        *slog.Logger
+	Metrics           *observability.Metrics
+	Logger            *slog.Logger
 }
 
 // Cache combines the exact cache, semantic cache, version tracking, singleflight, and asynchronous writes.

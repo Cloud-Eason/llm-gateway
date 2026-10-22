@@ -37,3 +37,29 @@ func TestTEIPrependsPrefix(t *testing.T) {
 		t.Fatalf("vector = %v", v)
 	}
 }
+
+func TestTEIModelIDAndEvaluationWarning(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/info" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"model_id":"BAAI/bge-small-en-v1.5","version":"1.8.3"}`)
+	}))
+	defer ts.Close()
+
+	tei := cache.NewTEI(ts.URL+"/", "")
+	id, err := tei.ModelID(context.Background())
+	if err != nil || id != "BAAI/bge-small-en-v1.5" {
+		t.Fatalf("ModelID = %q, %v", id, err)
+	}
+	if cache.EvaluationWarning(id, tei.Prefix()) == "" {
+		t.Error("a model other than the evaluated one must produce a warning")
+	}
+	if cache.EvaluationWarning(cache.EvaluatedModel, "") == "" {
+		t.Error("the evaluated model without its prefix must produce a warning")
+	}
+	if w := cache.EvaluationWarning(cache.EvaluatedModel, cache.EvaluatedPrefix); w != "" {
+		t.Errorf("the evaluated model and prefix: unexpected warning %q", w)
+	}
+}

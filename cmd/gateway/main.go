@@ -297,7 +297,9 @@ func buildCache(cfg *config.Config, main *redis.Client, metrics *observability.M
 		QueueSize: cc.WriteQueue, Metrics: metrics, Logger: log,
 	}
 	if cc.Embedding.URL != "" {
-		opts.Embedder, opts.EmbedTimeout = cache.NewTEI(cc.Embedding.URL, cc.Embedding.Prefix), cc.Embedding.Timeout
+		tei := cache.NewTEI(cc.Embedding.URL, cc.Embedding.Prefix)
+		opts.Embedder, opts.EmbedTimeout = tei, cc.Embedding.Timeout
+		checkEmbeddingModel(log, tei)
 		opts.SemanticLanguages = append([]string{}, *cc.Embedding.SemanticLanguages...) // non-nil: [] allows no language
 		// Vector writes and queries need a longer timeout than ordinary operations: HNSW inserts are slower than GET/SET.
 		opts.Index = cache.NewIndex(rdb, cc.Redis.KeyPrefix, cc.Embedding.Dim, max(cc.Redis.OpTimeout, 200*time.Millisecond))
@@ -308,5 +310,20 @@ func buildCache(cfg *config.Config, main *redis.Client, metrics *observability.M
 	return c, func() {
 		c.Close()
 		_ = rdb.Close()
+	}
+}
+
+// checkEmbeddingModel warns when the embedding service is not the model the semantic-cache defaults were evaluated with.
+// It never blocks startup: the service may still be loading the model, and the semantic cache skips itself until it answers.
+func checkEmbeddingModel(log *slog.Logger, tei *cache.TEI) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	id, err := tei.ModelID(ctx)
+	if err != nil {
+		log.Warn("config warning", slog.String("warning", "could not check which model the embedding service serves: "+err.Error()))
+		return
+	}
+	if w := cache.EvaluationWarning(id, tei.Prefix()); w != "" {
+		log.Warn("config warning", slog.String("warning", w))
 	}
 }
