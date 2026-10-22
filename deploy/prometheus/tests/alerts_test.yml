@@ -1,0 +1,104 @@
+# promtool test rules：make test-rules
+rule_files:
+  - ../rules/alerts.yml
+evaluation_interval: 1m
+
+tests:
+  - name: circuit breaker open for more than 1 minute
+    interval: 1m
+    input_series:
+      - series: 'llm_circuit_breaker_state{provider="p",model="m",instance="a"}'
+        values: '0 0 2x10'
+      - series: 'llm_circuit_breaker_state{provider="p",model="m",instance="b"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: CircuitBreakerOpen
+        exp_alerts:
+          - exp_labels: {provider: p, model: m, severity: warning}
+            exp_annotations:
+              summary: "Circuit breaker for p/m is open"
+              description: "Requests skip this target and fall back. Check the upstream's error rate and latency."
+
+  - name: all keys cooling but no traffic does not alert (stale gauge)
+    interval: 1m
+    input_series:
+      - series: 'llm_upstream_keys_available{provider="p",instance="a"}'
+        values: '0x10'
+      - series: 'llm_upstream_attempts_total{provider="p",model="m",outcome="skip_no_key"}'
+        values: '5x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: UpstreamAllKeysCoolingDown
+        exp_alerts: []
+
+  - name: all keys cooling while requests are being skipped
+    interval: 1m
+    input_series:
+      - series: 'llm_upstream_keys_available{provider="p",instance="a"}'
+        values: '0x10'
+      - series: 'llm_upstream_attempts_total{provider="p",model="m",outcome="skip_no_key"}'
+        values: '0+3x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: UpstreamAllKeysCoolingDown
+        exp_alerts:
+          - exp_labels: {provider: p, severity: critical}
+            exp_annotations:
+              summary: "All API keys of p are cooling down"
+              description: "The provider is treated as unavailable; requests fall back or fail with 503. Check for 401/402/429 in the gateway logs."
+
+  - name: rate limiter degraded for more than 2 minutes
+    interval: 1m
+    input_series:
+      - series: 'llm_ratelimit_degraded{instance="a"}'
+        values: '1x10'
+      - series: 'llm_ratelimit_degraded{instance="b"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RateLimiterRedisDegraded
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RateLimiterRedisDegraded
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "Rate limiting runs in degraded mode (Redis unavailable)"
+              description: "Limits fall back to per-instance 1/N buckets and quota enforcement is relaxed; usage accounting in PostgreSQL is unaffected."
+
+  - name: balance below the configured threshold
+    interval: 1m
+    input_series:
+      - series: 'llm_upstream_balance{provider="p",key_id="k0",currency="CNY"}'
+        values: '5x10'
+      - series: 'llm_upstream_balance{provider="p",key_id="k1",currency="CNY"}'
+        values: '50x10'
+      - series: 'llm_upstream_balance_alert_threshold{provider="p"}'
+        values: '10x10'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: UpstreamBalanceLow
+        exp_alerts:
+          - exp_labels: {provider: p, key_id: k0, currency: CNY, severity: warning}
+            exp_annotations:
+              summary: "Upstream account of p key k0 is low or unavailable"
+
+  - name: gateway down
+    interval: 1m
+    input_series:
+      - series: 'up{job="gateway",instance="10.0.0.1:8080"}'
+        values: '1 0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: GatewayDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: GatewayDown
+        exp_alerts:
+          - exp_labels: {job: gateway, instance: "10.0.0.1:8080", severity: critical}
+            exp_annotations:
+              summary: "Gateway instance 10.0.0.1:8080 is down"

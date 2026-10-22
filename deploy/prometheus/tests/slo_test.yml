@@ -1,0 +1,104 @@
+# promtool test rules：make test-rules
+rule_files:
+  - ../rules/slo.yml
+evaluation_interval: 1m
+
+tests:
+  # 每分钟 100 个成功请求；第 60~80 分钟每分钟额外 50 个 502（错误率 33%，燃烧率约 67）。
+  - name: fast burn pages, and clears once the short windows have passed
+    interval: 1m
+    input_series:
+      - series: 'llm_requests_total{model="m",provider="p",status="200",cache_hit="miss"}'
+        values: '0+100x180'
+      - series: 'llm_requests_total{model="m",provider="p",status="502",cache_hit="miss"}'
+        values: '0x60 50+50x19 1000x100'
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: GatewayErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: availability
+            exp_annotations:
+              summary: "Gateway is burning its availability error budget fast"
+              description: "The 5xx ratio is far above the SLO; at this rate the monthly budget is gone within days. Check the Resilience dashboard."
+      # 故障在第 80 分钟结束：5m 窗口已经干净，但 30m 窗口仍覆盖故障期，6h/30m 这一组仍在告警
+      - eval_time: 100m
+        alertname: GatewayErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: availability
+            exp_annotations:
+              summary: "Gateway is burning its availability error budget fast"
+              description: "The 5xx ratio is far above the SLO; at this rate the monthly budget is gone within days. Check the Resilience dashboard."
+      # 30m 窗口滑过故障期之后告警消失
+      - eval_time: 115m
+        alertname: GatewayErrorBudgetBurnFast
+        exp_alerts: []
+
+  # 3 分钟的抖动：短窗口超过阈值，但长窗口没有，不告警。
+  - name: a short blip does not page
+    interval: 1m
+    input_series:
+      - series: 'llm_requests_total{model="m",provider="p",status="200",cache_hit="miss"}'
+        values: '0+100x120'
+      - series: 'llm_requests_total{model="m",provider="p",status="502",cache_hit="miss"}'
+        values: '0x60 50+50x2 150x60'
+    alert_rule_test:
+      - eval_time: 63m
+        alertname: GatewayErrorBudgetBurnFast
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: GatewayErrorBudgetBurnFast
+        exp_alerts: []
+
+  # 错误率 1%（燃烧率约 2）持续一天：只开工单，不呼人。
+  - name: slow burn opens a ticket but does not page
+    interval: 1m
+    input_series:
+      - series: 'llm_requests_total{model="m",provider="p",status="200",cache_hit="miss"}'
+        values: '0+100x1500'
+      - series: 'llm_requests_total{model="m",provider="p",status="502",cache_hit="miss"}'
+        values: '0+1x1500'
+    alert_rule_test:
+      - eval_time: 1440m
+        alertname: GatewayErrorBudgetBurnSlow
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              slo: availability
+            exp_annotations:
+              summary: "Gateway is slowly burning its availability error budget"
+      - eval_time: 1440m
+        alertname: GatewayErrorBudgetBurnFast
+        exp_alerts: []
+
+  # 大量 429：不进分母，否则会把 10% 的错误率稀释到 1% 以下而不告警。
+  - name: 429 and 499 are excluded from the SLI
+    interval: 1m
+    input_series:
+      - series: 'llm_requests_total{model="m",provider="p",status="200",cache_hit="miss"}'
+        values: '0+100x30'
+      - series: 'llm_requests_total{model="m",provider="p",status="429",cache_hit="miss"}'
+        values: '0+1000x30'
+      - series: 'llm_requests_total{model="m",provider="p",status="499",cache_hit="miss"}'
+        values: '0+500x30'
+      - series: 'llm_requests_total{model="m",provider="p",status="502",cache_hit="miss"}'
+        values: '0+10x30'
+    promql_expr_test:
+      - expr: round(slo:availability_errors:ratio_rate5m * 1000)
+        eval_time: 20m
+        exp_samples:
+          - labels: '{}'
+            value: 91
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: GatewayErrorBudgetBurnFast
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: availability
+            exp_annotations:
+              summary: "Gateway is burning its availability error budget fast"
+              description: "The 5xx ratio is far above the SLO; at this rate the monthly budget is gone within days. Check the Resilience dashboard."

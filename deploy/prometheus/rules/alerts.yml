@@ -1,0 +1,54 @@
+# 容错与依赖告警（DESIGN.md §15.4）。熔断器和 key 状态在每个网关实例本地，按实例取最大/最小值。
+groups:
+  - name: gateway-alerts
+    rules:
+      - alert: CircuitBreakerOpen
+        expr: max by (provider, model) (llm_circuit_breaker_state) == 2
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Circuit breaker for {{ $labels.provider }}/{{ $labels.model }} is open"
+          description: "Requests skip this target and fall back. Check the upstream's error rate and latency."
+
+      - alert: UpstreamAllKeysCoolingDown
+        # gauge 只在选 key 时更新，没有流量时会一直停在 0：同时要求确实有请求因为没有可用 key 被跳过。
+        expr: |
+          max by (provider) (llm_upstream_keys_available) == 0
+          and on (provider)
+          sum by (provider) (rate(llm_upstream_attempts_total{outcome="skip_no_key"}[5m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "All API keys of {{ $labels.provider }} are cooling down"
+          description: "The provider is treated as unavailable; requests fall back or fail with 503. Check for 401/402/429 in the gateway logs."
+
+      - alert: RateLimiterRedisDegraded
+        expr: max(llm_ratelimit_degraded) == 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Rate limiting runs in degraded mode (Redis unavailable)"
+          description: "Limits fall back to per-instance 1/N buckets and quota enforcement is relaxed; usage accounting in PostgreSQL is unaffected."
+
+      - alert: UpstreamBalanceLow
+        # 阈值来自网关配置 providers[].balance.alert_below，以 gauge 导出。
+        expr: |
+          llm_upstream_balance < on (provider) group_left llm_upstream_balance_alert_threshold
+          or
+          llm_upstream_available == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Upstream account of {{ $labels.provider }} key {{ $labels.key_id }} is low or unavailable"
+
+      - alert: GatewayDown
+        expr: up{job="gateway"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Gateway instance {{ $labels.instance }} is down"

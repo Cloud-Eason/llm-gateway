@@ -1,0 +1,174 @@
+# SLO 记录规则与燃烧率告警（DESIGN.md §15.3、§15.4）。
+# 可用性 SLI：错误 = 网关 5xx；总数 = 全部 chat 请求 − 429（限流/配额拒绝）− 499（客户端断开）。
+# 它统计的是网关最终没能救回的失败（换 key、重试、fallback 都失败之后），衡量的是网关的容错能力。
+groups:
+  - name: slo-availability-recording
+    rules:
+      - record: slo:availability_errors:ratio_rate5m
+        expr: |
+          sum(rate(llm_requests_total{status=~"5.."}[5m]))
+          /
+          sum(rate(llm_requests_total{status!~"429|499"}[5m]))
+      - record: slo:availability_errors:ratio_rate30m
+        expr: |
+          sum(rate(llm_requests_total{status=~"5.."}[30m]))
+          /
+          sum(rate(llm_requests_total{status!~"429|499"}[30m]))
+      - record: slo:availability_errors:ratio_rate1h
+        expr: |
+          sum(rate(llm_requests_total{status=~"5.."}[1h]))
+          /
+          sum(rate(llm_requests_total{status!~"429|499"}[1h]))
+      - record: slo:availability_errors:ratio_rate2h
+        expr: |
+          sum(rate(llm_requests_total{status=~"5.."}[2h]))
+          /
+          sum(rate(llm_requests_total{status!~"429|499"}[2h]))
+      - record: slo:availability_errors:ratio_rate6h
+        expr: |
+          sum(rate(llm_requests_total{status=~"5.."}[6h]))
+          /
+          sum(rate(llm_requests_total{status!~"429|499"}[6h]))
+      - record: slo:availability_errors:ratio_rate1d
+        expr: |
+          sum(rate(llm_requests_total{status=~"5.."}[1d]))
+          /
+          sum(rate(llm_requests_total{status!~"429|499"}[1d]))
+      - record: slo:availability_errors:ratio_rate3d
+        expr: |
+          sum(rate(llm_requests_total{status=~"5.."}[3d]))
+          /
+          sum(rate(llm_requests_total{status!~"429|499"}[3d]))
+
+  # 网关处理开销 SLO：99% 的请求 < 50ms（不含上游耗时与容错等待，上游故障时不会误触发）。
+  - name: slo-processing-recording
+    rules:
+      - record: slo:processing_slow:ratio_rate2h
+        expr: |
+          1 - (
+            sum(rate(gateway_processing_seconds_bucket{le="0.05"}[2h]))
+            /
+            sum(rate(gateway_processing_seconds_count[2h]))
+          )
+      - record: slo:processing_slow:ratio_rate6h
+        expr: |
+          1 - (
+            sum(rate(gateway_processing_seconds_bucket{le="0.05"}[6h]))
+            /
+            sum(rate(gateway_processing_seconds_count[6h]))
+          )
+      - record: slo:processing_slow:ratio_rate1d
+        expr: |
+          1 - (
+            sum(rate(gateway_processing_seconds_bucket{le="0.05"}[1d]))
+            /
+            sum(rate(gateway_processing_seconds_count[1d]))
+          )
+      - record: slo:processing_slow:ratio_rate3d
+        expr: |
+          1 - (
+            sum(rate(gateway_processing_seconds_bucket{le="0.05"}[3d]))
+            /
+            sum(rate(gateway_processing_seconds_count[3d]))
+          )
+
+  # 流式 TTFT SLO：95% < 3s（依赖上游，只发工单级告警）。
+  - name: slo-ttft-recording
+    rules:
+      - record: slo:ttft_slow:ratio_rate2h
+        expr: |
+          1 - (
+            sum(rate(llm_time_to_first_token_seconds_bucket{le="3"}[2h]))
+            /
+            sum(rate(llm_time_to_first_token_seconds_count[2h]))
+          )
+      - record: slo:ttft_slow:ratio_rate6h
+        expr: |
+          1 - (
+            sum(rate(llm_time_to_first_token_seconds_bucket{le="3"}[6h]))
+            /
+            sum(rate(llm_time_to_first_token_seconds_count[6h]))
+          )
+      - record: slo:ttft_slow:ratio_rate1d
+        expr: |
+          1 - (
+            sum(rate(llm_time_to_first_token_seconds_bucket{le="3"}[1d]))
+            /
+            sum(rate(llm_time_to_first_token_seconds_count[1d]))
+          )
+      - record: slo:ttft_slow:ratio_rate3d
+        expr: |
+          1 - (
+            sum(rate(llm_time_to_first_token_seconds_bucket{le="3"}[3d]))
+            /
+            sum(rate(llm_time_to_first_token_seconds_count[3d]))
+          )
+
+  # 多窗口、多燃烧率（Google SRE Workbook 第 5 章）。燃烧率 = 错误率 ÷ (1 − SLO)。
+  # 长窗口保证“确实消耗了足够多的预算”，短窗口保证“现在仍在发生”：两者同时超过才告警。
+  - name: slo-alerts
+    rules:
+      - alert: GatewayErrorBudgetBurnFast
+        # 可用性 SLO 99.5%（预算 0.005）。1h 内消耗 2% 的月度预算，或 6h 内消耗 5%。
+        expr: |
+          (
+            slo:availability_errors:ratio_rate1h > (14.4 * 0.005)
+            and
+            slo:availability_errors:ratio_rate5m > (14.4 * 0.005)
+          )
+          or
+          (
+            slo:availability_errors:ratio_rate6h > (6 * 0.005)
+            and
+            slo:availability_errors:ratio_rate30m > (6 * 0.005)
+          )
+        labels:
+          severity: page
+          slo: availability
+        annotations:
+          summary: "Gateway is burning its availability error budget fast"
+          description: "The 5xx ratio is far above the SLO; at this rate the monthly budget is gone within days. Check the Resilience dashboard."
+
+      - alert: GatewayErrorBudgetBurnSlow
+        # 1d 内消耗 10%，或 3d 内消耗 10%（按这个速度月底会超）。
+        expr: |
+          (
+            slo:availability_errors:ratio_rate1d > (3 * 0.005)
+            and
+            slo:availability_errors:ratio_rate2h > (3 * 0.005)
+          )
+          or
+          (
+            slo:availability_errors:ratio_rate3d > (1 * 0.005)
+            and
+            slo:availability_errors:ratio_rate6h > (1 * 0.005)
+          )
+        labels:
+          severity: ticket
+          slo: availability
+        annotations:
+          summary: "Gateway is slowly burning its availability error budget"
+
+      - alert: GatewayProcessingBudgetBurn
+        # 处理开销 SLO 99%（预算 0.01），只配工单级。
+        expr: |
+          (slo:processing_slow:ratio_rate1d > (3 * 0.01) and slo:processing_slow:ratio_rate2h > (3 * 0.01))
+          or
+          (slo:processing_slow:ratio_rate3d > 0.01 and slo:processing_slow:ratio_rate6h > 0.01)
+        labels:
+          severity: ticket
+          slo: processing
+        annotations:
+          summary: "Gateway's own processing time exceeds 50ms for more than 1% of requests"
+
+      - alert: StreamTTFTBudgetBurn
+        # TTFT SLO 95%（预算 0.05），依赖上游，只配工单级。
+        expr: |
+          (slo:ttft_slow:ratio_rate1d > (3 * 0.05) and slo:ttft_slow:ratio_rate2h > (3 * 0.05))
+          or
+          (slo:ttft_slow:ratio_rate3d > 0.05 and slo:ttft_slow:ratio_rate6h > 0.05)
+        labels:
+          severity: ticket
+          slo: ttft
+        annotations:
+          summary: "More than 5% of streaming requests take over 3s to the first token"
