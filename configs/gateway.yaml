@@ -57,7 +57,8 @@ cache:
   embedding:                   # embedding service for the semantic cache (text-embeddings-inference); semantic cache is disabled when url is empty
     url: ${EMBEDDING_URL:-}
     timeout: 150ms             # skip the semantic cache on timeout
-    dim: 512                   # BAAI/bge-small-zh-v1.5
+    dim: 384                   # intfloat/multilingual-e5-small (also bge-small-en-v1.5)
+    prefix: "query: "          # E5 expects "query: "; use "" for bge-small-en-v1.5
   write_queue: 1000
 
 # Resilience, see docs/DESIGN.md §14

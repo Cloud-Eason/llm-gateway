@@ -3,7 +3,7 @@
 #   (no profile)  gateway + mockllm + postgres + redis-stack + migrate (one-off)  always started
 #   obs           prometheus + grafana                   since Phase 1
 #   mq            kafka(KRaft, KAFKA_HEAP_OPTS=-Xmx512m) + rabbitmq   added in Phase 7
-#   embedding     text-embeddings-inference(bge-small-zh-v1.5); set EMBEDDING_URL=http://embedding:80 when enabling the semantic cache
+#   embedding     text-embeddings-inference(multilingual-e5-small); set EMBEDDING_URL=http://embedding:80 when enabling the semantic cache
 #   tracing       jaeger                                 optional
 #   loadtest      k6 (cpuset pinned to different cores than gateway/mock)   added in Phase 8
 #
@@ -80,11 +80,12 @@ services:
       retries: 30
     mem_limit: 512m
 
-  # Embedding service for the semantic cache (CPU). The first start downloads the model from HuggingFace (about 100MB), cached in a volume.
+  # Embedding service for the semantic cache (CPU). The first start downloads the model from HuggingFace (about 470MB), cached in a volume.
+  # EMBEDDING_MODEL=BAAI/bge-small-en-v1.5 for English-only deployments (also set cache.embedding.prefix to "", DESIGN.md §5.5.1).
   embedding:
     profiles: [embedding]
     image: ghcr.io/huggingface/text-embeddings-inference:${TEI_TAG:-cpu-1.8}
-    command: ["--model-id", "BAAI/bge-small-zh-v1.5"]
+    command: ["--model-id", "${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}"]
     volumes: [embedding-models:/data]
     ports: ["127.0.0.1:${EMBEDDING_HOST_PORT:-8090}:80"]
     mem_limit: 1g

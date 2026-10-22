@@ -26,15 +26,17 @@ type Embedder interface {
 // TEI calls HuggingFace text-embeddings-inference's POST /embed (DESIGN.md §16.9).
 type TEI struct {
 	url    string
+	prefix string
 	client *http.Client
 }
 
-func NewTEI(baseURL string) *TEI {
-	return &TEI{url: strings.TrimRight(baseURL, "/") + "/embed", client: &http.Client{}}
+// NewTEI returns a client that prepends prefix to every input (E5 models expect "query: ", §5.5.1).
+func NewTEI(baseURL, prefix string) *TEI {
+	return &TEI{url: strings.TrimRight(baseURL, "/") + "/embed", prefix: prefix, client: &http.Client{}}
 }
 
 func (t *TEI) Embed(ctx context.Context, text string) ([]float32, error) {
-	body, _ := json.Marshal(map[string]any{"inputs": []string{text}, "normalize": true})
+	body, _ := json.Marshal(map[string]any{"inputs": []string{t.prefix + text}, "normalize": true})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err

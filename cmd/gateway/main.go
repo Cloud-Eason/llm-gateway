@@ -297,7 +297,7 @@ func buildCache(cfg *config.Config, main *redis.Client, metrics *observability.M
 		QueueSize: cc.WriteQueue, Metrics: metrics, Logger: log,
 	}
 	if cc.Embedding.URL != "" {
-		opts.Embedder, opts.EmbedTimeout = cache.NewTEI(cc.Embedding.URL), cc.Embedding.Timeout
+		opts.Embedder, opts.EmbedTimeout = cache.NewTEI(cc.Embedding.URL, cc.Embedding.Prefix), cc.Embedding.Timeout
 		// Vector writes and queries need a longer timeout than ordinary operations: HNSW inserts are slower than GET/SET.
 		opts.Index = cache.NewIndex(rdb, cc.Redis.KeyPrefix, cc.Embedding.Dim, max(cc.Redis.OpTimeout, 200*time.Millisecond))
 		log.Info("semantic cache available", slog.String("embedding", cc.Embedding.URL), slog.Int("dim", cc.Embedding.Dim))

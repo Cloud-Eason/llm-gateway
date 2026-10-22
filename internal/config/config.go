@@ -60,6 +60,7 @@ type EmbeddingConfig struct {
 	URL     string        `koanf:"url"`
 	Timeout time.Duration `koanf:"timeout"`
 	Dim     int           `koanf:"dim"`
+	Prefix  string        `koanf:"prefix"` // prepended to every input; "query: " for E5 models
 }
 
 // ModelCacheConfig is an alias's cache policy.
@@ -371,7 +372,7 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Cache.Redis.KeyPrefix, c.Redis.KeyPrefix)
 	setDefault(&c.Cache.Redis.OpTimeout, 50*time.Millisecond)
 	setDefault(&c.Cache.Embedding.Timeout, 150*time.Millisecond)
-	setDefault(&c.Cache.Embedding.Dim, 512)
+	setDefault(&c.Cache.Embedding.Dim, 384)
 	setDefault(&c.Cache.WriteQueue, 1000)
 	for i := range c.Models {
 		mc := &c.Models[i].Cache
