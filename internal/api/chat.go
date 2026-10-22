@@ -80,7 +80,11 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// 用户侧限流：RPM + TPM 预扣 + 配额检查，全过或全不过（DESIGN.md §11.1）。
 	promptEst := int64(h.opts.Estimator.Prompt(req.Messages))
-	maxOut := int64(outputCap(req, route.MaxOutputTokens, h.opts.DefaultMaxTokens))
+	defaultMax := h.opts.DefaultMaxTokens
+	if route.DefaultMaxTokens > 0 {
+		defaultMax = route.DefaultMaxTokens
+	}
+	maxOut := int64(outputCap(req, route.MaxOutputTokens, defaultMax))
 	reserved := promptEst + maxOut
 	decision, settler := h.opts.Reserve(r.Context(), principal.KeyID, limitsOf(principal), reserved)
 	decision.WriteHeaders(w.Header())
@@ -126,7 +130,13 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { lease.Settle(actualUsage(res, promptEst, reserved)) }()
 
-	upReq := req.WithModel(target.Model)
+	upReq, err := req.WithModel(target.Model).WithDefaults(target.Params)
+	if err != nil {
+		e := openai.NewHTTPError(http.StatusInternalServerError, openai.ErrTypeAPI, "internal_error", "Failed to apply target parameters")
+		openai.WriteError(w, e)
+		res.status, rec.Status = e.Status, e.Status
+		return
+	}
 	if req.Stream {
 		wantUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
 		res = h.serveStream(w, r, log, p, target.Timeouts, upReq, wantUsage, start)

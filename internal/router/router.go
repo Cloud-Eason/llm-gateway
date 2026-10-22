@@ -5,6 +5,7 @@
 package router
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -22,14 +23,18 @@ type Target struct {
 	Provider string
 	Model    string
 	Timeouts Timeouts
+	// Params 是调用该目标时注入的默认参数（只补客户端没有传的字段）。
+	Params map[string]json.RawMessage
 }
 
 // Route 是一个逻辑模型别名及其 fallback 链。
 type Route struct {
 	Alias   string
 	Targets []Target
-	// MaxOutputTokens 是该别名的最大输出，用于 TPM 预扣；0 表示只用全局默认值。
+	// MaxOutputTokens 是该别名的最大输出，用于 TPM 预扣；0 表示只用默认值。
 	MaxOutputTokens int
+	// DefaultMaxTokens 覆盖全局的 default_max_tokens；0 表示使用全局值。
+	DefaultMaxTokens int
 }
 
 // Router 构建后只读，可并发访问。

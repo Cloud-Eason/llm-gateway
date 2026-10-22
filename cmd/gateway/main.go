@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -202,13 +203,21 @@ func buildRouter(cfg *config.Config, reg *provider.Registry, timeouts map[string
 				log.Warn("target skipped: provider disabled", slog.String("model", mc.Name), slog.String("provider", tc.Provider))
 				continue
 			}
-			targets = append(targets, router.Target{Provider: tc.Provider, Model: tc.Model, Timeouts: timeouts[tc.Provider]})
+			params := make(map[string]json.RawMessage, len(tc.Params))
+			for k, v := range tc.Params {
+				b, err := json.Marshal(v)
+				if err != nil {
+					return nil, fmt.Errorf("model %s: params.%s: %w", mc.Name, k, err)
+				}
+				params[k] = b
+			}
+			targets = append(targets, router.Target{Provider: tc.Provider, Model: tc.Model, Timeouts: timeouts[tc.Provider], Params: params})
 		}
 		if len(targets) == 0 {
 			log.Warn("model alias disabled: no available target", slog.String("model", mc.Name))
 			continue
 		}
-		routes = append(routes, router.Route{Alias: mc.Name, Targets: targets, MaxOutputTokens: mc.MaxOutputTokens})
+		routes = append(routes, router.Route{Alias: mc.Name, Targets: targets, MaxOutputTokens: mc.MaxOutputTokens, DefaultMaxTokens: mc.DefaultMaxTokens})
 		log.Info("model alias enabled", slog.String("model", mc.Name), slog.Int("targets", len(targets)))
 	}
 	if len(routes) == 0 {

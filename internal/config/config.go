@@ -18,6 +18,8 @@ import (
 	"github.com/knadh/koanf/providers/env"
 	"github.com/knadh/koanf/providers/rawbytes"
 	"github.com/knadh/koanf/v2"
+
+	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 )
 
 const (
@@ -154,13 +156,19 @@ type TimeoutConfig struct {
 type ModelConfig struct {
 	Name    string         `koanf:"name"`
 	Targets []TargetConfig `koanf:"targets"`
-	// MaxOutputTokens 是该别名下模型的最大输出；用于 TPM 预扣的输出上限。0 表示只用 ratelimit.default_max_tokens。
+	// MaxOutputTokens 是该别名下模型的最大输出；用于 TPM 预扣的输出上限。0 表示只用 default_max_tokens。
 	MaxOutputTokens int `koanf:"max_output_tokens"`
+	// DefaultMaxTokens 覆盖 ratelimit.default_max_tokens：请求没带 max_tokens 时的预扣输出上限。
+	// 思考模式的输出（含推理过程）远长于普通对话，需要单独设置（DESIGN.md §13.1）。
+	DefaultMaxTokens int `koanf:"default_max_tokens"`
 }
 
 type TargetConfig struct {
 	Provider string `koanf:"provider"`
 	Model    string `koanf:"model"`
+	// Params 是调用这个目标时注入的默认参数，只补客户端没有传的顶层字段。
+	// 挂在目标而不是别名上：厂商专有参数（如 DeepSeek 的 thinking）不能被 fallback 带到其他厂商。
+	Params map[string]any `koanf:"params"`
 }
 
 // UsableKeys 返回非空的 API Key（未设置的 ${VAR} 会展开成空字符串）。
@@ -312,6 +320,11 @@ func (c *Config) Validate() error {
 			}
 			if t.Model == "" {
 				errs = append(errs, fmt.Errorf("model %q targets[%d]: model is required", m.Name, j))
+			}
+			for k := range t.Params {
+				if openai.ReservedParams[k] {
+					errs = append(errs, fmt.Errorf("model %q targets[%d]: params.%s is reserved and cannot be set", m.Name, j, k))
+				}
 			}
 		}
 	}

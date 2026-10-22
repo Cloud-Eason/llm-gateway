@@ -62,7 +62,7 @@ providers:
   # 模型名与 base_url 以各家官方文档为准。
   - name: deepseek
     type: openai_compatible
-    base_url: https://api.deepseek.com/v1
+    base_url: https://api.deepseek.com
     api_keys: ["${DEEPSEEK_API_KEY:-}"]
     timeouts: { connect: 3s, ttft: 30s, idle: 30s, total: 300s }
     limits: { rpm: 60, tpm: 200000, max_concurrency: 10 }   # 冒烟测试用的保守值；以 DeepSeek 实际给的额度为准
@@ -80,8 +80,23 @@ models:
     targets:
       - { provider: mock, model: mock-1 }
 
+  # DeepSeek 官方默认开启思考模式。chat-default 默认关闭（客户端显式传 thinking 时不覆盖），
+  # 需要推理的场景用 chat-reasoning。params 挂在目标上：thinking 是 DeepSeek 专有参数，不会被 fallback 带到 OpenAI。
+  # deepseek-flash 是官方的滚动名称（会自动升级到新版本），deepseek-v4-flash / deepseek-chat 是兼容旧名称。
   - name: chat-default
     max_output_tokens: 8192
     targets:
-      - { provider: deepseek, model: deepseek-chat }
+      - provider: deepseek
+        model: deepseek-flash
+        params: { thinking: { type: disabled } }
       - { provider: openai, model: gpt-4o-mini }
+
+  # 思考模式的输出包含推理过程，比普通回复长得多：没带 max_tokens 时按 default_max_tokens 预扣，
+  # 避免按全局 4096 预扣后严重欠账（DESIGN.md §13.1）。上限以 DeepSeek 官方文档为准。
+  - name: chat-reasoning
+    max_output_tokens: 32768
+    default_max_tokens: 16384
+    targets:
+      - provider: deepseek
+        model: deepseek-flash
+        params: { thinking: { type: enabled } }

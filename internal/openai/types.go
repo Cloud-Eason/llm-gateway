@@ -123,6 +123,44 @@ func (r *ChatCompletionRequest) WithModel(model string) *ChatCompletionRequest {
 	return &c
 }
 
+// ReservedParams 是不允许通过默认参数注入的字段：它们由网关或客户端协议决定。
+var ReservedParams = map[string]bool{"model": true, "messages": true, "stream": true, "stream_options": true}
+
+// WithDefaults 返回补上默认参数的副本：只补请求中没有出现的顶层字段，客户端显式传入的值不被覆盖。
+// 对网关不认识的字段（如 DeepSeek 的 thinking），显式传入的 null 也算“出现过”；
+// 已知的指针字段（如 temperature）传 null 与不传无法区分，按未传处理。
+func (r *ChatCompletionRequest) WithDefaults(defaults map[string]json.RawMessage) (*ChatCompletionRequest, error) {
+	if len(defaults) == 0 {
+		return r, nil
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	changed := false
+	for k, v := range defaults {
+		if _, present := m[k]; !present && !ReservedParams[k] {
+			m[k] = v
+			changed = true
+		}
+	}
+	if !changed {
+		return r, nil
+	}
+	if b, err = json.Marshal(m); err != nil {
+		return nil, err
+	}
+	var out ChatCompletionRequest
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 // Usage 是上游返回的 token 用量。
 type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`

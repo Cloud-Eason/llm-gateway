@@ -67,3 +67,33 @@ func TestMessageText(t *testing.T) {
 		}
 	}
 }
+
+func TestWithDefaultsNeverOverridesClientValues(t *testing.T) {
+	var req openai.ChatCompletionRequest
+	body := `{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":0.2,"thinking":{"type":"enabled"}}`
+	if err := json.Unmarshal([]byte(body), &req); err != nil {
+		t.Fatal(err)
+	}
+	out, err := req.WithDefaults(map[string]json.RawMessage{
+		"thinking":    json.RawMessage(`{"type":"disabled"}`),
+		"temperature": json.RawMessage(`1`),
+		"top_p":       json.RawMessage(`0.9`),
+		"stream":      json.RawMessage(`true`), // 保留字段，不允许注入
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out.Extra["thinking"]) != `{"type":"enabled"}` || *out.Temperature != 0.2 {
+		t.Fatalf("client values were overridden: thinking=%s temperature=%v", out.Extra["thinking"], *out.Temperature)
+	}
+	if out.TopP == nil || *out.TopP != 0.9 || out.Stream {
+		t.Fatalf("defaults applied incorrectly: top_p=%v stream=%v", out.TopP, out.Stream)
+	}
+
+	var bare openai.ChatCompletionRequest
+	_ = json.Unmarshal([]byte(`{"model":"m","messages":[],"thinking":null}`), &bare)
+	out, _ = bare.WithDefaults(map[string]json.RawMessage{"thinking": json.RawMessage(`{"type":"disabled"}`)})
+	if string(out.Extra["thinking"]) != "null" {
+		t.Fatalf("explicit null for an unknown field must be kept, got %s", out.Extra["thinking"])
+	}
+}

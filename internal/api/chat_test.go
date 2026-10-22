@@ -540,3 +540,22 @@ func TestHandlerWithoutPrincipalFailsClosed(t *testing.T) {
 		t.Fatalf("got %d, want 500 when no principal is present", rec.Code)
 	}
 }
+
+func TestTargetParamsAreInjectedWithoutOverridingClient(t *testing.T) {
+	var got []string
+	fake := &providertest.Fake{ProviderName: "fake", ChatFunc: func(_ context.Context, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error) {
+		got = append(got, string(req.Extra["thinking"]))
+		return &openai.ChatCompletionResponse{Raw: json.RawMessage(`{}`)}, nil
+	}}
+	reg, _ := provider.NewRegistry(fake)
+	rt, _ := router.New([]router.Route{{Alias: "test-model", Targets: []router.Target{{Provider: "fake", Model: "up",
+		Params: map[string]json.RawMessage{"thinking": json.RawMessage(`{"type":"disabled"}`)}}}}}, reg.Has)
+	h := api.NewHandler(withLimits(api.Options{Router: rt, Providers: reg,
+		Authenticate: asPrincipal(&auth.Principal{AllowedModels: []string{"*"}, RPMLimit: 60, TPMLimit: 100000})}))
+
+	do(h, `{"model":"test-model","messages":[{"role":"user","content":"hi"}]}`)
+	do(h, `{"model":"test-model","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled"}}`)
+	if len(got) != 2 || got[0] != `{"type":"disabled"}` || got[1] != `{"type":"enabled"}` {
+		t.Fatalf("thinking sent upstream = %q, want [disabled (default), enabled (client)]", got)
+	}
+}
