@@ -649,16 +649,16 @@ cache:
 - 验证：`make test-race` 与 `make test-integration`（store 7 / auth 5 / admin 2，共 14 个集成用例）全部通过；compose 起栈后 `scripts/smoke.sh` 通过，包括 401/403、`/v1/models` 过滤、禁用 key 生效（单实例 13ms；跨实例的 Pub/Sub 送达由集成测试覆盖，亚秒级）、审计记录。
 - 与设计的出入：无。实现中确认的细节——go-redis 重连后会通过 `ChannelWithSubscriptions` 投递新的 subscribe 确认，用 `CLIENT KILL TYPE pubsub` 在集成测试中验证了“重连即清空 L1”。
 
-**Phase 3（代码完成；DeepSeek 估算偏差待用真实 key 测量后打 tag `phase-3`）**
+**Phase 3（已完成，tag `phase-3`）**
 - 按 §11 实现：`internal/ratelimit`（`reserve.lua` / `settle.lua` + 公共函数，RPM/TPM/配额全过或全不过；欠账下限；Retry-After 公式；Redis 短路器；local/open/closed 降级；上游 Redis 令牌桶 + 本地信号量）、`internal/tokenize`（tiktoken o200k_base，离线编码表）、handler 接入（预扣、`x-ratelimit-*` 响应头、所有路径对账）。
-- 实现中发现并修复：go-redis v9 默认 `ContextTimeoutEnabled=false`，context 截止时间不作用于连接读写，50ms 的 `op_timeout` 实际不生效（Redis 卡住时会等到默认 3s 读超时）。网关和测试的 Redis 客户端都已开启，`CLIENT PAUSE` 集成测试验证每次调用在 50ms 级别返回。
+- 实现中发现的问题见 §12（go-redis 的 `ContextTimeoutEnabled`、DeepSeek 模型名）。
 - 验证：
   - 单元测试覆盖短路器（超时计为失败、只放行一个探测）、本地令牌桶、三种降级策略、响应头格式、§11.4 表中每条对账路径（含客户端在首 chunk 前/流中途断开）。
   - 集成测试（真实 Redis，注入时间）覆盖补充与容量上限、欠账下限与 Retry-After（40s / 70s 两个精确值）、request_too_large、全过或全不过（TPM 或配额拒绝时不消耗 RPM）、配额按实际累加、生产路径使用 Redis TIME。
-  - **多实例准确性**：3 个 Limiter（独立连接）、24 个并发 goroutine、3 秒内发起 32815 次请求（压力约为上界的 180 倍），放行 179 次，理论上界 C + r·T = 180。
+  - **多实例准确性**：3 个 Limiter 各用独立的连接池，测试先断言三者的 `INFO server` 返回同一个 `run_id`（确认连的是同一个 Redis 服务器，测的确实是共享状态）。24 个并发 goroutine 在 3 秒内**共发起 32422 次请求，约为上界的 180 倍**（开启 `-race`），放行 179 次，理论上界 C + r·T = 120 + 20 × 3 = 180。上界与 90% 下界断言都通过。
   - `CLIENT PAUSE` 降级与恢复；上游并发等待 150ms 后 503、Retry-After 超过等待预算时立即失败。
   - compose 起栈后 `scripts/smoke.sh` 新增 RPM 打满后 429（响应头与 Retry-After）、配额先检查后扣减，全部通过；栈上 Redis 平均延迟约 0.5ms/次。
-- 待办：`tools/tokencheck` 用真实 DeepSeek key 测量估算偏差（§11.3），结果写入 README。
+- 用真实 DeepSeek key 测量了 prompt 估算偏差，结果与结论见 §11.3。
 
 ## 10. Phase 2 详细设计：多租户、认证与 Admin API（v0.3，已确认）
 
@@ -897,7 +897,22 @@ auth → 解析 body → 模型权限
 - 预扣量 = 估算的 prompt tokens + 输出上限。
   - 输出上限：请求带了 `max_tokens` / `max_completion_tokens` 时取它（不超过模型的最大输出）；**没带时取 `min(模型 max_output_tokens, ratelimit.default_max_tokens)`**。不按模型上限预扣，是因为很多客户端从不传 max_tokens，按上限（可能 8k~32k）预扣会让 TPM 利用率极低；默认值是精度和利用率之间的取舍，对账会修正误差。
 - prompt 估算：`tiktoken-go`（o200k_base 编码）+ 每条消息的固定开销（与 OpenAI cookbook 的计算方式一致）。用离线 BPE 加载器把编码表 embed 进二进制——distroless 容器运行时不能、也不应该去下载编码表。
-- **DeepSeek 用自己的分词器，tiktoken 的估算对它有系统误差**（中文文本尤其明显）。估算只用于预扣，**以对账时上游返回的真实 usage 为准**。Phase 3 结束时用真实 DeepSeek key 跑一组中英文样本，记录估算值与真实值的偏差，写进 README；这是唯一需要真实上游的验证。
+- **DeepSeek 用自己的分词器，tiktoken 的估算对它有系统误差**（中文文本尤其明显）。估算只用于预扣，**以对账时上游返回的真实 usage 为准**。
+
+**实测（2026-10-22，`tools/tokencheck`，18 条单轮样本，DeepSeek 返回的 prompt_tokens）**：
+
+| 语言 | 样本数 | 估算/实际 均值（范围） | 拟合 实际 ≈ a × 估算 + b | R² |
+|---|---:|---|---|---:|
+| 英文 | 6 | 1.169（1.018 ~ 1.600） | a = 1.016，b = −3.7 | 0.9999 |
+| 中文 | 7 | 1.363（1.149 ~ 1.600） | a = 0.873，b = −4.9 | 0.989 |
+| 中英混合 | 2 | 1.149 | （样本太少，不解读） | — |
+| 代码 | 3 | 1.025（0.974 ~ 1.118） | （样本太少，不解读） | — |
+| 全部 | 18 | 1.218（0.974 ~ 1.600） | a = 0.919，b = −2.0 | 0.967 |
+
+- **a（分词差异）**：英文 a ≈ 1.02，两个分词器几乎一致；中文 a ≈ 0.87，DeepSeek 的分词器对中文更省，同样的中文文本比 o200k 少约 13% 的 token。
+- **b（模板开销）**：英文、中文的 b 都是**负数**（−3.7、−4.9），即估算公式里的固定开销（回复引导 3 + 每条消息 3 + 角色 1 = 7）比 DeepSeek 实际的模板开销**多**。换算到内容 token：英文 实际 ≈ 1.016 × 内容 + 3.4，单条 “Hello”、“你好” 的实际值都是 5（内容 1 + 开销 4），DeepSeek 单条消息的模板开销约 4 个 token。
+- **结论：不在预扣公式里增加固定开销**。b 为负说明现有公式已经高估，而不是低估；误差方向是“多预扣、事后退还”，是安全的方向。也不为 DeepSeek 下调公式：典型请求（prompt 100 + 输出上限 1024）中，prompt 部分的高估约 3 ~ 30 个 token，不到预扣总量的 3%，而预扣量主要由输出上限决定；引入按 provider 的校准系数带来的配置复杂度不值得。
+- 局限：样本都是单轮单条消息，多轮对话的每条消息开销没有单独测量；混合和代码样本太少，拟合结果不解读。原始报告由 `tools/tokencheck` 生成，重新测量只需运行该工具。
 
 ### 11.4 对账：覆盖所有路径
 
@@ -1026,3 +1041,15 @@ models:
 ### 11.12 交付与提交
 
 `internal/ratelimit`（Lua 脚本 embed、Redis 实现、本地实现、短路器、Reservation）、`internal/tokenize`（tiktoken 估算）、handler 接入与响应头、上游 guard、配置、指标；按模块分几次提交，最后打 tag `phase-3`。
+
+## 12. 实现中发现的问题
+
+记录实现和测试中发现的、在设计阶段没有预料到的问题。
+
+1. **go-redis v9 默认不让 context 的截止时间作用于连接读写**（Phase 3）。
+   - 现象：`ContextTimeoutEnabled` 默认为 `false`，此时传入的 context 截止时间只在“等待连接池”等阶段生效，网络读写仍使用客户端的 `ReadTimeout` / `WriteTimeout`（默认 3s）。限流设计的 50ms `op_timeout` 实际不生效，Redis 卡住时每个请求都会等满 3s。
+   - 发现方式：`CLIENT PAUSE` 集成测试断言每次调用都在 300ms 内返回。
+   - 修复：网关（`cmd/gateway`）与测试（`internal/testinfra`）的 Redis 客户端都设置 `ContextTimeoutEnabled: true`。
+   - 副作用：**超时的连接会被丢弃**（读写到一半的连接状态未知，不能放回池中复用）。Redis 变慢时，大量请求超时，导致连接池反复关闭、重建连接，新建连接本身又给已经很慢的 Redis 增加负担。**Redis 短路器正好缓解了这个问题**：连续失败 5 次后 5s 内不再访问 Redis，连接池不再被反复重建，冷却后也只有一个探测请求去建立连接。
+2. **go-redis 断线重连后会投递新的订阅确认**（Phase 2）。`PubSub.ChannelWithSubscriptions()` 在自动重连、重新订阅之后会再收到一条 `*redis.Subscription`，可以据此判断“曾经断线、可能丢失了失效消息”，从而清空 L1。用 `CLIENT KILL TYPE pubsub` 在集成测试中验证。
+3. **DeepSeek 的模型名已经变化**（Phase 3 测量时发现）。`GET /v1/models` 只返回 `deepseek-flash` 和 `deepseek-v4-pro`，不再包含配置中的 `deepseek-chat`，但用 `deepseek-chat` 发请求仍然成功（推测为旧名称兼容）。Phase 4 接入真实上游前确认并更新 `configs/gateway.yaml` 中的上游模型名，避免旧名称被下线时整条路由失效。

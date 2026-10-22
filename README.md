@@ -46,6 +46,9 @@ Admin API：`/admin/tenants`、`/admin/keys`、`/admin/keys/{id}/quota`、`/admi
 TPM 按“prompt 估算 + 输出上限”预扣，请求结束后按上游真实 usage 多退少补；上游侧有 Redis 令牌桶（速率）和本地信号量（并发），打满时最多等 2s，之后返回 503。
 Redis 故障时（50ms 超时，连续 5 次失败后短路 5s）默认退化为进程内令牌桶（每实例 1/N 额度）。
 
+多实例准确性（集成测试）：3 个实例、3 秒内发起 32422 次请求（约为上界的 180 倍），放行 179 次，理论上界 180。
+prompt 估算对 DeepSeek 的实测偏差：英文 估算/实际 ≈ 1.17，中文 ≈ 1.36（DeepSeek 对中文更省 token），均为高估、对账时退还，详见 DESIGN.md §11.3。
+
 指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_auth_*`、`gateway_redis_*`、`gateway_inflight_requests`、Go runtime 指标）。
 
 接入真实上游：`export DEEPSEEK_API_KEY=...` 后启动，模型名使用 `chat-default`。
