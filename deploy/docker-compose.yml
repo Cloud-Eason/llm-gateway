@@ -86,10 +86,11 @@ services:
   embedding:
     profiles: [embedding]
     image: ghcr.io/huggingface/text-embeddings-inference:${TEI_TAG:-cpu-1.8}
-    command: ["--model-id", "${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}"]
+    # The gateway embeds one short question per request; 4096 batch tokens keep the warm-up allocation small.
+    command: ["--model-id", "${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}", "--max-batch-tokens", "4096"]
     volumes: [embedding-models:/data]
     ports: ["127.0.0.1:${EMBEDDING_HOST_PORT:-8090}:80"]
-    mem_limit: 1g
+    mem_limit: 2g   # multilingual-e5-small (250k-token vocabulary) is OOM-killed during warm-up at 1g
 
   # One-off migration container: the gateway does not migrate automatically on startup (concurrent migrations from multiple instances, old binaries hitting a new schema).
   migrate:
