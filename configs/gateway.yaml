@@ -47,38 +47,73 @@ ratelimit:
 upstream:
   acquire_timeout: 2s        # 上游限流/并发许可打满时最多等待，超时返回 503
 
+# 容错，见 docs/DESIGN.md §14
+resilience:
+  retry:
+    max_attempts: 2            # 每个目标最多尝试次数（含首次）；换 key 不计入
+    max_key_switches: 2        # 每个请求最多因 401/402/429 换 key 的次数
+    base: 100ms                # full jitter 退避
+    cap: 2s
+    budget_ratio: 0.1          # 重试流量 ≤ 原始流量的 10%
+    min_retries_per_sec: 5
+  breaker:
+    window: 10s
+    buckets: 10
+    min_requests: 20
+    failure_rate: 0.5
+    slow_call_ttft: 10s        # 流式按 TTFT 判断慢调用
+    slow_call_unary: 0s        # 非流式默认不判断慢调用
+    slow_call_rate: 0.8
+    open_duration: 15s
+    half_open_probes: 3
+
 log:
   level: info
   format: json               # 本地调试可用 text
 
 providers:
+  # 两个 mock 上游：mock-chat 的主目标与 fallback，用于故障注入（PUT /mock/config）。
   - name: mock
     type: openai_compatible
     base_url: ${MOCK_BASE_URL:-http://localhost:9000/v1}
-    api_keys: ["mock-key"]
-    timeouts: { connect: 2s, ttft: 10s, idle: 10s, total: 120s }
+    keys:                      # 两把 key，用于演示 Key 池的换 key 与冷却
+      - { id: m0, secret: mock-key-0 }
+      - { id: m1, secret: mock-key-1 }
+    timeouts: { connect: 2s, ttft: 5s, idle: 10s, total: 60s }
     limits: { rpm: 0, tpm: 0, max_concurrency: 1000 }   # 0 = 不限
+
+  - name: mock-b
+    type: openai_compatible
+    base_url: ${MOCK_B_BASE_URL:-http://localhost:9001/v1}
+    keys:
+      - { id: b0, secret: mock-b-key-0 }
+    timeouts: { connect: 2s, ttft: 5s, idle: 10s, total: 60s }
+    limits: { rpm: 0, tpm: 0, max_concurrency: 1000 }
 
   # 模型名与 base_url 以各家官方文档为准。
   - name: deepseek
     type: openai_compatible
     base_url: https://api.deepseek.com
-    api_keys: ["${DEEPSEEK_API_KEY:-}"]
+    keys:
+      - { id: k0, secret: "${DEEPSEEK_API_KEY:-}" }
     timeouts: { connect: 3s, ttft: 30s, idle: 30s, total: 300s }
     limits: { rpm: 60, tpm: 200000, max_concurrency: 10 }   # 冒烟测试用的保守值；以 DeepSeek 实际给的额度为准
 
   - name: openai
     type: openai_compatible
     base_url: https://api.openai.com/v1
-    api_keys: ["${OPENAI_API_KEY:-}"]
+    keys:
+      - { id: k0, secret: "${OPENAI_API_KEY:-}" }
     timeouts: { connect: 3s, ttft: 30s, idle: 30s, total: 300s }
 
 # 对外暴露的逻辑模型名 -> 有序的上游目标（第一个是主目标，其余是 fallback 链，Phase 4 启用）。
 models:
   - name: mock-chat
     max_output_tokens: 4096
+    timeout: 90s                 # 整个请求（重试、fallback）的预算，大于单个目标的 total
     targets:
       - { provider: mock, model: mock-1 }
+      - { provider: mock-b, model: mock-1 }
 
   # DeepSeek 官方默认开启思考模式。chat-default 默认关闭（客户端显式传 thinking 时不覆盖），
   # 需要推理的场景用 chat-reasoning。params 挂在目标上：thinking 是 DeepSeek 专有参数，不会被 fallback 带到 OpenAI。
@@ -89,7 +124,11 @@ models:
       - provider: deepseek
         model: deepseek-flash
         params: { thinking: { type: disabled } }
-      - { provider: openai, model: gpt-4o-mini }
+        capabilities: [tools, json_mode]
+      - provider: openai
+        model: gpt-4o-mini
+        capabilities: [tools, json_mode, json_schema, vision]
+        drop_params: [thinking]   # 客户端自带的 DeepSeek 专有参数不转发给 OpenAI
 
   # 思考模式的输出包含推理过程，比普通回复长得多：没带 max_tokens 时按 default_max_tokens 预扣，
   # 避免按全局 4096 预扣后严重欠账（DESIGN.md §13.1）。上限以 DeepSeek 官方文档为准。

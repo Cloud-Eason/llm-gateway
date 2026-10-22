@@ -5,6 +5,7 @@ set -euo pipefail
 GW=${GW:-http://localhost:8080}
 ADMIN=${ADMIN:-http://localhost:8081}
 MOCK=${MOCK:-http://localhost:9000}
+MOCK_B=${MOCK_B:-http://localhost:9001}
 : "${ADMIN_TOKEN:?ADMIN_TOKEN must be set}"
 
 json() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
@@ -53,11 +54,27 @@ after=$(curl -fsS "$MOCK/mock/stats" | json 'd["canceled"]')
 curl -fsS -X PUT "$MOCK/mock/config" -d '{"completion_tokens":50,"chunk_interval":"20ms"}' >/dev/null
 check "mock saw the disconnect ($before -> $after)" "$([ "$after" -gt "$before" ] && echo yes)" yes
 
-echo "== 6. upstream failure -> 502"
+echo "== 6. 容错：fallback、换 key、全部失败"
 curl -fsS -X PUT "$MOCK/mock/config" -d '{"error_rate":1}' >/dev/null
-status=$(code "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BODY")
+HDRS=$(curl -sS -D - -o /dev/null "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BODY" | tr -d '\r')
+check "primary 100% errors -> served by fallback" "$(echo "$HDRS" | head -1 | awk '{print $2}')" 200
+check "X-Gateway-Fallback" "$(echo "$HDRS" | grep -i '^x-gateway-fallback' | awk '{print $2}')" 1
+check "X-Gateway-Provider" "$(echo "$HDRS" | grep -i '^x-gateway-provider' | awk '{print $2}')" mock-b
+echo "     attempts: $(echo "$HDRS" | grep -i '^x-gateway-attempts' | cut -d' ' -f2-)"
+curl -fsS -X PUT "$MOCK_B/mock/config" -d '{"error_rate":1}' >/dev/null
+check "all upstreams fail -> 502" "$(code "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BODY")" 502
 curl -fsS -X PUT "$MOCK/mock/config" -d '{"error_rate":0}' >/dev/null
-check "fault injection" "$status" 502
+curl -fsS -X PUT "$MOCK_B/mock/config" -d '{"error_rate":0}' >/dev/null
+
+before=$(curl -fsS "$MOCK/mock/stats" | json 'd["by_key"].get("mock-key-0", 0)')
+curl -fsS -X PUT "$MOCK/mock/config" -d '{"rate_limit_keys":["mock-key-0"]}' >/dev/null
+for i in 1 2 3 4; do
+  check "key m0 rate limited, request $i served by key m1 (no fallback)" \
+    "$(curl -sS -D - -o /dev/null "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BODY" | tr -d '\r' | grep -ci '^x-gateway-provider: mock$')" 1
+done
+after=$(curl -fsS "$MOCK/mock/stats" | json 'd["by_key"].get("mock-key-0", 0)')
+check "rate-limited key tried at most once, then cooled down ($before -> $after)" "$([ $((after - before)) -le 1 ] && echo yes)" yes
+curl -fsS -X PUT "$MOCK/mock/config" -d '{"rate_limit_keys":[]}' >/dev/null
 
 echo "== 7. 限流：RPM 打满后 429，响应头与 Retry-After"
 RL_KEY=$(admin POST /admin/keys "{\"tenant_id\":\"$TENANT\",\"name\":\"rl\",\"allowed_models\":[\"*\"],\"rpm_limit\":3,\"tpm_limit\":1000000}" | json 'd["api_key"]')

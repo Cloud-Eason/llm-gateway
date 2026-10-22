@@ -20,12 +20,24 @@ x-pg-dsn: &pg-dsn postgres://gateway:${POSTGRES_PASSWORD:-gateway}@postgres:5432
 services:
   mockllm:
     build: { <<: *go-build, args: { CMD: mockllm } }
+    image: llm-gateway/mockllm:dev
     environment:
       MOCK_ADDR: ":9000"
       MOCK_TTFT: 200ms
       MOCK_CHUNK_INTERVAL: 20ms
       MOCK_COMPLETION_TOKENS: "50"
     ports: ["${MOCK_HOST_PORT:-9000}:9000"]   # 宿主机端口冲突时：MOCK_HOST_PORT=19000 make up
+
+  # 第二个 mock 上游：mock-chat 的 fallback 目标，用于故障注入演示与测试。
+  mockllm-b:
+    build: { <<: *go-build, args: { CMD: mockllm } }
+    image: llm-gateway/mockllm:dev
+    environment:
+      MOCK_ADDR: ":9000"
+      MOCK_TTFT: 200ms
+      MOCK_CHUNK_INTERVAL: 20ms
+      MOCK_COMPLETION_TOKENS: "50"
+    ports: ["${MOCK_B_HOST_PORT:-9001}:9000"]
 
   postgres:
     image: postgres:17-alpine
@@ -69,6 +81,7 @@ services:
     command: ["-config", "/configs/gateway.yaml"]
     environment:
       MOCK_BASE_URL: http://mockllm:9000/v1
+      MOCK_B_BASE_URL: http://mockllm-b:9000/v1
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       PG_DSN: *pg-dsn
@@ -82,6 +95,7 @@ services:
       - "127.0.0.1:${ADMIN_HOST_PORT:-8081}:8081"
     depends_on:
       mockllm: { condition: service_started }
+      mockllm-b: { condition: service_started }
       redis: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
     stop_grace_period: 40s   # > drain_delay + shutdown_timeout
