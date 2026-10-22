@@ -49,10 +49,14 @@ func (g *UpstreamGuard) semaphore(id string, maxConcurrency int) *semaphore.Weig
 
 // Lease 是一次上游调用持有的速率预扣和并发许可。
 type Lease struct {
-	res  *Reservation
-	sem  *semaphore.Weighted
-	once sync.Once
+	res    *Reservation
+	sem    *semaphore.Weighted
+	once   sync.Once
+	waited time.Duration
 }
+
+// Waited 是取得这个 Lease 时真正等待的时间（速率令牌的等待 + 并发许可的排队），不含没有等待时的 Redis 调用。
+func (l *Lease) Waited() time.Duration { return l.waited }
 
 // Release 按实际用量对账上游 TPM 桶并归还并发许可；只生效一次，可以对 nil 调用。
 func (l *Lease) Release(actual int64) {
@@ -106,14 +110,19 @@ func (g *UpstreamGuard) Acquire(ctx context.Context, provider, keyID string, cos
 				t.Stop()
 				return busy()
 			case <-t.C:
+				lease.waited += raw.retry
 			}
 		}
 	}
 	if lim.MaxConcurrency > 0 {
 		sem := g.semaphore(provider+":"+keyID, lim.MaxConcurrency)
-		if err := sem.Acquire(wctx, 1); err != nil {
-			lease.res.Settle(0) // 没调用上游：全额退还速率预扣
-			return busy()
+		if !sem.TryAcquire(1) {
+			start := time.Now()
+			if err := sem.Acquire(wctx, 1); err != nil {
+				lease.res.Settle(0) // 没调用上游：全额退还速率预扣
+				return busy()
+			}
+			lease.waited += time.Since(start)
 		}
 		lease.sem = sem
 	}

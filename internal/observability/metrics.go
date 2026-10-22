@@ -28,6 +28,16 @@ type Metrics struct {
 	TTFT            *prometheus.HistogramVec // llm_time_to_first_token_seconds{model, provider}
 	Tokens          *prometheus.CounterVec   // llm_tokens_total{model, provider, type}
 
+	// Phase 5（DESIGN.md §15.2）。
+	FirstContent    *prometheus.HistogramVec // llm_time_to_first_content_token_seconds{model, provider}
+	Processing      *prometheus.HistogramVec // gateway_processing_seconds{model, stream}
+	ResilienceWait  *prometheus.HistogramVec // gateway_resilience_wait_seconds{model, kind}
+	Recovered       *prometheus.CounterVec   // llm_requests_recovered_total{model, mechanism}
+	UpstreamBalance *prometheus.GaugeVec     // llm_upstream_balance{provider, key_id, currency}
+	UpstreamUsable  *prometheus.GaugeVec     // llm_upstream_available{provider, key_id}
+	BalanceAlert    *prometheus.GaugeVec     // llm_upstream_balance_alert_threshold{provider}
+	BalancePollFail *prometheus.CounterVec   // llm_upstream_balance_poll_failures_total{provider, key_id}
+
 	// 以下指标由后续阶段埋点。
 	CostUSD               *prometheus.CounterVec   // llm_cost_usd_total{model, tenant}（Phase 7）
 	CacheHits             *prometheus.CounterVec   // llm_cache_hits_total{layer}（Phase 6）
@@ -53,8 +63,15 @@ type Metrics struct {
 
 // 桶边界针对 LLM 调用定制：默认桶（5ms~10s）对动辄几十秒的生成请求没有分辨率。
 var (
-	durationBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300}
-	ttftBuckets     = []float64{0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 30}
+	// 总耗时：覆盖到 10 分钟（别名超时最长 360s）。
+	durationBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600}
+	// TTFT 与首个正文 token：实测 300~450ms 附近最密；1s、3s 是 SLO 阈值。
+	ttftBuckets = []float64{0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 20, 30, 60}
+	// 网关处理开销：下限 0.1ms，0.1ms~5ms 加密（压测报告的“网关自身增加的延迟”）；50ms 是 SLO 阈值。
+	processingBuckets = []float64{0.0001, 0.0002, 0.0003, 0.0005, 0.00075, 0.001, 0.0015, 0.002, 0.003, 0.004,
+		0.005, 0.0075, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1}
+	// 容错等待：上游名额排队最多 2s、单次退避最多 2s。
+	waitBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5}
 )
 
 // NewMetrics 创建并注册全部指标。使用独立的 Registry 而不是全局默认的，
@@ -76,6 +93,22 @@ func NewMetrics() *Metrics {
 			ttftBuckets, "model", "provider"),
 		Tokens: f.counter("llm_tokens_total", "Tokens reported by upstream usage.",
 			"model", "provider", "type"),
+		FirstContent: f.histogram("llm_time_to_first_content_token_seconds", "Time from request arrival to the first answer chunk (content or tool_calls; excludes role and reasoning chunks).",
+			ttftBuckets, "model", "provider"),
+		Processing: f.histogram("gateway_processing_seconds", "Gateway's own processing time: total - upstream time - resilience waits.",
+			processingBuckets, "model", "stream"),
+		ResilienceWait: f.histogram("gateway_resilience_wait_seconds", "Time spent waiting for upstream capacity (upstream_queue) or before retries (retry_backoff), per request.",
+			waitBuckets, "model", "kind"),
+		Recovered: f.counter("llm_requests_recovered_total", "Successful requests that needed a key switch, retry or fallback.",
+			"model", "mechanism"),
+		UpstreamBalance: f.gauge("llm_upstream_balance", "Upstream account balance per key (polled).",
+			"provider", "key_id", "currency"),
+		UpstreamUsable: f.gauge("llm_upstream_available", "Whether the upstream reports the key's account as usable (1) or not (0).",
+			"provider", "key_id"),
+		BalanceAlert: f.gauge("llm_upstream_balance_alert_threshold", "Configured balance below which UpstreamBalanceLow fires.",
+			"provider"),
+		BalancePollFail: f.counter("llm_upstream_balance_poll_failures_total", "Failed balance polls.",
+			"provider", "key_id"),
 		CostUSD: f.counter("llm_cost_usd_total", "Estimated upstream cost in USD.",
 			"model", "tenant"),
 		CacheHits: f.counter("llm_cache_hits_total", "Response cache hits by layer.",
@@ -146,8 +179,15 @@ type ChatRecord struct {
 	CacheHit         string // "" 表示未命中，否则为 exact | semantic
 	Duration         time.Duration
 	TTFT             time.Duration // 仅流式且至少写出一个 chunk 时 > 0
+	FirstContent     time.Duration // 仅流式：第一个正文 chunk 写出的时间
 	PromptTokens     int
 	CompletionTokens int
+	// 用于拆分耗时：处理开销 = Duration - Upstream - QueueWait - BackoffWait。
+	Upstream    time.Duration
+	QueueWait   time.Duration
+	BackoffWait time.Duration
+	// Recovered 是救回请求的机制（key_switch | retry | fallback）；没有经历失败时为空。
+	Recovered string
 }
 
 func (m *Metrics) ObserveChat(rec ChatRecord) {
@@ -159,6 +199,20 @@ func (m *Metrics) ObserveChat(rec ChatRecord) {
 	m.RequestDuration.WithLabelValues(rec.Model, rec.Provider, strconv.FormatBool(rec.Stream)).Observe(rec.Duration.Seconds())
 	if rec.TTFT > 0 {
 		m.TTFT.WithLabelValues(rec.Model, rec.Provider).Observe(rec.TTFT.Seconds())
+	}
+	if rec.FirstContent > 0 {
+		m.FirstContent.WithLabelValues(rec.Model, rec.Provider).Observe(rec.FirstContent.Seconds())
+	}
+	processing := max(rec.Duration-rec.Upstream-rec.QueueWait-rec.BackoffWait, 0)
+	m.Processing.WithLabelValues(rec.Model, strconv.FormatBool(rec.Stream)).Observe(processing.Seconds())
+	if rec.QueueWait > 0 {
+		m.ResilienceWait.WithLabelValues(rec.Model, "upstream_queue").Observe(rec.QueueWait.Seconds())
+	}
+	if rec.BackoffWait > 0 {
+		m.ResilienceWait.WithLabelValues(rec.Model, "retry_backoff").Observe(rec.BackoffWait.Seconds())
+	}
+	if rec.Recovered != "" {
+		m.Recovered.WithLabelValues(rec.Model, rec.Recovered).Inc()
 	}
 	if rec.PromptTokens > 0 {
 		m.Tokens.WithLabelValues(rec.Model, rec.Provider, "prompt").Add(float64(rec.PromptTokens))

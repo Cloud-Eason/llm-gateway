@@ -49,17 +49,17 @@ const (
 // Lease 是一次上游调用持有的速率令牌与并发名额（ratelimit.UpstreamGuard）。
 type Lease interface{ Settle(actual int64) }
 
-// AcquireFunc 为一次上游尝试取得 Lease；名额打满时返回 ratelimit.ErrUpstreamBusy。
-type AcquireFunc func(ctx context.Context, provider, keyID string, cost int64) (Lease, error)
+// AcquireFunc 为一次上游尝试取得 Lease，并返回其中真正排队等待的时间；名额打满时返回 ratelimit.ErrUpstreamBusy。
+type AcquireFunc func(ctx context.Context, provider, keyID string, cost int64) (Lease, time.Duration, error)
 
 // GuardAcquire 把 *ratelimit.UpstreamGuard 适配为 AcquireFunc。
 func GuardAcquire(g *ratelimit.UpstreamGuard) AcquireFunc {
-	return func(ctx context.Context, provider, keyID string, cost int64) (Lease, error) {
+	return func(ctx context.Context, provider, keyID string, cost int64) (Lease, time.Duration, error) {
 		l, err := g.Acquire(ctx, provider, keyID, cost)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		return leaseFunc(l.Release), nil
+		return leaseFunc(l.Release), l.Waited(), nil
 	}
 }
 
@@ -180,6 +180,14 @@ type Report struct {
 	Fallback bool    // 由别名的非首选目标服务
 	Stage    Stage   // 失败时最后一次尝试的阶段（用户侧对账用）
 	Provider string  // 最后一个尝试或跳过的 provider（指标用）
+
+	// 耗时拆分（DESIGN.md §15.2）：上游耗时是已结束的尝试的墙钟时间之和（成功的流在 Close 之前未计入，
+	// 由调用方在流结束时补上）；QueueWait 是上游名额的排队等待，BackoffWait 是重试前的退避。
+	UpstreamTime time.Duration
+	QueueWait    time.Duration
+	BackoffWait  time.Duration
+	// Recovered 是成功请求被救回的机制（key_switch | retry | fallback）；没有失败过时为空。
+	Recovered string
 }
 
 // AttemptsHeader 格式化为 X-Gateway-Attempts：deepseek/deepseek-flash#k0:502,openai/gpt-4o-mini:skip(capability)
@@ -305,7 +313,8 @@ targets:
 				}
 				continue targets
 			}
-			lease, err := e.acquire(ctx, t.Provider, key.ID, c.Reserved)
+			lease, waited, err := e.acquire(ctx, t.Provider, key.ID, c.Reserved)
+			rep.QueueWait += waited
 			if err != nil {
 				ticket.Done(resilience.Ignored, false)
 				if ctx.Err() != nil {
@@ -319,6 +328,7 @@ targets:
 
 			reachedUpstream = true
 			res := e.attempt(ctx, t, p, key, upReq, deadline, stream)
+			rep.UpstreamTime += res.dur
 			pool.Report(ctx, key, res.err)
 			ticket.Done(e.outcome(res, stream))
 			rep.add(e.m, t, key.ID, outcomeLabel(res.err))
@@ -326,6 +336,14 @@ targets:
 			if res.err == nil {
 				rep.Served = &targets[ti]
 				rep.Fallback = ti > 0
+				switch {
+				case rep.Fallback:
+					rep.Recovered = "fallback"
+				case retries > 0:
+					rep.Recovered = "retry"
+				case len(failedKeys) > 0:
+					rep.Recovered = "key_switch"
+				}
 				if rep.Fallback {
 					e.m.Fallbacks.WithLabelValues(targets[0].Provider, t.Provider).Inc()
 				}
@@ -367,6 +385,7 @@ targets:
 					rep.Stage = lastStage
 					return attemptResult{}, rep, ctx.Err()
 				}
+				rep.BackoffWait += wait
 			default:
 				// 超时（不在同一目标上重试）、key 级错误换 key 次数用尽、协议错误：fallback。
 				continue targets
@@ -449,8 +468,8 @@ func (e *Executor) attempt(reqCtx context.Context, t Target, p provider.Provider
 	}
 	ttft := time.Since(start)
 	return attemptResult{
-		sess:  &StreamSession{First: first, stream: s, ctx: ctx, cancel: cancel, cancelDeadline: cancelDeadline},
-		stage: StagePartial, ttft: ttft, dur: ttft,
+		sess:  &StreamSession{First: first, Started: start, stream: s, ctx: ctx, cancel: cancel, cancelDeadline: cancelDeadline},
+		stage: StagePartial, ttft: ttft,
 	}
 }
 
@@ -568,7 +587,9 @@ func sleep(ctx context.Context, d time.Duration) bool {
 
 // StreamSession 是已经越过提交点的流：首个 chunk 已经取出，调用方继续 Recv 并负责 Close。
 type StreamSession struct {
-	First          *openai.ChatCompletionChunk
+	First *openai.ChatCompletionChunk
+	// Started 是这次上游尝试开始的时间；流结束时用它补上成功那次尝试的上游耗时。
+	Started        time.Time
 	stream         provider.Stream
 	ctx            context.Context
 	cancel         context.CancelCauseFunc

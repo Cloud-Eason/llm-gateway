@@ -83,7 +83,7 @@ type leaseLog struct {
 	inflight int
 }
 
-func (l *leaseLog) acquire(_ context.Context, p, k string, _ int64) (router.Lease, error) {
+func (l *leaseLog) acquire(_ context.Context, p, k string, _ int64) (router.Lease, time.Duration, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.events = append(l.events, "acquire")
@@ -93,7 +93,7 @@ func (l *leaseLog) acquire(_ context.Context, p, k string, _ int64) (router.Leas
 		defer l.mu.Unlock()
 		l.events = append(l.events, "release")
 		l.inflight--
-	}), nil
+	}), 0, nil
 }
 
 type leaseFn func(int64)

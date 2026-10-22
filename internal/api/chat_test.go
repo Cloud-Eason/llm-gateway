@@ -102,8 +102,8 @@ func (f *fakeLimiter) snapshot() (reserved, settled []int64) {
 	return append([]int64(nil), f.reserved...), append([]int64(nil), f.settled...)
 }
 
-func allowUpstream(context.Context, string, string, int64) (router.Lease, error) {
-	return noopSettler{}, nil
+func allowUpstream(context.Context, string, string, int64) (router.Lease, time.Duration, error) {
+	return noopSettler{}, 0, nil
 }
 
 type noopSettler struct{}

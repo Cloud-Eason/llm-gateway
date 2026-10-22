@@ -32,6 +32,19 @@ type result struct {
 	stage    router.Stage // 对账用：请求进行到了哪一步
 	chunks   int          // 已转发给客户端的 chunk 数
 	provider string       // 最后尝试的 provider（指标用）
+
+	firstContent time.Duration // 第一个正文 chunk（content / tool_calls）写出的时间
+	timing       timing
+}
+
+// timing 是耗时拆分（DESIGN.md §15.2），来自编排器的 Report，流式的上游耗时在流结束时补上。
+type timing struct {
+	upstream, queueWait, backoffWait time.Duration
+	recovered                        string
+}
+
+func timingOf(rep *router.Report) timing {
+	return timing{upstream: rep.UpstreamTime, queueWait: rep.QueueWait, backoffWait: rep.BackoffWait, recovered: rep.Recovered}
 }
 
 func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -106,7 +119,11 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if res.provider != "" {
 		rec.Provider = res.provider
 	}
-	rec.Status, rec.TTFT = res.status, res.ttft
+	rec.Status, rec.TTFT, rec.FirstContent = res.status, res.ttft, res.firstContent
+	rec.Upstream, rec.QueueWait, rec.BackoffWait = res.timing.upstream, res.timing.queueWait, res.timing.backoffWait
+	if res.status < 400 {
+		rec.Recovered = res.timing.recovered
+	}
 	if res.usage != nil {
 		rec.PromptTokens, rec.CompletionTokens = res.usage.PromptTokens, res.usage.CompletionTokens
 	}
@@ -188,7 +205,7 @@ func validate(req *openai.ChatCompletionRequest) *openai.HTTPError {
 func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *slog.Logger, call router.Call, start time.Time) result {
 	resp, rep, err := h.opts.Executor.Unary(r.Context(), call)
 	h.writeRouting(w, r, rep)
-	res := result{provider: rep.Provider}
+	res := result{provider: rep.Provider, timing: timingOf(rep)}
 	if err != nil {
 		res.status, res.stage = h.fail(w, r, log, err), rep.Stage
 		return res
@@ -221,13 +238,16 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 
 	sess, rep, err := h.opts.Executor.Stream(r.Context(), call)
 	h.writeRouting(w, r, rep)
-	res.provider = rep.Provider
+	res.provider, res.timing = rep.Provider, timingOf(rep)
 	if err != nil {
 		res.status, res.stage = h.fail(w, r, log, err), rep.Stage
 		return res
 	}
-	// 上游名额在整个流结束时才归还，并按实际用量对账。
-	defer func() { sess.Close(actualUsage(res, call.PromptEstimate, call.Reserved)) }()
+	// 上游名额在整个流结束时才归还，并按实际用量对账；成功那次尝试的上游耗时在这里补上。
+	defer func() {
+		sess.Close(actualUsage(res, call.PromptEstimate, call.Reserved))
+		res.timing.upstream += time.Since(sess.Started)
+	}()
 	log = log.With(slog.String("provider", rep.Served.Provider), slog.String("upstream_model", rep.Served.Model))
 
 	// 空闲计时器只覆盖"等待上游下一个 chunk"的时间：每次 Recv 前启动、返回后立即停表，
@@ -260,6 +280,9 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 				return res
 			}
 			res.chunks++
+			if res.firstContent == 0 && hasAnswer(chunk) {
+				res.firstContent = time.Since(start)
+			}
 		}
 
 		if idle > 0 {
@@ -329,3 +352,13 @@ func logCompletion(log *slog.Logger, usage *openai.Usage, start time.Time, ttft 
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// hasAnswer 判断 chunk 是否包含回答本身（正文或工具调用），而不是角色、推理过程或用量。
+func hasAnswer(c *openai.ChatCompletionChunk) bool {
+	for _, ch := range c.Choices {
+		if ch.Delta.Content != "" || len(ch.Delta.ToolCalls) > 0 {
+			return true
+		}
+	}
+	return false
+}

@@ -145,8 +145,8 @@ func TestSettlementOnEveryPath(t *testing.T) {
 			return resp, err
 		}}
 	}
-	busy := func(context.Context, string, string, int64) (router.Lease, error) {
-		return nil, ratelimit.ErrUpstreamBusy
+	busy := func(context.Context, string, string, int64) (router.Lease, time.Duration, error) {
+		return nil, 0, ratelimit.ErrUpstreamBusy
 	}
 
 	cases := []struct {
