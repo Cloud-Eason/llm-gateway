@@ -1,6 +1,6 @@
 # llm-gateway
 
-高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 3 —— 分布式限流（RPM/TPM/配额）与上游保护**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
+高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 4 —— Key 池、熔断、重试与 Fallback**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API；Phase 3：分布式限流与上游保护）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 快速开始
 
@@ -17,9 +17,10 @@ make up                    # 后台运行；make logs 查看日志，make down �
 make up PROFILES=obs       # 再加 Prometheus(:9090) + Grafana(:3000)
 make smoke                 # 冒烟测试：通过 Admin API 建租户和 key，再验证认证、流式、故障注入等
 
-# 宿主机端口冲突时可覆盖：GATEWAY_HOST_PORT / ADMIN_HOST_PORT / MOCK_HOST_PORT / POSTGRES_HOST_PORT /
-# REDIS_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT，例如：
-MOCK_HOST_PORT=19000 REDIS_HOST_PORT=16379 make up && MOCK=http://localhost:19000 make smoke
+# 宿主机端口冲突时可覆盖：GATEWAY_HOST_PORT / ADMIN_HOST_PORT / MOCK_HOST_PORT / MOCK_B_HOST_PORT /
+# POSTGRES_HOST_PORT / REDIS_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT，例如：
+MOCK_HOST_PORT=19000 MOCK_B_HOST_PORT=19001 REDIS_HOST_PORT=16379 make up
+MOCK=http://localhost:19000 MOCK_B=http://localhost:19001 make smoke
 ```
 
 本地直接运行（PG/Redis 用 compose 起的）：`make migrate && make run-gateway`，另一个终端 `make run-mock`。
@@ -47,6 +48,11 @@ TPM 按“prompt 估算 + 输出上限”预扣，请求结束后按上游真实
 Redis 故障时（50ms 超时，连续 5 次失败后短路 5s）默认退化为进程内令牌桶（每实例 1/N 额度）。
 
 多实例准确性（集成测试）：3 个实例、3 秒内发起 32422 次请求（约为上界的 180 倍），放行 179 次，理论上界 180。
+容错（DESIGN.md §14）：每个 provider 可配置多把上游 key（平滑加权轮询，401/402/429 冷却并透明换 key）；
+每个目标一个滑动窗口熔断器（失败率 + 流式按 TTFT 的慢调用率）；5xx/连接错误在首个 chunk 之前重试一次（full jitter，重试流量 ≤ 10%），超时直接 fallback；
+fallback 按别名的目标链进行，按请求所需能力（tools / json_schema / vision）跳过不支持的目标。
+响应头 `X-Gateway-Provider`、`X-Gateway-Fallback`、`X-Gateway-Attempts`（如 `mock/mock-1#m1:500,mock-b/mock-1#b0:ok`）便于排查。
+
 prompt 估算对 DeepSeek 的实测偏差：英文 估算/实际 ≈ 1.17，中文 ≈ 1.36（DeepSeek 对中文更省 token），均为高估、对账时退还，详见 DESIGN.md §11.3。
 
 指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_auth_*`、`gateway_redis_*`、`gateway_inflight_requests`、Go runtime 指标）。
@@ -60,9 +66,10 @@ prompt 估算对 DeepSeek 的实测偏差：英文 估算/实际 ≈ 1.17，中�
 | `cmd/gateway` | 网关入口：`serve`（默认）与 `migrate up/down/status` 子命令 |
 | `cmd/mockllm` | 模拟上游（延迟、错误率、429、挂起均可配置，运行时可改） |
 | `internal/openai` | OpenAI 协议类型；未知字段透传；统一错误格式 |
-| `internal/provider` | Provider/Stream 接口、错误分类、注册表 |
+| `internal/provider` | Provider/Stream 接口、错误分类、注册表、Key 池（SWRR + Redis 共享冷却） |
 | `internal/provider/openaicompat` | DeepSeek / OpenAI / mock 共用的适配器与 SSE 解析器 |
-| `internal/router` | 模型别名 → 有序目标列表（fallback 链） |
+| `internal/router` | 模型别名 → 有序目标列表；编排器：能力匹配、熔断、选 key、重试、fallback |
+| `internal/resilience` | 滑动窗口熔断器、full jitter 退避、重试预算 |
 | `internal/api` | `/v1/chat/completions`、`/v1/models`、SSE 写出、错误映射 |
 | `internal/server` | 中间件（request_id、访问日志、panic 恢复）、健康检查、`/metrics`、优雅关闭 |
 | `internal/observability` | slog 日志、request_id、Prometheus 指标（全部指标集中定义） |

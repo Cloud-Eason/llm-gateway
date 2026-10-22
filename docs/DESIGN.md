@@ -666,6 +666,17 @@ cache:
   - compose 起栈后 `scripts/smoke.sh` 新增 RPM 打满后 429（响应头与 Retry-After）、配额先检查后扣减，全部通过；栈上 Redis 平均延迟约 0.5ms/次。
 - 用真实 DeepSeek key 测量了 prompt 估算偏差，结果与结论见 §11.3。
 
+**Phase 4（已完成，tag `phase-4`）**
+- 按 §14 实现：`internal/resilience`（滑动窗口熔断器、full jitter、重试预算）、`internal/provider` 的 Key 池（SWRR + Redis 共享冷却，Pick 读本地视图、最多每秒同步一次）、`internal/router` 的编排器（能力匹配 → 熔断 → 选 key → 上游名额 → 调用 → 换 key / 重试 / fallback）、handler 改为调用编排器；Provider 接口改为每次调用传入上游 key。
+- 编排器测试（两个 mockllm 作为主/备上游，运行时故障注入，熔断器与冷却的时钟注入）：
+  - 主上游 50% 错误：400 个请求全部成功（183 个由 fallback 服务），主上游共收到 440 次请求 = 原始请求 × (1 + 10% 重试预算)；
+  - 主上游 100% 错误：熔断打开后主上游请求数不再增长，半开只放一个探测，恢复后关闭；
+  - 主上游 50% 挂起：TTFT 超时后直接 fallback，主上游收到的请求数等于原始请求数（超时不在同一目标重试）；
+  - 一把 key 429：透明换 key，零重试预算下照样成功，被限流的 key 只被尝试一次；三把 key 全部 429：每个请求恰好 3 次上游请求（1 + 换 2 次）后 fallback；
+  - 401 冷却 1h 到期后的探测失败对用户透明；能力：无目标支持 → 400，唯一支持的目标熔断 → 503 + Retry-After；
+  - 每次失败的尝试先归还上游名额再进行下一次（acquire/release 严格交替），流在 Close 时归还。
+- compose 增加 `mockllm-b`；`scripts/smoke.sh` 新增：主上游 100% 错误 → 200 且 `X-Gateway-Fallback: 1`；主备都失败 → 502；一把 key 429 → 由另一把 key 服务、不 fallback。实测 `X-Gateway-Attempts: mock/mock-1#m1:500,mock/mock-1#m0:500,mock-b/mock-1#b0:ok`（重试换了 key，再 fallback）。
+
 ## 10. Phase 2 详细设计：多租户、认证与 Admin API（v0.3，已确认）
 
 ### 10.1 范围
@@ -1060,6 +1071,7 @@ models:
 2. **go-redis 断线重连后会投递新的订阅确认**（Phase 2）。`PubSub.ChannelWithSubscriptions()` 在自动重连、重新订阅之后会再收到一条 `*redis.Subscription`，可以据此判断“曾经断线、可能丢失了失效消息”，从而清空 L1。用 `CLIENT KILL TYPE pubsub` 在集成测试中验证。
 3. **DeepSeek 的模型名已经变化**（Phase 3 测量时发现）。`GET /v1/models` 只返回 `deepseek-flash` 和 `deepseek-v4-pro`，不再包含配置中的 `deepseek-chat`，但用 `deepseek-chat` 发请求仍然成功。按官方文档，`deepseek-flash` 是当前名称（目前由 V4.1-Flash 提供服务），`deepseek-v4-flash`、`deepseek-chat` 为兼容旧名称；base_url 为 `https://api.deepseek.com`。已更新配置，见 §13。
 4. **DeepSeek 思考模式在 prompt 前固定增加 26 个 token**（§13.1）。18 条样本在开启思考后 prompt_tokens 逐条 +26，与语言和长度无关。
+5. **请求总预算不能等于首选目标的总超时**（Phase 4）。设计中“共享总超时预算 = 别名的总超时”最初实现为首选目标的总超时；非流式请求的首选目标挂起时，会一直等到它自己的总超时，此时整个预算已经耗尽，没有时间 fallback（流式请求有 TTFT 超时，不受影响）。修复：增加别名级 `models[].timeout`（默认取各目标总超时的最大值），并在配置中让首选目标的 total 小于它，为 fallback 留出时间。
 
 ## 13. DeepSeek 接入调整：模型名与思考模式
 
@@ -1187,7 +1199,7 @@ Execute(req):                                     # 用户侧限流（§11）在
 - **换 key 重发**（不算重试，见 §14.2）：`RateLimited`、`Quota`、`Auth`。
 - **不重试也不 fallback**：`BadRequest`（请求本身的问题）、`Canceled`（客户端已断开）。
 - **退避**：指数退避 + **full jitter**：`sleep = rand(0, min(cap, base × 2^attempt))`，base 100ms、cap 2s；每个 target 最多 2 次尝试（即重试 1 次）。full jitter 让多个客户端/实例的重试在时间上分散开，不会同步撞向刚恢复的上游。
-- **共享总超时预算**：整个请求（所有尝试、退避、fallback）共享一个截止时间（别名的总超时）；每次尝试的超时 = min(目标的总超时, 剩余预算)；剩余预算不够一次退避 + 一次 TTFT 时不再重试。预算耗尽返回 504。
+- **共享总超时预算**：整个请求（所有尝试、退避、fallback）共享一个截止时间——别名的 `models[].timeout`，未配置时取各目标 provider 总超时的最大值（实现中补充，见 §12 第 5 条）；每次尝试的超时 = min(目标的总超时, 剩余预算)；剩余预算不够一次退避 + 一次 TTFT 时不再重试。预算耗尽返回 504。
 - **重试预算（防重试风暴）**：每个 target 一个本地令牌桶式的预算——每个**原始请求**存入 0.1 个令牌，每次**重试**取出 1 个，另有每秒 `min_retries_per_sec`（默认 5）的保底（低流量时也能重试）。效果：上游大面积故障时，重试流量最多是正常流量的 **10%**，而不是“每个请求都重试一次”把负载翻倍。思路同 Finagle 的 RetryBudget / gRPC 的 retry throttling。fallback 到另一个 target 不消耗重试预算（它去的是另一个上游）。
 - **重试可能导致重复计费**：超时或连接中断时，上游可能已经处理（并计费）了第一次请求，只是响应没有回来；LLM 生成不是幂等的，没有办法确认。网关的处理：
   - 用户侧 TPM/配额按**最终成功那次**的 usage 对账，失败的尝试不向用户计费（失败是网关/上游的问题）；
