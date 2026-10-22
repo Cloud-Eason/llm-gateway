@@ -58,6 +58,20 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec.Model = route.Alias
+	principal := principalOrFail(w, r)
+	if principal == nil {
+		rec.Status = http.StatusInternalServerError
+		return
+	}
+	if !principal.CanUse(route.Alias) {
+		e := openai.NewHTTPError(http.StatusForbidden, openai.ErrTypePermission, "model_not_allowed",
+			fmt.Sprintf("This API key is not allowed to use model %q", route.Alias))
+		e.Param = "model"
+		openai.WriteError(w, e)
+		h.opts.Metrics.AuthRequests.WithLabelValues("forbidden_model").Inc()
+		rec.Status = e.Status
+		return
+	}
 	// TODO(phase4): 熔断器判断 + 按 route.Targets 顺序 fallback（编排逻辑放在 internal/router）。
 	target := route.Targets[0]
 	p, ok := h.opts.Providers.Get(target.Provider)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Cloud-Eason/llm-gateway/internal/auth"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
@@ -20,6 +21,9 @@ const (
 
 // Options 是 API 层的依赖与参数。
 type Options struct {
+	// Authenticate 是认证中间件，必须把 *auth.Principal 放进 context。必填：
+	// 不存在“关闭认证”的模式，handler 在 context 里拿不到 Principal 时拒绝请求（fail closed）。
+	Authenticate       func(http.Handler) http.Handler
 	Router             *router.Router
 	Providers          *provider.Registry
 	MaxBodyBytes       int64
@@ -39,21 +43,39 @@ func NewHandler(opts Options) http.Handler {
 	if opts.Metrics == nil {
 		opts.Metrics = observability.NewMetrics()
 	}
+	if opts.Authenticate == nil {
+		panic("api: Options.Authenticate is required")
+	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/chat/completions", &ChatHandler{opts: opts})
 	mux.Handle("GET /v1/models", modelsHandler(opts.Router))
-	return opts.Metrics.TrackInflight(mux)
+	return opts.Metrics.TrackInflight(opts.Authenticate(mux))
 }
 
 func modelsHandler(rt *router.Router) http.Handler {
 	created := time.Now().Unix()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Phase 2 起只返回当前 API Key 有权限的模型。
+		p := principalOrFail(w, r)
+		if p == nil {
+			return
+		}
+		// 只返回当前 key 有权限、且当前可用的别名。
 		list := openai.ModelList{Object: "list", Data: []openai.Model{}}
 		for _, name := range rt.Models() {
-			list.Data = append(list.Data, openai.Model{ID: name, Object: "model", Created: created, OwnedBy: "llm-gateway"})
+			if p.CanUse(name) {
+				list.Data = append(list.Data, openai.Model{ID: name, Object: "model", Created: created, OwnedBy: "llm-gateway"})
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(list)
 	})
+}
+
+// principalOrFail 取出认证结果；没有时说明路由没有挂认证中间件，按服务端错误拒绝。
+func principalOrFail(w http.ResponseWriter, r *http.Request) *auth.Principal {
+	p := auth.PrincipalFrom(r.Context())
+	if p == nil {
+		openai.WriteError(w, openai.NewHTTPError(http.StatusInternalServerError, openai.ErrTypeAPI, "internal_error", "Request was not authenticated"))
+	}
+	return p
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/Cloud-Eason/llm-gateway/internal/api"
+	"github.com/Cloud-Eason/llm-gateway/internal/auth"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
@@ -45,7 +46,17 @@ func newHandlerWithMetrics(t *testing.T, p provider.Provider, to router.Timeouts
 	if err != nil {
 		t.Fatal(err)
 	}
-	return api.NewHandler(api.Options{Router: rt, Providers: reg, StreamWriteTimeout: 5 * time.Second, Metrics: m})
+	return api.NewHandler(api.Options{Router: rt, Providers: reg, StreamWriteTimeout: 5 * time.Second, Metrics: m,
+		Authenticate: asPrincipal(&auth.Principal{KeyID: "k1", TenantID: "t1", AllowedModels: []string{auth.AllModels}})})
+}
+
+// asPrincipal 是测试用的认证中间件：把固定的 Principal 放进 context。
+func asPrincipal(p *auth.Principal) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), p)))
+		})
+	}
 }
 
 func do(h http.Handler, body string) *httptest.ResponseRecorder {
@@ -400,5 +411,47 @@ func TestModelsList(t *testing.T) {
 	}
 	if len(list.Data) != 1 || list.Data[0].ID != "test-model" {
 		t.Fatalf("unexpected models: %+v", list)
+	}
+}
+
+func TestModelPermissions(t *testing.T) {
+	reg, _ := provider.NewRegistry(&providertest.Fake{ProviderName: "fake"}, &providertest.Fake{ProviderName: "other"})
+	rt, err := router.New([]router.Route{
+		{Alias: "test-model", Targets: []router.Target{{Provider: "fake", Model: "up"}}},
+		{Alias: "secret-model", Targets: []router.Target{{Provider: "other", Model: "up"}}},
+	}, reg.Has)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := api.NewHandler(api.Options{Router: rt, Providers: reg,
+		Authenticate: asPrincipal(&auth.Principal{AllowedModels: []string{"test-model", "not-deployed-yet"}})})
+
+	rec := do(h, `{"model":"secret-model","messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusForbidden || decodeError(t, rec).Code != "model_not_allowed" {
+		t.Fatalf("got %d %s, want 403 model_not_allowed", rec.Code, rec.Body.String())
+	}
+	rec = do(h, `{"model":"nope","messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown alias: got %d, want 404 (existence is checked before permission)", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	var list openai.ModelList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data) != 1 || list.Data[0].ID != "test-model" {
+		t.Fatalf("models must be filtered to allowed and deployed aliases, got %+v", list.Data)
+	}
+}
+
+func TestHandlerWithoutPrincipalFailsClosed(t *testing.T) {
+	reg, _ := provider.NewRegistry(&providertest.Fake{ProviderName: "fake"})
+	rt, _ := router.New([]router.Route{{Alias: "test-model", Targets: []router.Target{{Provider: "fake", Model: "up"}}}}, reg.Has)
+	noop := func(next http.Handler) http.Handler { return next }
+	h := api.NewHandler(api.Options{Router: rt, Providers: reg, Authenticate: noop})
+	if rec := do(h, unaryBody); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("got %d, want 500 when no principal is present", rec.Code)
 	}
 }
