@@ -111,3 +111,22 @@ The semantic cache threshold is evaluated with public datasets plus a small self
 | Self-built hard negatives (`tools/semeval/data/anchors.jsonl`) | English entity / number / time-unit hard negatives | Generated for this project with DeepSeek; prompts in `tools/semeval/gen/main.go`. |
 
 Embedding models: [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (MIT, default) and [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) (MIT, English-only comparison), served by [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference). Note that multilingual-e5 lists Quora duplicate questions among its training data, so QQP results may be optimistic.
+
+## Semantic cache evaluation results
+
+multilingual-e5-small, test split, threshold chosen on the tune split; a 20k-entry RediSearch HNSW index. Full write-up: DESIGN.md §16.10; report and per-threshold numbers in [`tools/semeval/results/`](tools/semeval/results/).
+
+| Set | Threshold | Correct hits | Wrong hits | False hits |
+|---|---:|---:|---:|---:|
+| English, QQP + self-built (pooled) | **0.993** | 19.6% | 0.9% | 0.9% |
+| QQP (public) | 0.993 | 6.8% | 1.4% | 0.7% |
+| Self-built hard negatives | 0.993 | 44.7% | 0.0% | 1.7% |
+| PAWS / PAWS-X zh (public, adversarial) | none keeps bad hits ≤ 1% up to 0.999 | | | |
+
+- **Correct hit**: a paraphrase finds its own cached question. **Wrong hit**: a paraphrase finds a *different* cached question (the user gets another question's answer). **False hit**: a question that must not hit (same wording, different entity / number / unit) finds any cached entry. The threshold allows at most 1% (wrong + false hits) over all queries.
+- The gateway's default `semantic_threshold` is 0.993. Chinese queries skip the semantic cache by default (`cache.embedding.skip_languages: [zh]`) and use the exact cache only: no threshold made Chinese safe on PAWS-X, and no other Chinese evaluation exists yet.
+- PAWS is excluded from the English threshold: e5-small cannot tell apart sentences that only swap roles or word order, a known limitation.
+- The self-built set was reviewed blind by an LLM, cross-checked by a second LLM session and confirmed by the author (96.6% agreement on 89 pairs in the last round); it is not a human-reviewed dataset.
+- QQP wrong hits are pessimistic: 37 of the 38 at the chosen thresholds hit a question with the same meaning that QQP did not label as a duplicate (reviewed by an LLM, not cross-checked; numbers not adjusted).
+
+![Retrieval rates against the threshold](tools/semeval/results/intfloat_multilingual-e5-small_retrieval.svg)

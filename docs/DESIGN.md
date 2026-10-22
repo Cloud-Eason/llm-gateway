@@ -1,4 +1,4 @@
-# LLM Gateway Design Document (v0.8 draft: §5.5, §16.9 and §16.10 revised, pending confirmation)
+# LLM Gateway Design Document (v0.8 draft: §5.5, §16.9, §16.10 and §16.12 revised, pending confirmation)
 
 > This document is the design baseline written before any code: overall architecture, core interfaces, data model, and key design trade-offs.
 > Once confirmed, each Phase is implemented against it; any deviation found during implementation is recorded back here.
@@ -1490,7 +1490,8 @@ auth → parse → model permission → cache eligibility (§16.5)
 - **Queried only on an exact-cache miss**; only the **last user message** is embedded, and a normalized hash of everything else (system prompt, history, all parameters) is used as a `ctx` tag for exact filtering: only requests that are "identical except for the last question" can semantically hit each other (§5.5; prevents "What's wrong with the code above?" from hitting across different conversations).
 - **Embedding service**: compose's `embedding` profile runs text-embeddings-inference (CPU) + `intfloat/multilingual-e5-small` (384 dimensions, `query: ` prefix, §5.5.1).
 - **Same prefix on both sides**: lookups and index writes get their vectors from the same `TEI` client, which prepends `cache.embedding.prefix` exactly once (a write reuses the vector computed at lookup time, or recomputes it through the same client). Stored and query vectors therefore always share the `query: ` prefix, as E5 requires for symmetric similarity. The evaluation tools (`tools/semeval`) apply the same prefix, so measured similarities match production. The gateway calls it with a **short timeout** (default 150ms); on timeout or error it **skips the semantic cache** (treated as a miss), without affecting the request.
-- **Vector index**: on the cache instance, `FT.CREATE {prefix}semcache ON HASH PREFIX 1 {prefix}sc: SCHEMA tenant TAG alias TAG ctx TAG version TAG vec VECTOR HNSW 6 TYPE FLOAT32 DIM 384 DISTANCE_METRIC COSINE`; query `(@tenant:{t} @alias:{a} @ctx:{h} @version:{v})=>[KNN 1 @vec $q AS dist]`, similarity = 1 − cosine distance; it is a hit if ≥ the alias's threshold (`models[].cache.semantic_threshold`, defaulting to the value from the §16.10 evaluation).
+- **Vector index**: on the cache instance, `FT.CREATE {prefix}semcache ON HASH PREFIX 1 {prefix}sc: SCHEMA tenant TAG alias TAG ctx TAG version TAG vec VECTOR HNSW 6 TYPE FLOAT32 DIM 384 DISTANCE_METRIC COSINE`; query `(@tenant:{t} @alias:{a} @ctx:{h} @version:{v})=>[KNN 1 @vec $q AS dist]`, similarity = 1 − cosine distance; it is a hit if ≥ the alias's threshold (`models[].cache.semantic_threshold`, default **0.993**: the English retrieval threshold from the §16.10 evaluation of multilingual-e5-small; it is model-specific and must be re-evaluated when the embedding model or prefix changes).
+- **Language gate**: queries in a language listed in `cache.embedding.skip_languages` (default `[zh]`) use **the exact cache only** — no embedding call, no semantic lookup, and no semantic document is written for them. The basis is the §16.10 evaluation: with multilingual-e5-small, no threshold up to 0.999 kept Chinese false hits under 1%, and no Chinese evaluation on ordinary questions exists to show it safe. Detection is a character count on the last user message (`cache.Language`): Chinese when it has at least as many Han characters as Latin-script words (so "如何用 Python 读取 CSV 文件" counts as Chinese); Japanese with many kanji also counts, erring towards skipping. Only `zh` is detected; other languages are not gated, and have not been evaluated either. Setting `skip_languages: []` enables every language, which should follow a Chinese evaluation of the chosen model (e.g. bge-small-zh-v1.5, §5.5.1).
 - **Writes to the vector index happen asynchronously** after the response completes, reusing the embedding already computed at lookup (no second call); the write queue is bounded, and when full, drop and count.
 - Metric: `llm_cache_embedding_seconds{result=ok|timeout|error}`.
 
@@ -1536,13 +1537,19 @@ The evaluation is **English-first, Chinese second**. Two evaluations are run; **
 
 **Statistical power**: with n = 1,000 negatives, the Wilson 95% interval for an observed 0.5% false-hit rate has an upper bound of about 1.2%; for 0 observed, about 0.4%. Every reported false-hit rate carries its Wilson interval. The public test sets are large (QQP test ≈ 3,800 negatives, PAWS test ≈ 4,460, PAWS-X zh test ≈ 1,100).
 
-**Pairwise evaluation**: cosine similarity for each pair; sweep thresholds on the tuning set (0.70 ~ 0.99, step 0.005) and pick "**the highest hit rate subject to false-hit rate ≤ 1%**"; report hit rate and false-hit rate on the test set with Wilson intervals, **separately for each source** (QQP, PAWS, self-built by category, PAWS-X zh).
+**Pairwise evaluation**: cosine similarity for each pair; sweep thresholds on the tuning set (0.500 ~ 0.999, step 0.001; E5 similarities are compressed towards the top, so the range had to reach 0.999) and pick "**the highest hit rate subject to false-hit rate ≤ 1%**"; report hit rate and false-hit rate on the test set with Wilson intervals, **separately for each source** (QQP, PAWS, self-built by category, PAWS-X zh).
 
 **Retrieval evaluation (the basis for choosing the threshold)**: the pairwise evaluation only answers "are these two sentences alike"; the production question is "in an index full of past questions, is the nearest neighbor the right one". The larger the index, the more neighbors surround a hard negative, and the higher the false-hit rate.
 
 - Index: the anchor side of every evaluated pair plus **filler questions taken from the datasets themselves** (distinct QQP training questions, never generated), in the same RediSearch HNSW index as production. Measured at **1k, 5k and 20k entries**.
-- Queries: **paraphrase queries** — a **correct hit** requires the top-1 to be the corresponding anchor with similarity ≥ threshold; a top-1 that is a different entry with similarity ≥ threshold is a **wrong hit** (returns another question's answer, worse than a miss). **Hard-negative queries** — a top-1 similarity ≥ threshold is a **false hit**.
-- Caveat: a QQP filler question can be a genuine (unlabeled) duplicate of a query; such matches are counted as wrong/false hits, which makes the retrieval numbers conservative. A sample of wrong hits is inspected by hand and reported.
+- Queries: the B side of every pair, searched against the index (KNN 1). At threshold t:
+  - **Correct hit**: a paraphrase query whose top-1 is its own anchor, with similarity ≥ t. Rate over paraphrase queries.
+  - **Wrong hit**: a paraphrase query whose top-1 is a **different** entry, with similarity ≥ t. The user asked a question the cache could answer, but gets the answer to another question — worse than a miss. Rate over paraphrase queries.
+  - **False hit**: a hard-negative query whose top-1 (any entry) has similarity ≥ t. The user asked a different question and gets a cached answer to something else. Rate over hard-negative queries.
+  - **Bad hits / all** = (wrong hits + false hits) / all queries: the quantity the threshold choice limits to 1%.
+  - Pairwise uses the same idea without an index: **hit rate** = paraphrase pairs with similarity ≥ t / paraphrase pairs; **false-hit rate** = hard-negative pairs with similarity ≥ t / hard-negative pairs.
+- Data hygiene: pairs whose two texts are identical after normalization are dropped (they score 1.0 with any model; PAWS-X zh has about 80 per split, a few labeled 0). A query whose own text is already in the index is skipped: the exact cache answers it before the semantic one. PAWS reuses most sentences across pairs, so this removes about 2/3 of its queries at 20k; the first run counted these as wrong hits at similarity 1.0000.
+- Caveat: a QQP filler question can be a genuine (unlabeled) duplicate of a query; such matches are counted as wrong/false hits, which makes the retrieval numbers conservative. Every QQP wrong hit at the chosen thresholds is audited (results below); the audit is reported as a bias note and does not change any number.
 - **Threshold choice**: on the **largest index size**, choose the highest correct-hit rate subject to (false hits + wrong hits) ≤ 1%. In production, filtering by tenant, alias and context hash (§16.9) shrinks the candidate set far below the whole index, so this threshold is conservative.
 
 **Reporting**
@@ -1552,6 +1559,32 @@ The evaluation is **English-first, Chinese second**. Two evaluations are run; **
 - **Removed `unsure` pairs**: the filter removed the 17 pairs the review could not decide; this may make the self-built test set slightly easier, and the effect is limited (17 of about 1,000 test negatives at most).
 - **Contamination caveat**: the multilingual-e5 model card lists Quora duplicate questions (150k pairs) among its fine-tuning data, and BGE models are trained on similar public pair collections. Results on QQP (and possibly PAWS) may therefore be **optimistic** compared with real user traffic; the self-built set, generated for this project, is the least likely to have been seen in training, and its numbers carry more weight in the threshold decision.
 - Optional comparison: the English evaluation is repeated with `bge-small-en-v1.5` to show what an English-only deployment would choose.
+
+**Results: multilingual-e5-small** (`query: ` prefix, text-embeddings-inference 1.8.3; full report `tools/semeval/results/intfloat_multilingual-e5-small.md`, numbers per threshold in `..._curves.csv`). Test split at the threshold chosen on the tune split; Wilson 95% intervals.
+
+Retrieval, largest index per language (the basis for the threshold):
+
+| Set | Index | Threshold | Correct hits | Wrong hits | False hits | Bad hits / all |
+|---|---:|---:|---|---|---|---|
+| **English: QQP + self-built (pooled)** | 20k | **0.993** | 19.6% [18.2, 21.0] | 0.9% [0.6, 1.3] (29/3,166) | 0.9% [0.7, 1.2] (44/4,806) | 0.9% (73/7,972) |
+| QQP (public) | 20k | 0.993 | 6.8% [5.8, 8.0] | 1.4% [1.0, 2.0] | 0.7% [0.5, 1.0] | 0.9% [0.7, 1.2] |
+| Self-built | 20k | 0.993 | 44.7% [41.7, 47.7] | 0.0% [0.0, 0.4] | 1.7% [1.1, 2.7] (17/1,006) | 0.8% [0.5, 1.3] |
+| PAWS (public, adversarial) | 20k | none ≤ 1% (0.999 shown) | 7.7% [6.3, 9.3] | 19.2% [17.1, 21.5] | 24.8% [22.6, 27.1] | 22.2% [20.6, 23.8] |
+| PAWS-X zh (public, adversarial) | 5k | none ≤ 1% (0.999 shown) | 2.2% [1.3, 3.5] | 6.1% [4.5, 8.1] | 8.5% [6.8, 10.5] | 7.4% [6.2, 8.8] |
+
+Pairwise, for reference: English QQP + self-built 0.992 (hit 22.1%, false hit 0.9% [0.7, 1.2]); QQP alone 0.987 (13.1%, 1.2%); self-built alone 0.995 (30.5%, 0.3% — entity 0/480, number 0/144, time/unit 3/382); PAWS and PAWS-X zh: no threshold up to 0.999 meets 1% (at 0.999, false hits 4.9% and 2.9%). The pairwise and retrieval thresholds agree to 0.001 for English. HNSW top-1 equalled exact (brute-force) top-1 for 100% of queries at every size.
+
+Curves (test split; log scale; the 1% limit dotted): [pairwise](../tools/semeval/results/intfloat_multilingual-e5-small_pairwise.svg), [retrieval](../tools/semeval/results/intfloat_multilingual-e5-small_retrieval.svg).
+
+![Retrieval rates against the threshold](../tools/semeval/results/intfloat_multilingual-e5-small_retrieval.svg)
+
+Findings:
+
+- **Threshold grid**: rerunning with a 0.0005 step moved every chosen threshold by at most 0.0005, and no bad-hit rate changed beyond its interval; hit rates moved by up to 3.3 points (self-built 44.7% vs 48.0%, overlapping intervals). A 0.001 step is fine enough; the curves are steep here — the correct-hit rate changes by several points per 0.001 — so thresholds need three decimals, and the similarity histogram is bucketed per 0.001 above 0.99 (§16.12).
+- **English threshold = 0.993**, chosen on QQP + self-built pooled. **PAWS is excluded from the pooled English threshold** and reported as a known limitation: its negatives are word-order and role swaps of Wikipedia sentences ("X is owned by A and Y by B" vs the reverse), which e5-small cannot separate at any threshold. This is a judgment, made after seeing the results: such pairs are rare among repeated user questions, but a question that differs only by swapped roles can be served the wrong answer.
+- **Chinese: the semantic cache is skipped** (§16.9 language gate). No threshold up to 0.999 keeps PAWS-X false hits under 1%. PAWS-X is adversarial, like PAWS, so this is not a measurement on ordinary Chinese questions — but there is no non-adversarial Chinese evaluation to show it safe (no QQP-like set, no Chinese self-built set yet), so the default is the exact cache only. The Chinese retrieval index is 5k, because the only Chinese filler is the other split's PAWS-X sentences (about 3,600).
+- **Self-built vs public**: the self-built set yields the most hits (44.7%) at almost no wrong hits — its paraphrases are close rewrites of short questions — while its false hits (1.7%) are higher than QQP's (0.7%): hard negatives that change one entity, number or unit are harder than QQP's "related but different" questions. QQP, which e5 saw in training (contamination caveat above), has a much lower hit rate (6.8%) at 20k, because many QQP paraphrases are loose ("What are ways I can make money online?" vs "What's the easiest way to make money online?").
+- **QQP wrong-hit audit**: every QQP wrong hit at the chosen thresholds (38 at 5k and 20k; fewer than the planned sample of 50, so all were audited) was judged against one question: is the entry that was hit the same question as the query? **37/38 were the same question** (30/31 distinct pairs), differing only in wording ("How can I upload my profile picture in Quora?" vs "How do I upload my profile picture on Quora?"); one asked for more ("Who is better … and why?"). Reviewed by an LLM (Claude) looking only at the query and the hit, not cross-checked; verdicts with text hashes in `tools/semeval/data/qqp_wrong_hit_audit.tsv`. This is reported as a bias note only — QQP's labels are incomplete, so its wrong-hit rate is pessimistic — and **no number above is adjusted**.
 
 ### 16.11 Hit rate on a replay dataset
 
@@ -1567,11 +1600,11 @@ The evaluation is **English-first, Chinese second**. Two evaluations are run; **
 
 | Metric | Description |
 |---|---|
-| `llm_cache_lookups_total{layer, result}` | `layer` = exact / semantic; `result` = hit / miss / version_mismatch / skipped (not eligible, embedding timeout, cache instance unavailable) |
+| `llm_cache_lookups_total{layer, result}` | `layer` = exact / semantic; `result` = hit / miss / version_mismatch / skipped (not eligible, embedding timeout, cache instance unavailable) / skipped_language (semantic layer only: the query's language is in `skip_languages`, §16.9) |
 | `llm_cache_hits_total{layer}` | Registered in Phase 1; hits by layer |
 | `llm_cache_saved_tokens_total{model, type}`, `llm_cache_saved_cost_usd_total{model}` | Tokens and cost saved by hits, computed from the original response's usage and the target's prices (§16.13) |
 | `llm_cache_embedding_seconds{result}` | Embedding latency (including timeouts) |
-| `llm_cache_semantic_similarity{outcome}` | Similarity distribution of the nearest neighbor in semantic lookups, `outcome` = hit / miss. Buckets are denser near the threshold (one bucket per 0.01 from 0.80 to 1.00): the hit distribution shows how far hits are from the threshold, and the part of misses close to the threshold suggests the threshold may be too high |
+| `llm_cache_semantic_similarity{outcome}` | Similarity distribution of the nearest neighbor in semantic lookups, `outcome` = hit / miss. Buckets are denser near the threshold (one per 0.01 from 0.80 to 0.99, one per 0.001 from 0.99 to 1.00, where the evaluated threshold 0.993 sits): the hit distribution shows how far hits are from the threshold, and the part of misses close to the threshold suggests the threshold may be too high |
 | `llm_cache_coalesced_total{model}` | Requests coalesced by singleflight that did not call the upstream |
 | `llm_cache_write_dropped_total{layer}` | Number of drops because the async write queue was full |
 | `llm_cache_version_changes_total{target}` | Number of target version changes (§16.4) |

@@ -110,3 +110,22 @@ dashboard 由 `tools/dashgen` 生成（`make dashboards`），`go run ./tools/da
 | 自建难负例（`tools/semeval/data/anchors.jsonl`） | 英文实体 / 数字 / 时间单位难负例 | 本项目用 DeepSeek 生成；提示词见 `tools/semeval/gen/main.go`。 |
 
 Embedding 模型：[intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small)（MIT，默认）与 [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)（MIT，仅英文对比），由 [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference) 提供服务。注意 multilingual-e5 的训练数据包含 Quora 重复问题，QQP 上的结果可能偏乐观。
+
+## 语义缓存评测结果
+
+multilingual-e5-small，test 划分，阈值在 tune 划分上选定；索引为 2 万条的 RediSearch HNSW。完整说明见 DESIGN.md §16.10；报告与逐阈值数据见 [`tools/semeval/results/`](tools/semeval/results/)。
+
+| 数据集 | 阈值 | 正确命中 | 错误命中 | 误命中 |
+|---|---:|---:|---:|---:|
+| 英文，QQP + 自建（合并） | **0.993** | 19.6% | 0.9% | 0.9% |
+| QQP（公开） | 0.993 | 6.8% | 1.4% | 0.7% |
+| 自建难负例 | 0.993 | 44.7% | 0.0% | 1.7% |
+| PAWS / PAWS-X 中文（公开，对抗） | 到 0.999 也没有阈值能把错误类命中压到 1% 以内 | | | |
+
+- **正确命中**（correct hit）：改写问题命中了自己对应的缓存问题。**错误命中**（wrong hit）：改写问题命中了*另一个*缓存问题（用户拿到别的问题的答案）。**误命中**（false hit）：不应命中的问题（措辞相同，但实体 / 数字 / 单位不同）命中了任意缓存条目。阈值要求（错误命中 + 误命中）占全部查询不超过 1%。
+- 网关默认 `semantic_threshold` 为 0.993。中文查询默认跳过语义缓存（`cache.embedding.skip_languages: [zh]`），只用精确缓存：PAWS-X 上没有任何阈值是安全的，目前也没有其他中文评测。
+- 英文阈值不计入 PAWS：e5-small 分不开只交换了角色或语序的句子，这是已知局限。
+- 自建数据为 LLM 盲审，另一 LLM 会话交叉复核，作者确认（最后一轮 89 对一致率 96.6%），不是人工审核的数据集。
+- QQP 的错误命中偏悲观：所选阈值下的 38 条中有 37 条命中的是同义但 QQP 未标为重复的问题（LLM 审核，未交叉复核；数字未据此调整）。
+
+![检索评测：各比率随阈值的变化](tools/semeval/results/intfloat_multilingual-e5-small_retrieval.svg)
