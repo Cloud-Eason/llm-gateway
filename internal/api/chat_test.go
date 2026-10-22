@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +21,9 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider/openaicompat"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider/providertest"
+	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
+	"github.com/Cloud-Eason/llm-gateway/internal/tokenize"
 )
 
 const (
@@ -46,8 +49,90 @@ func newHandlerWithMetrics(t *testing.T, p provider.Provider, to router.Timeouts
 	if err != nil {
 		t.Fatal(err)
 	}
-	return api.NewHandler(api.Options{Router: rt, Providers: reg, StreamWriteTimeout: 5 * time.Second, Metrics: m,
-		Authenticate: asPrincipal(&auth.Principal{KeyID: "k1", TenantID: "t1", AllowedModels: []string{auth.AllModels}})})
+	return api.NewHandler(withLimits(api.Options{Router: rt, Providers: reg, StreamWriteTimeout: 5 * time.Second, Metrics: m,
+		Authenticate: asPrincipal(&auth.Principal{KeyID: "k1", TenantID: "t1", AllowedModels: []string{auth.AllModels}, RPMLimit: 60, TPMLimit: 100000})}))
+}
+
+// ---- 限流的 fake ----
+
+var (
+	estimatorOnce sync.Once
+	estimator     *tokenize.Estimator
+)
+
+// fakeLimiter 记录每次预扣和对账；decide 为 nil 时全部放行。
+type fakeLimiter struct {
+	mu       sync.Mutex
+	decide   func(cost int64) ratelimit.Decision
+	reserved []int64
+	settled  []int64
+}
+
+type fakeSettler struct {
+	f    *fakeLimiter
+	once sync.Once
+}
+
+func (s *fakeSettler) Settle(actual int64) {
+	s.once.Do(func() {
+		s.f.mu.Lock()
+		defer s.f.mu.Unlock()
+		s.f.settled = append(s.f.settled, actual)
+	})
+}
+
+func (f *fakeLimiter) reserve(_ context.Context, _ string, _ ratelimit.Limits, cost int64) (ratelimit.Decision, api.Settler) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d := ratelimit.Decision{Allowed: true}
+	if f.decide != nil {
+		d = f.decide(cost)
+	}
+	if !d.Allowed {
+		return d, nil
+	}
+	f.reserved = append(f.reserved, cost)
+	return d, &fakeSettler{f: f}
+}
+
+func (f *fakeLimiter) snapshot() (reserved, settled []int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]int64(nil), f.reserved...), append([]int64(nil), f.settled...)
+}
+
+func allowUpstream(context.Context, string, string, int64) (api.Settler, error) {
+	return noopSettler{}, nil
+}
+
+type noopSettler struct{}
+
+func (noopSettler) Settle(int64) {}
+
+var permissive = &fakeLimiter{}
+
+// withLimits 补上限流相关的必填依赖（全部放行）。
+func withLimits(o api.Options) api.Options {
+	if o.Reserve == nil {
+		o.Reserve = permissive.reserve
+	}
+	if o.AcquireUpstream == nil {
+		o.AcquireUpstream = allowUpstream
+	}
+	if o.Estimator == nil {
+		o.Estimator = estimatorForTests()
+	}
+	return o
+}
+
+func estimatorForTests() *tokenize.Estimator {
+	estimatorOnce.Do(func() {
+		var err error
+		if estimator, err = tokenize.New(); err != nil {
+			panic(err)
+		}
+	})
+	return estimator
 }
 
 // asPrincipal 是测试用的认证中间件：把固定的 Principal 放进 context。
@@ -423,8 +508,8 @@ func TestModelPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := api.NewHandler(api.Options{Router: rt, Providers: reg,
-		Authenticate: asPrincipal(&auth.Principal{AllowedModels: []string{"test-model", "not-deployed-yet"}})})
+	h := api.NewHandler(withLimits(api.Options{Router: rt, Providers: reg,
+		Authenticate: asPrincipal(&auth.Principal{AllowedModels: []string{"test-model", "not-deployed-yet"}})}))
 
 	rec := do(h, `{"model":"secret-model","messages":[{"role":"user","content":"hi"}]}`)
 	if rec.Code != http.StatusForbidden || decodeError(t, rec).Code != "model_not_allowed" {
@@ -450,7 +535,7 @@ func TestHandlerWithoutPrincipalFailsClosed(t *testing.T) {
 	reg, _ := provider.NewRegistry(&providertest.Fake{ProviderName: "fake"})
 	rt, _ := router.New([]router.Route{{Alias: "test-model", Targets: []router.Target{{Provider: "fake", Model: "up"}}}}, reg.Has)
 	noop := func(next http.Handler) http.Handler { return next }
-	h := api.NewHandler(api.Options{Router: rt, Providers: reg, Authenticate: noop})
+	h := api.NewHandler(withLimits(api.Options{Router: rt, Providers: reg, Authenticate: noop}))
 	if rec := do(h, unaryBody); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("got %d, want 500 when no principal is present", rec.Code)
 	}

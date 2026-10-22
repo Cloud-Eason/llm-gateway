@@ -11,6 +11,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
+	"github.com/Cloud-Eason/llm-gateway/internal/tokenize"
 )
 
 // 调试用响应头。Phase 4 增加 X-Gateway-Fallback，Phase 6 增加 X-Gateway-Cache。
@@ -23,7 +24,12 @@ const (
 type Options struct {
 	// Authenticate 是认证中间件，必须把 *auth.Principal 放进 context。必填：
 	// 不存在“关闭认证”的模式，handler 在 context 里拿不到 Principal 时拒绝请求（fail closed）。
-	Authenticate       func(http.Handler) http.Handler
+	Authenticate func(http.Handler) http.Handler
+	// Reserve、AcquireUpstream、Estimator 同样必填（限流不存在关闭模式）。
+	Reserve            ReserveFunc
+	AcquireUpstream    AcquireFunc
+	Estimator          *tokenize.Estimator
+	DefaultMaxTokens   int
 	Router             *router.Router
 	Providers          *provider.Registry
 	MaxBodyBytes       int64
@@ -43,8 +49,11 @@ func NewHandler(opts Options) http.Handler {
 	if opts.Metrics == nil {
 		opts.Metrics = observability.NewMetrics()
 	}
-	if opts.Authenticate == nil {
-		panic("api: Options.Authenticate is required")
+	if opts.Authenticate == nil || opts.Reserve == nil || opts.AcquireUpstream == nil || opts.Estimator == nil {
+		panic("api: Authenticate, Reserve, AcquireUpstream and Estimator are required")
+	}
+	if opts.DefaultMaxTokens <= 0 {
+		opts.DefaultMaxTokens = 4096
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/chat/completions", &ChatHandler{opts: opts})

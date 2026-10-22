@@ -16,6 +16,8 @@ const (
 	ErrTypePermission     = "permission_error"
 	ErrTypeRateLimit      = "rate_limit_error"
 	ErrTypeAPI            = "api_error"
+	// ErrTypeInsufficientQuota 与 OpenAI 一致：配额耗尽时 type 和 code 都是 insufficient_quota。
+	ErrTypeInsufficientQuota = "insufficient_quota"
 )
 
 // APIError 与 OpenAI 的 error 对象兼容。

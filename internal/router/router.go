@@ -28,6 +28,8 @@ type Target struct {
 type Route struct {
 	Alias   string
 	Targets []Target
+	// MaxOutputTokens 是该别名的最大输出，用于 TPM 预扣；0 表示只用全局默认值。
+	MaxOutputTokens int
 }
 
 // Router 构建后只读，可并发访问。

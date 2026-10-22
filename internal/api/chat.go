@@ -14,6 +14,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
+	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 )
 
@@ -30,7 +31,12 @@ type result struct {
 	status int
 	usage  *openai.Usage
 	ttft   time.Duration
+	stage  stage // 对账用：请求进行到了哪一步
+	chunks int   // 已转发给客户端的 chunk 数
 }
+
+// upstreamKeyID 是 Phase 3 中每个 provider 唯一的上游 key 的 ID；Phase 4 由 Key 池提供。
+const upstreamKeyID = "0"
 
 func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -72,6 +78,22 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.Status = e.Status
 		return
 	}
+	// 用户侧限流：RPM + TPM 预扣 + 配额检查，全过或全不过（DESIGN.md §11.1）。
+	promptEst := int64(h.opts.Estimator.Prompt(req.Messages))
+	maxOut := int64(outputCap(req, route.MaxOutputTokens, h.opts.DefaultMaxTokens))
+	reserved := promptEst + maxOut
+	decision, settler := h.opts.Reserve(r.Context(), principal.KeyID, limitsOf(principal), reserved)
+	decision.WriteHeaders(w.Header())
+	if !decision.Allowed {
+		e := rateLimitError(decision, promptEst, maxOut)
+		openai.WriteError(w, e)
+		rec.Status = e.Status
+		return
+	}
+	// 从这里开始，所有返回路径都要对账；res 在下面的上游调用中被填充。
+	var res result
+	defer func() { settler.Settle(actualUsage(res, promptEst, reserved)) }()
+
 	// TODO(phase4): 熔断器判断 + 按 route.Targets 顺序 fallback（编排逻辑放在 internal/router）。
 	target := route.Targets[0]
 	p, ok := h.opts.Providers.Get(target.Provider)
@@ -91,8 +113,20 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(HeaderProvider, p.Name())
 	w.Header().Set(HeaderUpstreamModel, target.Model)
 
+	lease, err := h.opts.AcquireUpstream(r.Context(), p.Name(), upstreamKeyID, reserved)
+	if err != nil {
+		res.status = statusClientClosed
+		if errors.Is(err, ratelimit.ErrUpstreamBusy) {
+			e := upstreamBusyError()
+			openai.WriteError(w, e)
+			res.status = e.Status
+		}
+		rec.Status = res.status
+		return
+	}
+	defer func() { lease.Settle(actualUsage(res, promptEst, reserved)) }()
+
 	upReq := req.WithModel(target.Model)
-	var res result
 	if req.Stream {
 		wantUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
 		res = h.serveStream(w, r, log, p, target.Timeouts, upReq, wantUsage, start)
@@ -167,7 +201,7 @@ func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *sl
 
 	resp, err := p.ChatCompletion(ctx, req)
 	if err != nil {
-		return result{status: h.fail(w, r, ctx, log, err)}
+		return result{status: h.fail(w, r, ctx, log, err), stage: failedStage(r, ctx, err)}
 	}
 	sse := newSSEWriter(w, h.opts.StreamWriteTimeout) // 复用其写超时管理
 	defer sse.close()
@@ -179,7 +213,7 @@ func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *sl
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	// 上游已经产生了 token，即使写给客户端失败也要计入用量。
-	res := result{status: http.StatusOK, usage: resp.Usage}
+	res := result{status: http.StatusOK, usage: resp.Usage, stage: stageComplete}
 	if _, err := w.Write(resp.Raw); err != nil {
 		log.Info("failed to write response to client", slog.Any("err", err))
 		res.status = statusClientClosed
@@ -218,7 +252,7 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 
 	stream, err := p.ChatCompletionStream(ctx, req)
 	if err != nil {
-		return result{status: h.fail(w, r, ctx, log, err)}
+		return result{status: h.fail(w, r, ctx, log, err), stage: failedStage(r, ctx, err)}
 	}
 	defer stream.Close()
 
@@ -228,7 +262,6 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 	var (
 		started bool
 		res     result
-		chunks  int
 	)
 	for {
 		if started && to.Idle > 0 {
@@ -251,23 +284,24 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 			if err := sse.writeDone(); err != nil {
 				log.Info("failed to write [DONE]", slog.Any("err", err))
 			}
-			logCompletion(log, res.usage, start, res.ttft, chunks)
-			res.status = http.StatusOK
+			logCompletion(log, res.usage, start, res.ttft, res.chunks)
+			res.status, res.stage = http.StatusOK, stageComplete
 			return res
 		}
 		if err != nil {
 			if !started {
 				// 还没向客户端写过任何字节：可以返回正常的 HTTP 错误（Phase 4 在这里 fallback）。
-				res.status = h.fail(w, r, ctx, log, err)
+				res.status, res.stage = h.fail(w, r, ctx, log, err), failedStage(r, ctx, err)
 				return res
 			}
+			res.stage = stagePartial
 			if r.Context().Err() != nil {
-				log.Info("client disconnected mid-stream, upstream canceled", slog.Int("chunks_sent", chunks))
+				log.Info("client disconnected mid-stream, upstream canceled", slog.Int("chunks_sent", res.chunks))
 				res.status = statusClientClosed
 				return res
 			}
 			herr := toHTTPError(ctx, err)
-			log.Warn("upstream failed mid-stream", slog.Int("chunks_sent", chunks), slog.String("code", herr.Code), slog.Any("err", err))
+			log.Warn("upstream failed mid-stream", slog.Int("chunks_sent", res.chunks), slog.String("code", herr.Code), slog.Any("err", err))
 			_ = sse.writeError(herr)
 			res.status = herr.Status
 			return res
@@ -276,7 +310,7 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 		if !started {
 			if ttftTimer != nil && !ttftTimer.Stop() {
 				// 计时器已经触发（首 token 恰好卡在超时边界到达）：统一按超时处理，保证语义确定。
-				res.status = h.fail(w, r, ctx, log, context.Cause(ctx))
+				res.status, res.stage = h.fail(w, r, ctx, log, context.Cause(ctx)), stageAwaitingOutput
 				return res
 			}
 			started = true
@@ -292,11 +326,11 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 			continue
 		}
 		if err := sse.writeData(chunk.Raw); err != nil {
-			log.Info("failed to write chunk, client likely gone", slog.Int("chunks_sent", chunks), slog.Any("err", err))
-			res.status = statusClientClosed
+			log.Info("failed to write chunk, client likely gone", slog.Int("chunks_sent", res.chunks), slog.Any("err", err))
+			res.status, res.stage = statusClientClosed, stagePartial
 			return res
 		}
-		chunks++
+		res.chunks++
 	}
 }
 

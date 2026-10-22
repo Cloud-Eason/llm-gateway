@@ -21,9 +21,11 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider/openaicompat"
+	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 	"github.com/Cloud-Eason/llm-gateway/internal/server"
 	"github.com/Cloud-Eason/llm-gateway/internal/store"
+	"github.com/Cloud-Eason/llm-gateway/internal/tokenize"
 )
 
 func main() {
@@ -96,7 +98,9 @@ func run(cfgPath string) error {
 	defer st.Close()
 
 	// Redis 在启动时不可用不算致命：认证会回源 PG，go-redis 会在后台重连。
-	rdb := redis.NewClient(&redis.Options{Addr: cfg.Redis.Addr, Password: cfg.Redis.Password, DB: cfg.Redis.DB})
+	// ContextTimeoutEnabled：让 context 的截止时间作用到连接读写上，redis.op_timeout（50ms）才真正生效；
+	// 否则 Redis 卡住时会一直等到默认的 3s 读超时。
+	rdb := redis.NewClient(&redis.Options{Addr: cfg.Redis.Addr, Password: cfg.Redis.Password, DB: cfg.Redis.DB, ContextTimeoutEnabled: true})
 	defer rdb.Close()
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		logger.Warn("redis unavailable at startup, auth falls back to postgres", slog.Any("err", err))
@@ -112,8 +116,25 @@ func run(cfgPath string) error {
 	defer stopSub()
 	go authn.Run(subCtx)
 
+	estimator, err := tokenize.New()
+	if err != nil {
+		return err
+	}
+	limiter := ratelimit.New(rdb, ratelimit.Options{
+		Config: cfg.RateLimit, KeyPrefix: cfg.Redis.KeyPrefix, OpTimeout: cfg.Redis.OpTimeout, Metrics: metrics, Logger: logger,
+	})
+	upstreamLimits := make(map[string]config.UpstreamLimits, len(cfg.Providers))
+	for _, pc := range cfg.Providers {
+		upstreamLimits[pc.Name] = pc.Limits
+	}
+	guard := ratelimit.NewUpstreamGuard(limiter, upstreamLimits, cfg.Upstream.AcquireTimeout)
+
 	app := api.NewHandler(api.Options{
 		Authenticate:       authn.Middleware,
+		Reserve:            api.LimiterReserve(limiter),
+		AcquireUpstream:    api.GuardAcquire(guard),
+		Estimator:          estimator,
+		DefaultMaxTokens:   cfg.RateLimit.DefaultMaxTokens,
 		Router:             rt,
 		Providers:          reg,
 		MaxBodyBytes:       cfg.Server.MaxBodyBytes,
@@ -187,7 +208,7 @@ func buildRouter(cfg *config.Config, reg *provider.Registry, timeouts map[string
 			log.Warn("model alias disabled: no available target", slog.String("model", mc.Name))
 			continue
 		}
-		routes = append(routes, router.Route{Alias: mc.Name, Targets: targets})
+		routes = append(routes, router.Route{Alias: mc.Name, Targets: targets, MaxOutputTokens: mc.MaxOutputTokens})
 		log.Info("model alias enabled", slog.String("model", mc.Name), slog.Int("targets", len(targets)))
 	}
 	if len(routes) == 0 {

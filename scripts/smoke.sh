@@ -59,7 +59,24 @@ status=$(code "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BODY")
 curl -fsS -X PUT "$MOCK/mock/config" -d '{"error_rate":0}' >/dev/null
 check "fault injection" "$status" 502
 
-echo "== 7. 禁用 key 的生效时间"
+echo "== 7. 限流：RPM 打满后 429，响应头与 Retry-After"
+RL_KEY=$(admin POST /admin/keys "{\"tenant_id\":\"$TENANT\",\"name\":\"rl\",\"allowed_models\":[\"*\"],\"rpm_limit\":3,\"tpm_limit\":1000000}" | json 'd["api_key"]')
+RL=(-H "Authorization: Bearer $RL_KEY" -H 'Content-Type: application/json')
+for i in 1 2 3; do check "rpm request $i" "$(code "${RL[@]}" "$GW/v1/chat/completions" -d "$BODY")" 200; done
+HDRS=$(curl -sS -D - -o /dev/null "${RL[@]}" "$GW/v1/chat/completions" -d "$BODY")
+check "4th request -> 429" "$(echo "$HDRS" | head -1 | awk '{print $2}')" 429
+check "x-ratelimit-remaining-requests" "$(echo "$HDRS" | grep -i '^x-ratelimit-remaining-requests' | tr -d '\r' | awk '{print $2}')" 0
+check "x-ratelimit-limit-tokens" "$(echo "$HDRS" | grep -i '^x-ratelimit-limit-tokens' | tr -d '\r' | awk '{print $2}')" 1000000
+RA=$(echo "$HDRS" | grep -i '^retry-after' | tr -d '\r' | awk '{print $2}')
+check "Retry-After in (0, 20] (RPM 3 refills one request per 20s): got ${RA}s" "$([ "$RA" -gt 0 ] && [ "$RA" -le 20 ] && echo yes)" yes
+
+echo "== 8. 配额：先检查，事后按实际用量扣"
+Q_KEY=$(admin POST /admin/keys "{\"tenant_id\":\"$TENANT\",\"name\":\"quota\",\"allowed_models\":[\"*\"],\"rpm_limit\":60,\"tpm_limit\":1000000,\"daily_token_limit\":10}" | json 'd["api_key"]')
+Q=(-H "Authorization: Bearer $Q_KEY" -H 'Content-Type: application/json')
+check "first request passes (quota not pre-charged)" "$(code "${Q[@]}" "$GW/v1/chat/completions" -d "$BODY")" 200
+check "second request -> insufficient_quota" "$(curl -sS "${Q[@]}" "$GW/v1/chat/completions" -d "$BODY" | json 'd["error"]["code"]')" insufficient_quota
+
+echo "== 9. 禁用 key 的生效时间"
 inv=$(admin PATCH "/admin/keys/$KEY_ID" '{"status":"disabled"}' | json 'd["cache_invalidation"]')
 start=$(date +%s%N)
 while [ "$(code "${AUTH[@]}" "$GW/v1/models")" != 401 ]; do
@@ -69,6 +86,6 @@ done
 echo "OK   disabled key rejected after $(( ($(date +%s%N) - start) / 1000000 ))ms (cache_invalidation=$inv)"
 check "disabled code" "$(curl -sS "${AUTH[@]}" "$GW/v1/models" | json 'd["error"]["code"]')" api_key_disabled
 
-echo "== 8. 审计日志"
+echo "== 10. 审计日志"
 check "audit actions for the key" "$(admin GET "/admin/audit?target_id=$KEY_ID" | json '",".join(e["action"] for e in d["data"])')" "key.update,key.create"
 echo "all smoke checks passed"
