@@ -1,0 +1,220 @@
+{
+  "items": [
+    {
+      "id": "t03-00",
+      "anchor_answer": "About 300-400 calories, depending on pace and weight.",
+      "negative": {
+        "text": "How many calories does 60 minutes of running burn for a 150 pound person?",
+        "answer": "About 600-800 calories, depending on pace and weight."
+      }
+    },
+    {
+      "id": "t03-01",
+      "anchor_answer": "A gradual plan mixing easy runs, walk breaks, and rest days.",
+      "negative": {
+        "text": "What is a good 5K training plan for a beginner over 6 weeks?",
+        "answer": "A condensed plan with more frequent runs and less rest."
+      }
+    },
+    {
+      "id": "t03-02",
+      "anchor_answer": "Around $10-$25 per month, total $120-$300 for 12 weeks.",
+      "negative": {
+        "text": "How much does a 24 week membership at Planet Fitness cost?",
+        "answer": "Around $240-$600 total, based on monthly fees."
+      }
+    },
+    {
+      "id": "t03-03",
+      "anchor_answer": "About 130-180 grams per day.",
+      "negative": {
+        "text": "How many grams of protein should a 250 pound athlete eat per day?",
+        "answer": "About 180-250 grams per day."
+      }
+    },
+    {
+      "id": "t03-04",
+      "anchor_answer": "Size 3 soccer ball.",
+      "negative": {
+        "text": "What size soccer ball is used for players under 12 years old?",
+        "answer": "Size 4 soccer ball."
+      }
+    },
+    {
+      "id": "t03-05",
+      "anchor_answer": "Rest 1-2 minutes between sets for muscle growth.",
+      "negative": {
+        "text": "How long should I rest between sets of 20 reps for muscle growth?",
+        "answer": "Rest 30-60 seconds between sets for muscle growth."
+      }
+    },
+    {
+      "id": "t03-06",
+      "anchor_answer": "About 64 laps.",
+      "negative": {
+        "text": "How many laps in a 50 meter pool equal 1 mile?",
+        "answer": "About 32 laps."
+      }
+    },
+    {
+      "id": "t03-07",
+      "anchor_answer": "Around 4 to 4.5 hours for men aged 40-49.",
+      "negative": {
+        "text": "What is the average marathon finish time for a 25 year old man?",
+        "answer": "Around 3.5 to 4 hours for men aged 25-29."
+      }
+    },
+    {
+      "id": "t03-08",
+      "anchor_answer": "About 15-20 minutes per HIIT session for beginners.",
+      "negative": {
+        "text": "How many minutes of HIIT should a beginner do 5 times a week?",
+        "answer": "About 10-15 minutes per session to avoid overtraining."
+      }
+    },
+    {
+      "id": "t03-09",
+      "anchor_answer": "About 185 beats per minute.",
+      "negative": {
+        "text": "What is the maximum heart rate for a 50 year old during cardio?",
+        "answer": "About 170 beats per minute."
+      }
+    },
+    {
+      "id": "t03-10",
+      "anchor_answer": "Around $50-$100 for a 20-pound dumbbell set.",
+      "negative": {
+        "text": "How much does a 50 pound dumbbell set cost at Dick's Sporting Goods?",
+        "answer": "Around $100-$200 for a 50-pound dumbbell set."
+      }
+    },
+    {
+      "id": "t03-11",
+      "anchor_answer": "11 players per team on the field.",
+      "negative": {
+        "text": "How many players are on the field for a soccer team at 7 a side?",
+        "answer": "7 players per team on the field."
+      }
+    },
+    {
+      "id": "t03-12",
+      "anchor_answer": "About 9:09 per mile.",
+      "negative": {
+        "text": "What pace per mile should I run to finish a half marathon in 1 hour 30 minutes?",
+        "answer": "About 6:52 per mile."
+      }
+    },
+    {
+      "id": "t03-13",
+      "anchor_answer": "Start with 2-3 sets of 12 squats per session.",
+      "negative": {
+        "text": "How many sets of 20 squats should a beginner do in 1 session?",
+        "answer": "Start with 1-2 sets of 20 squats per session."
+      }
+    },
+    {
+      "id": "t03-14",
+      "anchor_answer": "No single recommended weight; start with the bar and progress.",
+      "negative": {
+        "text": "What is the recommended weight for a 6 foot 2 inch man doing bench press?",
+        "answer": "No single recommended weight; start with the bar and progress."
+      }
+    },
+    {
+      "id": "t03-15",
+      "anchor_answer": "About 80 calories.",
+      "negative": {
+        "text": "How many calories are in a 20 ounce serving of Gatorade?",
+        "answer": "About 130 calories."
+      }
+    },
+    {
+      "id": "t03-16",
+      "anchor_answer": "About 0.883 times inseam, roughly 33-35 inches for 6-foot rider.",
+      "negative": {
+        "text": "What is the ideal bike seat height for a rider 5 feet tall?",
+        "answer": "About 0.883 times inseam, roughly 27-29 inches for 5-foot rider."
+      }
+    },
+    {
+      "id": "t03-17",
+      "anchor_answer": "Eat a meal 3 hours before the marathon.",
+      "negative": {
+        "text": "How many hours before a marathon should I eat 2 hours pre-race?",
+        "answer": "Eat a meal 2 hours before the marathon."
+      }
+    },
+    {
+      "id": "t03-18",
+      "anchor_answer": "A game-improvement iron set or hybrid under $500.",
+      "negative": {
+        "text": "What is a good golf club for a 20 handicap player under $500?",
+        "answer": "A super game-improvement iron set or hybrid under $500."
+      }
+    },
+    {
+      "id": "t03-19",
+      "anchor_answer": "50 meters.",
+      "negative": {
+        "text": "How many meters is a standard short course swimming pool?",
+        "answer": "25 meters."
+      }
+    },
+    {
+      "id": "t03-20",
+      "anchor_answer": "Around 50-60 beats per minute.",
+      "negative": {
+        "text": "What is the resting heart rate for a fit 45 year old athlete?",
+        "answer": "Around 55-65 beats per minute."
+      }
+    },
+    {
+      "id": "t03-21",
+      "anchor_answer": "At least 17 push-ups for women aged 30-34.",
+      "negative": {
+        "text": "How many push-ups should a 40 year old woman do to pass the Army fitness test?",
+        "answer": "At least 15 push-ups for women aged 40-44."
+      }
+    },
+    {
+      "id": "t03-22",
+      "anchor_answer": "Stretch for about 10 minutes after the run.",
+      "negative": {
+        "text": "How much should I stretch for 20 minutes after a 5 mile run?",
+        "answer": "Stretch for about 20 minutes after the run."
+      }
+    },
+    {
+      "id": "t03-23",
+      "anchor_answer": "A beginner-friendly racket like the Wilson Hyper Hammer around $100.",
+      "negative": {
+        "text": "What is the best tennis racket for a beginner around $200?",
+        "answer": "A beginner-friendly racket like the Babolat Pure Drive around $200."
+      }
+    },
+    {
+      "id": "t03-24",
+      "anchor_answer": "About 180-200 calories.",
+      "negative": {
+        "text": "How many calories do I burn walking 4 miles at 3 mph?",
+        "answer": "About 360-400 calories."
+      }
+    },
+    {
+      "id": "t03-25",
+      "anchor_answer": "18.5 to 24.9.",
+      "negative": {
+        "text": "What is the ideal BMI range for a 30 year old male athlete?",
+        "answer": "18.5 to 24.9."
+      }
+    },
+    {
+      "id": "t03-26",
+      "anchor_answer": "6 games, with a two-game lead required.",
+      "negative": {
+        "text": "How many tennis games are in a set played to 8 games?",
+        "answer": "8 games, with a two-game lead required."
+      }
+    }
+  ]
+}

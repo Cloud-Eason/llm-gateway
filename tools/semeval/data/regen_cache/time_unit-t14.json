@@ -1,0 +1,220 @@
+{
+  "items": [
+    {
+      "id": "t14-00",
+      "anchor_answer": "64 GB",
+      "negative": {
+        "text": "What is the maximum RAM capacity of the Dell Xps 15 9520 laptop in gigabytes?",
+        "answer": "64"
+      }
+    },
+    {
+      "id": "t14-01",
+      "anchor_answer": "450 W",
+      "negative": {
+        "text": "How many watts does the Nvidia RTX 4090 graphics card draw under half load?",
+        "answer": "225 W"
+      }
+    },
+    {
+      "id": "t14-02",
+      "anchor_answer": "7450 MB/s",
+      "negative": {
+        "text": "What is the read speed of the Samsung 990 Pro 2tb NVMe SSD in gigabytes per second?",
+        "answer": "7.45 GB/s"
+      }
+    },
+    {
+      "id": "t14-03",
+      "anchor_answer": "16",
+      "negative": {
+        "text": "How many CPU threads does the AMD Ryzen 9 7950x processor have?",
+        "answer": "32"
+      }
+    },
+    {
+      "id": "t14-04",
+      "anchor_answer": "3.0 GHz",
+      "negative": {
+        "text": "What is the base clock speed of the Intel Core i9 13900k in megahertz?",
+        "answer": "3000 MHz"
+      }
+    },
+    {
+      "id": "t14-05",
+      "anchor_answer": "$159.99",
+      "negative": {
+        "text": "How much does the Corsair RM850x 850 watt power supply cost on Newegg?",
+        "answer": "$169.99"
+      }
+    },
+    {
+      "id": "t14-06",
+      "anchor_answer": "2560 x 1440",
+      "negative": {
+        "text": "What is the maximum resolution supported by the Asus Rog Swift 32 inch gaming monitor?",
+        "answer": "3840 x 2160"
+      }
+    },
+    {
+      "id": "t14-07",
+      "anchor_answer": "4",
+      "negative": {
+        "text": "How many USB ports does the Raspberry Pi 3 Model B have?",
+        "answer": "4"
+      }
+    },
+    {
+      "id": "t14-08",
+      "anchor_answer": "$99.99",
+      "negative": {
+        "text": "What is the price of the Logitech Mx Master 3 mouse at Walmart?",
+        "answer": "$89.99"
+      }
+    },
+    {
+      "id": "t14-09",
+      "anchor_answer": "825 GB",
+      "negative": {
+        "text": "How many gigabytes of storage does the PlayStation 5 console ship with?",
+        "answer": "825"
+      }
+    },
+    {
+      "id": "t14-10",
+      "anchor_answer": "10 years",
+      "negative": {
+        "text": "What is the warranty period for the EVGA Supernova 750 G6 power supply in months?",
+        "answer": "120 months"
+      }
+    },
+    {
+      "id": "t14-11",
+      "anchor_answer": "5400 Mbps",
+      "negative": {
+        "text": "How many megabits per second is the TP-Link Archer Ax73 router rated for on the 2.4 GHz band?",
+        "answer": "574 Mbps"
+      }
+    },
+    {
+      "id": "t14-12",
+      "anchor_answer": "30-35°C",
+      "negative": {
+        "text": "What is the idle temperature of the Nvidia RTX 3080 in degrees Fahrenheit?",
+        "answer": "86-95°F"
+      }
+    },
+    {
+      "id": "t14-13",
+      "anchor_answer": "128",
+      "negative": {
+        "text": "How many PCIe lanes does the AMD Threadripper 3970x CPU provide?",
+        "answer": "64"
+      }
+    },
+    {
+      "id": "t14-14",
+      "anchor_answer": "144 Hz",
+      "negative": {
+        "text": "What is the refresh rate of the LG Ultragear 27GN950 monitor in kilohertz?",
+        "answer": "0.144 kHz"
+      }
+    },
+    {
+      "id": "t14-15",
+      "anchor_answer": "$799",
+      "negative": {
+        "text": "How much does the Apple Mac Mini M2 with 8gb of RAM cost?",
+        "answer": "$599"
+      }
+    },
+    {
+      "id": "t14-16",
+      "anchor_answer": "2500 MHz",
+      "negative": {
+        "text": "What is the maximum boost clock of the AMD Radeon RX 7900 XTX in gigahertz?",
+        "answer": "2.5 GHz"
+      }
+    },
+    {
+      "id": "t14-17",
+      "anchor_answer": "4",
+      "negative": {
+        "text": "How many fan headers does the Gigabyte B650 Aorus Elite Ax motherboard have in total?",
+        "answer": "6"
+      }
+    },
+    {
+      "id": "t14-18",
+      "anchor_answer": "14 hours",
+      "negative": {
+        "text": "What is the battery life of the Lenovo ThinkPad X1 Carbon Gen 11 in minutes?",
+        "answer": "840 minutes"
+      }
+    },
+    {
+      "id": "t14-19",
+      "anchor_answer": "8 GB",
+      "negative": {
+        "text": "How many gigabytes of VRAM does the Nvidia RTX 4070 Ti have?",
+        "answer": "12 GB"
+      }
+    },
+    {
+      "id": "t14-20",
+      "anchor_answer": "1050 MB/s",
+      "negative": {
+        "text": "What is the maximum transfer speed of the SanDisk Extreme Pro 2tb portable SSD in megabytes per second?",
+        "answer": "1050 MB/s"
+      }
+    },
+    {
+      "id": "t14-21",
+      "anchor_answer": "$294.99",
+      "negative": {
+        "text": "How much does the Intel Core i5 13600k cost at Amazon?",
+        "answer": "$259.99"
+      }
+    },
+    {
+      "id": "t14-22",
+      "anchor_answer": "125 W",
+      "negative": {
+        "text": "What is the power consumption of the Intel Core i7 13700k at stock settings in BTU/h?",
+        "answer": "426 BTU/h"
+      }
+    },
+    {
+      "id": "t14-23",
+      "anchor_answer": "4",
+      "negative": {
+        "text": "How many dimm slots does the Asus Prime Z790-P motherboard have?",
+        "answer": "4"
+      }
+    },
+    {
+      "id": "t14-24",
+      "anchor_answer": "1000 nits",
+      "negative": {
+        "text": "What is the peak brightness of the Samsung Odyssey Neo G9 monitor in candelas per square meter?",
+        "answer": "1000 cd/m²"
+      }
+    },
+    {
+      "id": "t14-25",
+      "anchor_answer": "6 hours",
+      "negative": {
+        "text": "How many hours does the Razer Blade 15 laptop last on two charges?",
+        "answer": "12 hours"
+      }
+    },
+    {
+      "id": "t14-26",
+      "anchor_answer": "6.2 W",
+      "negative": {
+        "text": "What is the maximum power draw of the Samsung 980 Pro 2tb SSD in milliwatts?",
+        "answer": "6200 mW"
+      }
+    }
+  ]
+}

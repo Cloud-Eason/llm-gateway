@@ -1,0 +1,220 @@
+{
+  "items": [
+    {
+      "id": "t28-00",
+      "anchor_answer": "About 106°F",
+      "negative": {
+        "text": "What is the average high temperature in Phoenix in July in degrees Celsius?",
+        "answer": "About 41°C"
+      }
+    },
+    {
+      "id": "t28-01",
+      "anchor_answer": "About 7 inches",
+      "negative": {
+        "text": "How many inches of snow does Denver get on average in February?",
+        "answer": "About 8 inches"
+      }
+    },
+    {
+      "id": "t28-02",
+      "anchor_answer": "105°F",
+      "negative": {
+        "text": "What is the record high temperature in Chicago on July 5 in degrees Fahrenheit?",
+        "answer": "102°F"
+      }
+    },
+    {
+      "id": "t28-03",
+      "anchor_answer": "About 18 days",
+      "negative": {
+        "text": "How many days of rain does Seattle get on average in December?",
+        "answer": "About 19 days"
+      }
+    },
+    {
+      "id": "t28-04",
+      "anchor_answer": "About 10 inches",
+      "negative": {
+        "text": "What is the expected rainfall in Miami in October in inches?",
+        "answer": "About 9 inches"
+      }
+    },
+    {
+      "id": "t28-05",
+      "anchor_answer": "About 7°F",
+      "negative": {
+        "text": "How cold does it get in Minneapolis in February at night in degrees Fahrenheit?",
+        "answer": "About 10°F"
+      }
+    },
+    {
+      "id": "t28-06",
+      "anchor_answer": "About 30 tornadoes",
+      "negative": {
+        "text": "What is the average number of tornadoes in Texas in June between 1990 and 2020?",
+        "answer": "About 20 tornadoes"
+      }
+    },
+    {
+      "id": "t28-07",
+      "anchor_answer": "4 hurricanes",
+      "negative": {
+        "text": "How many hurricanes hit Florida in 2005 according to NOAA?",
+        "answer": "5 hurricanes"
+      }
+    },
+    {
+      "id": "t28-08",
+      "anchor_answer": "About 95 inches",
+      "negative": {
+        "text": "What is the average annual snowfall in Buffalo in inches over 20 years?",
+        "answer": "About 90 inches"
+      }
+    },
+    {
+      "id": "t28-09",
+      "anchor_answer": "UV index 8",
+      "negative": {
+        "text": "What is the UV index forecast for Los Angeles on August 16?",
+        "answer": "UV index 7"
+      }
+    },
+    {
+      "id": "t28-10",
+      "anchor_answer": "About 50 inches",
+      "negative": {
+        "text": "How many inches of rain did Houston get during Hurricane Harvey in 2018?",
+        "answer": "Not applicable; Harvey was in 2017"
+      }
+    },
+    {
+      "id": "t28-11",
+      "anchor_answer": "About 12 mph",
+      "negative": {
+        "text": "What is the average wind speed in Honolulu in April in miles per hour?",
+        "answer": "About 13 mph"
+      }
+    },
+    {
+      "id": "t28-12",
+      "anchor_answer": "About 10 days",
+      "negative": {
+        "text": "How many frost days does Portland get on average in January?",
+        "answer": "About 12 days"
+      }
+    },
+    {
+      "id": "t28-13",
+      "anchor_answer": "About 70%",
+      "negative": {
+        "text": "What is the average humidity in New Orleans in September at 3 PM?",
+        "answer": "About 68%"
+      }
+    },
+    {
+      "id": "t28-14",
+      "anchor_answer": "About 70 days",
+      "negative": {
+        "text": "How many days above 100 degrees does Dallas get on average in summer?",
+        "answer": "About 15 days"
+      }
+    },
+    {
+      "id": "t28-15",
+      "anchor_answer": "About 10°F",
+      "negative": {
+        "text": "What is the average low temperature in Anchorage in March in degrees Fahrenheit?",
+        "answer": "About 15°F"
+      }
+    },
+    {
+      "id": "t28-16",
+      "anchor_answer": "About 25 inches",
+      "negative": {
+        "text": "How many inches of snow did Boston get in the blizzard of February 2016?",
+        "answer": "About 10 inches"
+      }
+    },
+    {
+      "id": "t28-17",
+      "anchor_answer": "About 20 sunny days",
+      "negative": {
+        "text": "What is the average number of sunny days in San Diego in July?",
+        "answer": "About 25 sunny days"
+      }
+    },
+    {
+      "id": "t28-18",
+      "anchor_answer": "About 3 inches",
+      "negative": {
+        "text": "How many inches of rain does London get on average in November?",
+        "answer": "About 2.5 inches"
+      }
+    },
+    {
+      "id": "t28-19",
+      "anchor_answer": "Heat index around 105°F",
+      "negative": {
+        "text": "What is the heat index forecast for Dallas on July 21 at noon?",
+        "answer": "Heat index around 103°F"
+      }
+    },
+    {
+      "id": "t28-20",
+      "anchor_answer": "About 90 inches",
+      "negative": {
+        "text": "How many inches of rain does the Amazon rainforest get per month on average?",
+        "answer": "About 7.5 inches"
+      }
+    },
+    {
+      "id": "t28-21",
+      "anchor_answer": "About 0°C",
+      "negative": {
+        "text": "What is the average temperature in Reykjavik in January in degrees Celsius?",
+        "answer": "About -1°C"
+      }
+    },
+    {
+      "id": "t28-22",
+      "anchor_answer": "About 120 days",
+      "negative": {
+        "text": "How many days does the monsoon season last in Mumbai from June to August?",
+        "answer": "About 92 days"
+      }
+    },
+    {
+      "id": "t28-23",
+      "anchor_answer": "About 13 inches",
+      "negative": {
+        "text": "What is the average snowfall in Salt Lake City in January in inches?",
+        "answer": "About 14 inches"
+      }
+    },
+    {
+      "id": "t28-24",
+      "anchor_answer": "About 10 days",
+      "negative": {
+        "text": "How many days of fog does San Francisco get on average in September?",
+        "answer": "About 8 days"
+      }
+    },
+    {
+      "id": "t28-25",
+      "anchor_answer": "About 26°C",
+      "negative": {
+        "text": "What is the average high temperature in Sydney in February in degrees Celsius?",
+        "answer": "About 25°C"
+      }
+    },
+    {
+      "id": "t28-26",
+      "anchor_answer": "About 280 inches",
+      "negative": {
+        "text": "How many inches of snow does Mount Washington get on average in a month?",
+        "answer": "About 23 inches"
+      }
+    }
+  ]
+}

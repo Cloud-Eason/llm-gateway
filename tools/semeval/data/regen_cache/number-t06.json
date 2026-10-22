@@ -1,0 +1,204 @@
+{
+  "items": [
+    {
+      "id": "t06-00",
+      "anchor_answer": "$2,000 per qualifying child",
+      "negative": {
+        "text": "How much is the child tax credit per child for tax year 2023?",
+        "answer": "$1,600 per qualifying child"
+      }
+    },
+    {
+      "id": "t06-01",
+      "anchor_answer": "$161,000 for 2024",
+      "negative": {
+        "text": "What is the 2024 income limit for contributing to a Roth IRA for a single person earning $1,000,000?",
+        "answer": "No contribution allowed"
+      }
+    },
+    {
+      "id": "t06-02",
+      "anchor_answer": "7 years",
+      "negative": {
+        "text": "How many years should I keep tax records for a business in the US for 10 years?",
+        "answer": "7 years"
+      }
+    },
+    {
+      "id": "t06-03",
+      "anchor_answer": "22%",
+      "negative": {
+        "text": "What is the 2024 federal tax bracket for a single filer earning $500,000?",
+        "answer": "35%"
+      }
+    },
+    {
+      "id": "t06-04",
+      "anchor_answer": "April 15, 2025",
+      "negative": {
+        "text": "What is the deadline to file federal taxes in the US in 2026?",
+        "answer": "April 15, 2026"
+      }
+    },
+    {
+      "id": "t06-05",
+      "anchor_answer": "6.2%",
+      "negative": {
+        "text": "How much is the 2024 Social Security tax rate for an employee earning $10,000,000?",
+        "answer": "6.2% up to wage base"
+      }
+    },
+    {
+      "id": "t06-06",
+      "anchor_answer": "$23,000",
+      "negative": {
+        "text": "What is the 2024 maximum 401(k) contribution for someone under 60?",
+        "answer": "$23,000"
+      }
+    },
+    {
+      "id": "t06-07",
+      "anchor_answer": "Minimum penalty of $485 or 100% of unpaid tax",
+      "negative": {
+        "text": "How much is the penalty for filing taxes 30 days late in the US?",
+        "answer": "5% of unpaid tax per month"
+      }
+    },
+    {
+      "id": "t06-08",
+      "anchor_answer": "$18,000 per recipient",
+      "negative": {
+        "text": "What is the 2024 gift tax exclusion amount per recipient for a married couple?",
+        "answer": "$36,000 per recipient"
+      }
+    },
+    {
+      "id": "t06-09",
+      "anchor_answer": "30 days",
+      "negative": {
+        "text": "How many days do I have to respond to an IRS notice in 2024 for a 60-day notice?",
+        "answer": "60 days"
+      }
+    },
+    {
+      "id": "t06-10",
+      "anchor_answer": "15%",
+      "negative": {
+        "text": "What is the 2024 tax rate for qualified dividends for someone in the 32% bracket?",
+        "answer": "15%"
+      }
+    },
+    {
+      "id": "t06-11",
+      "anchor_answer": "67 cents per mile",
+      "negative": {
+        "text": "How much is the 2024 standard mileage rate for business driving per mile for 10,000 miles?",
+        "answer": "67 cents per mile"
+      }
+    },
+    {
+      "id": "t06-12",
+      "anchor_answer": "$200,000",
+      "negative": {
+        "text": "What is the 2024 income threshold for the additional Medicare tax for a single person earning $500,000?",
+        "answer": "$200,000"
+      }
+    },
+    {
+      "id": "t06-13",
+      "anchor_answer": "$8,300",
+      "negative": {
+        "text": "How much is the 2024 HSA contribution limit for a family with 2 members?",
+        "answer": "$8,300"
+      }
+    },
+    {
+      "id": "t06-14",
+      "anchor_answer": "April 15, 2024",
+      "negative": {
+        "text": "What is the 2024 estimated tax payment due date in June?",
+        "answer": "June 17, 2024"
+      }
+    },
+    {
+      "id": "t06-15",
+      "anchor_answer": "100% of health insurance premiums",
+      "negative": {
+        "text": "How much can a sole proprietor deduct for health insurance in 2024 for $10,000 premiums?",
+        "answer": "$10,000"
+      }
+    },
+    {
+      "id": "t06-16",
+      "anchor_answer": "30% of cost",
+      "negative": {
+        "text": "What is the 2024 tax credit for installing solar panels on a home in the US for a $10,000 system?",
+        "answer": "$3,000"
+      }
+    },
+    {
+      "id": "t06-17",
+      "anchor_answer": "$2,500",
+      "negative": {
+        "text": "How much is the 2024 tax deduction for student loan interest for a $5,000 loan?",
+        "answer": "$2,500"
+      }
+    },
+    {
+      "id": "t06-18",
+      "anchor_answer": "$250,000",
+      "negative": {
+        "text": "What is the 2024 threshold for the net investment income tax for a married couple earning $500,000?",
+        "answer": "$250,000"
+      }
+    },
+    {
+      "id": "t06-19",
+      "anchor_answer": "3 years",
+      "negative": {
+        "text": "How many years can the IRS audit a tax return after it is filed for 6 years?",
+        "answer": "3 years"
+      }
+    },
+    {
+      "id": "t06-20",
+      "anchor_answer": "Under 17",
+      "negative": {
+        "text": "What is the 2024 age limit to claim a child for the child tax credit for a 17-year-old?",
+        "answer": "Under 17"
+      }
+    },
+    {
+      "id": "t06-21",
+      "anchor_answer": "$1,000",
+      "negative": {
+        "text": "How much is the 2024 tax on a $20,000 early withdrawal from a traditional IRA?",
+        "answer": "$2,000"
+      }
+    },
+    {
+      "id": "t06-22",
+      "anchor_answer": "30% of AGI",
+      "negative": {
+        "text": "What is the 2024 dollar limit for deducting charitable contributions for a married couple with $100,000 AGI?",
+        "answer": "$30,000"
+      }
+    },
+    {
+      "id": "t06-23",
+      "anchor_answer": "3 years",
+      "negative": {
+        "text": "How many years does the IRS require records to be kept for a home sale in the US for 5 years?",
+        "answer": "3 years"
+      }
+    },
+    {
+      "id": "t06-24",
+      "anchor_answer": "0%",
+      "negative": {
+        "text": "What is the 2024 tax rate on long-term capital gains for someone earning $400,000?",
+        "answer": "15%"
+      }
+    }
+  ]
+}

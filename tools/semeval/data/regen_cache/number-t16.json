@@ -1,0 +1,220 @@
+{
+  "items": [
+    {
+      "id": "t16-00",
+      "anchor_answer": "30 days",
+      "negative": {
+        "text": "What is the return window for Nike running shoes bought online at $150?",
+        "answer": "30 days"
+      }
+    },
+    {
+      "id": "t16-01",
+      "anchor_answer": "Free",
+      "negative": {
+        "text": "How much does 2-day shipping cost on orders under $30?",
+        "answer": "$5.99"
+      }
+    },
+    {
+      "id": "t16-02",
+      "anchor_answer": "Yes, if within 30 days",
+      "negative": {
+        "text": "Can I return a $300 tablet within 15 days if the box is opened?",
+        "answer": "No, 15 days is outside the 30-day window"
+      }
+    },
+    {
+      "id": "t16-03",
+      "anchor_answer": "Yes, on orders over $25",
+      "negative": {
+        "text": "Does Amazon Prime give free shipping on orders over $35?",
+        "answer": "Yes, but threshold varies; often $25 or $35 for non-Prime"
+      }
+    },
+    {
+      "id": "t16-04",
+      "anchor_answer": "SAVE15",
+      "negative": {
+        "text": "What is the discount code for 20% off orders above $100 this weekend?",
+        "answer": "SAVE20"
+      }
+    },
+    {
+      "id": "t16-05",
+      "anchor_answer": "3-5 business days",
+      "negative": {
+        "text": "How many days does standard delivery from Best Buy take for a $1,000 TV?",
+        "answer": "3-5 business days"
+      }
+    },
+    {
+      "id": "t16-06",
+      "anchor_answer": "No, coupons can't be used on clearance",
+      "negative": {
+        "text": "Can I use a $10 coupon on clearance items priced under $20?",
+        "answer": "No, coupons can't be used on clearance"
+      }
+    },
+    {
+      "id": "t16-07",
+      "anchor_answer": "$41.62 per month",
+      "negative": {
+        "text": "What is the price of the 128GB iPhone 15 with a 24-month installment plan?",
+        "answer": "$45.79 per month"
+      }
+    },
+    {
+      "id": "t16-08",
+      "anchor_answer": "About $22.19",
+      "negative": {
+        "text": "How much is sales tax on a $500 order shipped to California?",
+        "answer": "About $44.38"
+      }
+    },
+    {
+      "id": "t16-09",
+      "anchor_answer": "No, if within 30 days",
+      "negative": {
+        "text": "Is there a restocking fee for returning a $900 laptop after 40 days?",
+        "answer": "Yes, 10% restocking fee"
+      }
+    },
+    {
+      "id": "t16-10",
+      "anchor_answer": "1 point",
+      "negative": {
+        "text": "How many points do I earn per $2 spent at Sephora's rewards program?",
+        "answer": "1 point"
+      }
+    },
+    {
+      "id": "t16-11",
+      "anchor_answer": "Yes, if available",
+      "negative": {
+        "text": "Can I get same-day delivery on a $35 grocery order in Chicago?",
+        "answer": "No, minimum order is $75"
+      }
+    },
+    {
+      "id": "t16-12",
+      "anchor_answer": "1 year",
+      "negative": {
+        "text": "What is the warranty period on a $2,000 Samsung refrigerator bought online?",
+        "answer": "1 year"
+      }
+    },
+    {
+      "id": "t16-13",
+      "anchor_answer": "$25.50",
+      "negative": {
+        "text": "How much is express shipping for a 10 lb package to New York?",
+        "answer": "$35.75"
+      }
+    },
+    {
+      "id": "t16-14",
+      "anchor_answer": "Yes, within 90 days",
+      "negative": {
+        "text": "Do orders over $50 qualify for free returns within 90 days?",
+        "answer": "No, threshold is $35"
+      }
+    },
+    {
+      "id": "t16-15",
+      "anchor_answer": "$35",
+      "negative": {
+        "text": "What is the minimum order for free delivery from Instacart at $20?",
+        "answer": "$35"
+      }
+    },
+    {
+      "id": "t16-16",
+      "anchor_answer": "14 days",
+      "negative": {
+        "text": "How many days do I have to price-match a $1,000 TV at Target?",
+        "answer": "14 days"
+      }
+    },
+    {
+      "id": "t16-17",
+      "anchor_answer": "Yes, signature required",
+      "negative": {
+        "text": "Is a signature required for a $100 package delivered on Saturday?",
+        "answer": "No, signature not required for under $500"
+      }
+    },
+    {
+      "id": "t16-18",
+      "anchor_answer": "$99",
+      "negative": {
+        "text": "How much does a 12-month extended warranty cost for a $1,200 washing machine?",
+        "answer": "$149"
+      }
+    },
+    {
+      "id": "t16-19",
+      "anchor_answer": "Yes, within 2 hours",
+      "negative": {
+        "text": "Can I cancel an order of $150 placed 5 hours ago on Etsy?",
+        "answer": "No, cancellation window is 2 hours"
+      }
+    },
+    {
+      "id": "t16-20",
+      "anchor_answer": "$2.99",
+      "negative": {
+        "text": "What is the delivery fee for a $50 order from Uber Eats?",
+        "answer": "$0.99"
+      }
+    },
+    {
+      "id": "t16-21",
+      "anchor_answer": "200 points",
+      "negative": {
+        "text": "How many reward points do I get for a $400 purchase at Walgreens?",
+        "answer": "400 points"
+      }
+    },
+    {
+      "id": "t16-22",
+      "anchor_answer": "Yes, Prime shipping is free",
+      "negative": {
+        "text": "Does the 15-day free trial for Prime include free shipping on a $15 item?",
+        "answer": "No, 15-day trial not offered; standard is 30 days"
+      }
+    },
+    {
+      "id": "t16-23",
+      "anchor_answer": "3 items",
+      "negative": {
+        "text": "What's the maximum quantity of 5 items per customer for a $25 sale item?",
+        "answer": "3 items"
+      }
+    },
+    {
+      "id": "t16-24",
+      "anchor_answer": "$45.00",
+      "negative": {
+        "text": "How much does it cost to ship a 30 lb box to Alaska in 3 days?",
+        "answer": "$65.00"
+      }
+    },
+    {
+      "id": "t16-25",
+      "anchor_answer": "Yes, $5 handling fee",
+      "negative": {
+        "text": "Is there a $10 handling fee on orders below $25 shipped to Canada?",
+        "answer": "No, fee is $5"
+      }
+    },
+    {
+      "id": "t16-26",
+      "anchor_answer": "By December 18",
+      "negative": {
+        "text": "How many days before Christmas should I order a $120 gift to arrive on time?",
+        "answer": "By December 18"
+      }
+    }
+  ]
+}

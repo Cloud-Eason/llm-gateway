@@ -1,0 +1,212 @@
+{
+  "items": [
+    {
+      "id": "t32-00",
+      "anchor_answer": "About 240 calories",
+      "negative": {
+        "text": "How many calories are in 3 tablespoons of olive oil?",
+        "answer": "About 360 calories"
+      }
+    },
+    {
+      "id": "t32-01",
+      "anchor_answer": "About 31 grams",
+      "negative": {
+        "text": "How many grams of protein are in 200 grams of chicken breast?",
+        "answer": "About 62 grams"
+      }
+    },
+    {
+      "id": "t32-02",
+      "anchor_answer": "20 micrograms (800 IU)",
+      "negative": {
+        "text": "What is the daily recommended intake of vitamin D for a 50-year-old adult?",
+        "answer": "15 micrograms (600 IU)"
+      }
+    },
+    {
+      "id": "t32-03",
+      "anchor_answer": "About 9 cups",
+      "negative": {
+        "text": "How many cups of water should a 200-pound person drink per day?",
+        "answer": "About 12 cups"
+      }
+    },
+    {
+      "id": "t32-04",
+      "anchor_answer": "About 420 calories",
+      "negative": {
+        "text": "How many calories does a 60-minute run burn for a 180-pound man?",
+        "answer": "About 840 calories"
+      }
+    },
+    {
+      "id": "t32-05",
+      "anchor_answer": "25 grams",
+      "negative": {
+        "text": "What is the maximum amount of added sugar recommended per day for men?",
+        "answer": "36 grams"
+      }
+    },
+    {
+      "id": "t32-06",
+      "anchor_answer": "About 800 milligrams",
+      "negative": {
+        "text": "How many milligrams of sodium are in 2 cups of canned tomato soup?",
+        "answer": "About 1600 milligrams"
+      }
+    },
+    {
+      "id": "t32-07",
+      "anchor_answer": "50 to 175 grams",
+      "negative": {
+        "text": "How many calories should a 2500-calorie diet get from protein per day?",
+        "answer": "63 to 219 grams"
+      }
+    },
+    {
+      "id": "t32-08",
+      "anchor_answer": "About 7 days",
+      "negative": {
+        "text": "What is the shelf life of 1 gallon of unopened milk in the refrigerator?",
+        "answer": "About 7 days past sell-by date"
+      }
+    },
+    {
+      "id": "t32-09",
+      "anchor_answer": "About 15 grams",
+      "negative": {
+        "text": "How many grams of fiber are in 2 cups of cooked black beans?",
+        "answer": "About 30 grams"
+      }
+    },
+    {
+      "id": "t32-10",
+      "anchor_answer": "25 to 35 pounds",
+      "negative": {
+        "text": "What is the recommended weight gain during pregnancy for a woman with an underweight BMI?",
+        "answer": "28 to 40 pounds"
+      }
+    },
+    {
+      "id": "t32-11",
+      "anchor_answer": "About 80 calories",
+      "negative": {
+        "text": "How many calories are in 2 slices of whole wheat bread?",
+        "answer": "About 160 calories"
+      }
+    },
+    {
+      "id": "t32-12",
+      "anchor_answer": "About 95 milligrams",
+      "negative": {
+        "text": "How much caffeine is in 2 cups of brewed coffee?",
+        "answer": "About 190 milligrams"
+      }
+    },
+    {
+      "id": "t32-13",
+      "anchor_answer": "About 95 calories",
+      "negative": {
+        "text": "How many calories are in 1 large apple with the skin on?",
+        "answer": "About 115 calories"
+      }
+    },
+    {
+      "id": "t32-14",
+      "anchor_answer": "About 15%",
+      "negative": {
+        "text": "What is the daily value percentage of iron in 2 cups of spinach?",
+        "answer": "About 30%"
+      }
+    },
+    {
+      "id": "t32-15",
+      "anchor_answer": "About 1.5 ounces",
+      "negative": {
+        "text": "How many ounces of nuts are recommended per day on a 2000-calorie diet?",
+        "answer": "About 1.7 ounces"
+      }
+    },
+    {
+      "id": "t32-16",
+      "anchor_answer": "About 3500 calories",
+      "negative": {
+        "text": "How many calories does 2 pounds of body fat equal?",
+        "answer": "About 7000 calories"
+      }
+    },
+    {
+      "id": "t32-17",
+      "anchor_answer": "About 45 grams",
+      "negative": {
+        "text": "How many grams of carbohydrates are in 2 cups of cooked white rice?",
+        "answer": "About 90 grams"
+      }
+    },
+    {
+      "id": "t32-18",
+      "anchor_answer": "300 milligrams",
+      "negative": {
+        "text": "What is the recommended maximum daily intake of cholesterol in milligrams for children?",
+        "answer": "No specific limit"
+      }
+    },
+    {
+      "id": "t32-19",
+      "anchor_answer": "About 95 calories",
+      "negative": {
+        "text": "How many calories are in 2 tablespoons of peanut butter?",
+        "answer": "About 190 calories"
+      }
+    },
+    {
+      "id": "t32-20",
+      "anchor_answer": "2 to 3 servings",
+      "negative": {
+        "text": "How many servings of vegetables should an adult eat per week?",
+        "answer": "14 to 21 servings"
+      }
+    },
+    {
+      "id": "t32-21",
+      "anchor_answer": "About 8 grams",
+      "negative": {
+        "text": "How many grams of fat are in 2 cups of whole milk?",
+        "answer": "About 16 grams"
+      }
+    },
+    {
+      "id": "t32-22",
+      "anchor_answer": "About 70 calories",
+      "negative": {
+        "text": "What is the calorie content of 2 large eggs?",
+        "answer": "About 140 calories"
+      }
+    },
+    {
+      "id": "t32-23",
+      "anchor_answer": "About 400 milligrams",
+      "negative": {
+        "text": "How many milligrams of potassium are in 2 medium bananas?",
+        "answer": "About 800 milligrams"
+      }
+    },
+    {
+      "id": "t32-24",
+      "anchor_answer": "About 2200 calories",
+      "negative": {
+        "text": "How many calories per day should a 15-year-old child eat?",
+        "answer": "About 2500 calories"
+      }
+    },
+    {
+      "id": "t32-25",
+      "anchor_answer": "About 39 grams",
+      "negative": {
+        "text": "How many grams of sugar are in 2 cans of regular soda?",
+        "answer": "About 78 grams"
+      }
+    }
+  ]
+}
