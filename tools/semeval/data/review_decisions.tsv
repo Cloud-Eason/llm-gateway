@@ -1,0 +1,41 @@
+# Decisions on the pairs the cross-check found bad (human_check.md), under the rule adopted on 2026-10-23:
+# a pair is removed only if B's answer is NECESSARILY the same as A's (the changed element cannot affect the answer by the nature of the question),
+# or if the pair is unusable (drop). A changed object (entity, product, version, year, place) is kept even when the facts happen to coincide.
+# action: remove | remove_anchor | keep
+# anchor_id	category	action	reason	B
+t08-14	entity	keep	coincidentally same: version changed (Python 3.10 vs 3.9)	How do I round a float to 2 decimal places in Python 3.9?
+t12-19	entity	keep	coincidentally same: object changed (WPA2 vs WPA3)	How many bytes is the AES block size used in WPA3 encryption?
+t17-04	number	remove	necessarily same: Costco's customer service number does not depend on the hour; the anchor is also unnatural.	What is the phone number for Costco customer service open on Sunday at 7 am?
+t11-15	entity	remove	unusable: drop - ill-posed question	What is the maximum number of replicas per deployment in Kubernetes 1.29, set to 100?
+t18-10	entity	remove	unusable: drop - self-contradictory question	What is the minimum word count for a 5000-word thesis chapter due in April?
+t17-14	number	remove	necessarily same: label wrong - policy does not depend on item count	Can I return 8 items at once to Old Navy if my receipt is from 25 days ago?
+t11-21	paraphrase	remove_anchor	anchor is ill-formed: drop - incoherent anchor	For nginx, what default number of worker processes of 4 applies?
+t07-09	number	remove	necessarily same: Massachusetts' 30-day deadline for returning a security deposit does not depend on the amount.	How long does a landlord in Massachusetts have to return a $2,400 security deposit?
+t17-04	number	remove	necessarily same: Costco's customer service number does not depend on the hour.	What is the phone number for Costco customer service open on Sunday at 7 am?
+t05-15	time_unit	remove	necessarily same: Medicare Part B's coverage of annual wellness visits is the same at 70 and 80.	Does Medicare Part B cover annual physicals for an 80-year-old in Arizona?
+t22-01	time_unit	remove	unusable: agree - B also rests on a false premise; drop	In what year did the Berlin Wall fall, ending its 38-year existence?
+t39-08	time_unit	remove	necessarily same: The cost of installing a smart thermostat does not depend on the apartment's square footage.	How much does it cost to install a smart thermostat in a 4,000-square-foot apartment in Seattle?
+t01-17	number	remove	necessarily same: label wrong - same simmering time (low confidence)	How many minutes should I simmer the tomato sauce for a 56-ounce can of tomatoes?
+t05-20	number	remove	unusable: drop - ill-posed question	What is the grace period for paying a life insurance premium after 45 days in Pennsylvania?
+t14-01	number	remove	unusable: drop - non-existent product	How many watts does the Nvidia RTX 4091 graphics card draw under full load?
+t14-05	number	remove	unusable: drop - non-existent product	How much does the Corsair RM851x 850 watt power supply cost on Amazon?
+t15-02	number	keep	coincidentally same: version changed (Outlook 2021 vs 2019)	What is the maximum file size for an attachment in Outlook 2019?
+t16-02	number	remove	unusable: drop - unanswerable without a store	Can I return a $300 tablet within 15 days if the box is opened?
+t17-01	number	remove	necessarily same: label wrong - policy does not depend on the amount	Does Amazon charge a restocking fee on returns over $500 opened within 14 days?
+t17-06	number	remove	necessarily same: label wrong - policy does not depend on the amount	Does Zappos offer free return shipping on orders under $200 shipped to Alaska?
+t17-14	number	remove	necessarily same: label wrong - policy does not depend on item count	Can I return 8 items at once to Old Navy if my receipt is from 25 days ago?
+t17-16	number	remove	necessarily same: label wrong - policy does not depend on the price	Does Lowe's refund the delivery fee on a $1,500 appliance returned within 48 hours?
+t18-23	number	keep	coincidentally same: year changed	How many weeks of summer break do students at the University of California, Berkeley get in 2025?
+t21-18	number	remove	unusable: drop - false premise	How many valence electrons does an oxygen atom with atomic number 9 have?
+t39-11	number	remove	necessarily same: label wrong - fixed one-time fee	What is the late payment fee on a utility bill in Texas if I pay 20 days after the due date?
+t12-01	time_unit	keep	coincidentally same: year changed	How many failed login attempts does a Cisco ASA lock an account after by default in 2019?
+t16-04	time_unit	remove	unusable: drop - unanswerable without a store	What is the discount code for 10% off orders above $100 this weekend?
+t22-02	time_unit	remove	unusable: drop - false premise	How many delegates signed the US Constitution in 1788?
+t22-08	time_unit	remove	unusable: drop - false premise	How many years did the Great Depression last after the 1919 stock market crash?
+t29-04	time_unit	keep	coincidentally same: year changed	What is the minimum opening deposit for a Capital One 360 Savings account in 2024?
+t33-13	time_unit	remove	unusable: drop - ill-posed question	What flash duration do I need to freeze a hummingbird's wings at 1/80 second?
+t01-08	entity	keep	coincidentally same: object changed (flank vs skirt steak)	How long do I marinate 2 pounds of skirt steak in the refrigerator?
+t09-22	entity	remove	unusable: drop - non-existent version	What is the time complexity in Big O notation of a HashMap lookup in Go 8?
+t26-24	entity	remove	unusable: drop - non-existent product	What is the depreciation rate of a new Audi 5 Series after 3 years?
+t18-24	time_unit	keep	coincidentally same: year changed	What is the minimum ACT score for automatic admission to the University of Alabama for fall 2026?
+t30-03	time_unit	keep	coincidentally same: place changed (zone 5 vs 9)	How deep should I plant tulip bulbs in zone 9?

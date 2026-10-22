@@ -1,0 +1,144 @@
+# Full blind review of every number and time_unit hard negative left after steps 1-2 (filter.go), plus 100 paraphrase decoys.
+# Reviewed blind by an LLM (Claude): pairs shuffled with categories hidden, each judged only on whether B's answer is NECESSARILY the same as A's.
+# Rule: remove when the changed element cannot affect the answer by the nature of the question (policy amounts or counts, numbers irrelevant to
+# the steps, meaningless qualifiers, equivalent units or notation); keep when an object (entity, product, version, year, place) changed.
+# Ill-formed questions (nonexistent things, false premises, incoherent or self-answering wording) and undecidable pairs are removed too;
+# remove_anchor when the anchor itself is ill-formed.
+# anchor_id	category	action	reason	B
+t01-17	time_unit	remove	necessarily same: cooking time does not depend on the can size (consistent with the cross-checked decision on the 28 vs 56 oz pair)	How many minutes should I simmer the tomato sauce for a 14-ounce can of tomatoes?
+t33-05	time_unit	remove	unusable: a 640GB SD card does not exist	How much does a 640GB SD card cost at B&H Photo?
+t33-21	number	remove	unsure: the focal length probably does not change the choice of light modifier	Which light modifier is best for a headshot with a 200mm lens at f/1.8?
+t39-24	time_unit	remove	necessarily same: repairing a water heater does not depend on the home's size	How much does it cost to repair a leaking water heater in a 5,000-square-foot home in Phoenix?
+t36-17	time_unit	remove_anchor	unusable: the question answers itself ("a 3-pedal piano")	How many pedals does a standard 2-pedal grand piano have?
+t21-12	number	remove	unusable: chlorine's atomic number is 17	How many electrons are in the outer shell of a chlorine atom with atomic number 18?
+t01-19	time_unit	remove	necessarily same: the oven temperature does not depend on the pie's diameter	What temperature should the oven be for a 12-inch pumpkin pie?
+t11-23	time_unit	remove_anchor	unusable: incoherent ("interval for a probe set to 30 seconds")	What is the interval for a Kubernetes liveness probe set to 60 seconds in version 1.26?
+t01-06	time_unit	remove	necessarily same: the water-to-rice ratio does not depend on the amount of rice	What is the ratio of water to rice for 1 cup of jasmine rice?
+t17-13	number	remove_anchor	unusable: incoherent (an email address that "replies within N days")	What is the customer service email for Wayfair that replies within 7 business days?
+t35-15	time_unit	remove	unusable: the question answers itself ("the 512GB model")	How many GB of storage does the 512GB Steam Deck model have?
+t10-09	time_unit	remove	necessarily same: no shard limit depends on the number of data centers	How many shards can a single MongoDB 7 cluster hold across 10 data centers?
+t38-13	number	remove	necessarily same: the stated price is a meaningless qualifier; the channel count is the same	How many live channels does Sling TV Orange include for $50 per month in 2025?
+t05-09	time_unit	remove	necessarily same: coverage of hail damage does not depend on the stated amount	Does homeowners insurance cover roof damage from hail up to $50,000 in Colorado?
+t05-04	number	remove	unusable: asks about 2030 (the future)	What is the minimum liability coverage required for drivers in California as of 2030?
+t25-07	time_unit	remove	necessarily same: the approval time does not depend on the loan term	How long does a typical 15-year fixed mortgage approval take in Seattle?
+t33-03	time_unit	remove	unusable: the X-T5 cannot shoot 8K	How long does the battery on the Fujifilm X-T5 last when shooting 8K video?
+t16-22	number	remove	unusable: Prime has no 15-day free trial	Does the 15-day free trial for Prime include free shipping on a $15 item?
+t07-21	number	remove_anchor	unusable: incoherent ("after a 5-day injury")	How long do I have to file a workers' compensation claim in Oregon after a 30-day injury?
+t15-06	time_unit	remove	unusable: Google Calendar has no reminders in seconds	How do I set a 25-second reminder in Google Calendar?
+t05-20	time_unit	remove_anchor	unusable: ill-posed ("grace period ... after 60 days")	What is the grace period for paying a life insurance premium after 60 days in Pennsylvania?
+t02-06	number	remove	unsure: the normal adult resting heart rate range does not depend on age	What is the normal resting heart rate for a 70-year-old woman in beats per minute?
+t17-10	number	remove	necessarily same: GameStop's return policy does not depend on the game's price	Can I return an opened $60 video game to GameStop within 7 days for a full refund?
+t26-13	number	remove_anchor	unusable: there is no $5,000 federal EV tax credit	How much does a 2022 Tesla Model S cost after the $5,000 federal tax credit?
+t15-21	number	remove	necessarily same: exporting a deck as PDF works the same for any slide count	How do I export a 60-slide Google Slides deck as PDF?
+t17-17	number	remove	necessarily same: Etsy's cancellation policy does not depend on the item price	Can I cancel a custom order at Etsy placed 3 hours ago for a $500 ring?
+t36-22	number	remove_anchor	unusable: self-referential ("a 60-minute LP holds how many minutes")	How many minutes does a standard 60-minute vinyl LP hold per side?
+t02-04	number	remove	unsure: the adult high blood pressure threshold does not depend on age	What blood pressure reading is considered high for a 30-year-old man?
+t38-04	time_unit	remove	unusable: Spotify Duo is for 2 people	How much does Spotify Premium Duo cost per month for 3 people in 2025?
+t15-17	number	remove	necessarily same: sorting works the same for 500 or 5000 rows	How do I sort a 5000-row list alphabetically in Excel?
+t22-04	time_unit	remove	unusable: independence was declared in 1776	How many American colonies declared independence from Britain in 1775?
+t22-26	time_unit	remove	unsure: the winter of 1777-78 is the same winter either way	How many colonists died during the winter at Valley Forge in 1778?
+t36-10	time_unit	remove	unsure: the noise limit probably does not depend on concert length	What is the maximum decibel level allowed for a 4-hour concert in New York City?
+t09-06	time_unit	remove	necessarily same: the value being converted does not change the method	How do I convert a Java long value of 5000 to a string in Java 11?
+t10-01	time_unit	remove	unsure: MySQL's default port is the same on every OS, but the OS is an object	What is the default port for MySQL 8.0 on Linux Server?
+t15-01	number	remove	necessarily same: summing works the same for 50 or 500 cells	Can Excel sum a column of 500 cells without a formula?
+t08-22	time_unit	remove	necessarily same: splitting a file works the same for 10 GB or 100 GB	How do I split a 100 GB log file into smaller parts with Python 3.12?
+t18-25	number	remove_anchor	unusable: incoherent	How many hours of classroom instruction are required to complete a 180-hour TEFL certification in 6 months?
+t27-02	time_unit	remove	necessarily same: the apartment size does not affect a breed's lifespan	What is the average lifespan of a French Bulldog kept indoors in a 1-bedroom apartment?
+t10-07	time_unit	remove	unsure: "by default" vs "by maximum" is muddled	How many columns can a SQLite 3.45 table have by maximum?
+t16-14	number	remove_anchor	unusable: unanswerable without a store	Do orders over $50 qualify for free returns within 90 days?
+t05-25	time_unit	remove	necessarily same: coverage does not depend on the stated amount (same rule as R0163)	Does my homeowners policy cover a swimming pool injury liability up to $600,000 in Texas?
+t27-14	time_unit	remove_anchor	unusable: incoherent ("monthly cost of one bag")	What is the monthly cost of a 25-pound bag of Blue Buffalo dog food in 2019?
+t35-00	time_unit	remove	unusable: Fortnite is not available on Mac	How many players can join a single match in Fortnite Battle Royale on Mac?
+t17-08	number	remove	necessarily same: how to reach a live agent does not depend on the bill amount	How do I contact a live agent at Verizon about a bill over $500 disputed 3 weeks ago?
+t32-15	time_unit	remove	unsure: the nut guidance is probably the same for 1800 and 2000 calories	How many ounces of nuts are recommended per day on a 2000-calorie diet?
+t27-17	time_unit	remove_anchor	unusable: incoherent	How many liters of water should a 60-gallon turtle tank hold after a 50% change?
+t11-01	number	remove	necessarily same: Docker sets no default memory limit regardless of host size	What is the default memory limit for a Docker container running on a 32 GB host?
+t17-19	number	remove	necessarily same: the escalation process does not depend on the flight date	How do I escalate a complaint with Delta about a canceled flight on March 16?
+t04-17	time_unit	remove	necessarily same: opening a Roth IRA at Fidelity costs nothing regardless of the deposit	How much does it cost to open a Roth IRA with a $5,000 initial deposit at Fidelity?
+t05-13	time_unit	remove	necessarily same: the jewelry theft sublimit does not depend on the overall policy limit	What is the maximum coverage for jewelry theft under a standard renters policy with a $60,000 limit in Oregon?
+t26-06	time_unit	remove	unusable: the 1953 Corvette was not a Stingray	What is the horsepower of the 1953 Chevrolet Corvette Stingray?
+t18-13	number	remove	necessarily same: the borrowing limit does not depend on the loan period (same as the cross-checked t18-13-31)	How many books can I borrow from the Yale University library at one time for 30 days?
+t00-09	time_unit	remove	unsure: the advice for a 6 AM or 9 PM flight is probably the same	How early should I arrive at O'Hare for a domestic flight at 9 PM?
+t27-09	number	remove_anchor	unusable: pet insurance has no 3-year policies	What is the cost of a 5-year pet insurance policy for a Beagle from Nationwide?
+t05-02	time_unit	remove	necessarily same: burst-pipe coverage does not depend on the number of stories	Does State Farm cover water damage from a burst pipe in a 10-story home in Illinois?
+t30-02	time_unit	remove	necessarily same: the fertilizer ratio does not depend on the number of beds	What is the best fertilizer ratio for 30 raised beds of vegetables?
+t30-10	time_unit	remove	necessarily same: the mulch depth does not depend on the number of bushes	How many inches of mulch should I spread around 1 rose bush?
+t39-08	number	remove	necessarily same: installation cost does not depend on square footage (same as the cross-checked t39-08-47)	How much does it cost to install a smart thermostat in a 2,400-square-foot apartment in Seattle?
+t22-23	time_unit	remove	unusable: the Battle of Stalingrad did not start in 1941	How many days did the Battle of Stalingrad last from 1941 to 1943?
+t39-11	time_unit	remove	necessarily same: the late fee is fixed regardless of days late (same as the cross-checked t39-11-49)	What is the late payment fee on a utility bill in Texas if I pay 30 days after the due date?
+t15-11	number	remove	necessarily same: merging cells works the same for 2 or 4 cells	How do I merge 4 cells in a Google Sheets table?
+t10-14	time_unit	remove	unsure: "by default" vs "by maximum" is muddled	How many indexes can a single Oracle 23c table have by maximum?
+t31-20	time_unit	remove_anchor	unusable: incoherent ("how long should a fire-rated wall be")	How long should a 1-hour fire-rated wall be in a garage?
+t36-13	number	remove_anchor	unusable: self-referential ("a 2-hour opera lasts how many hours")	How many hours does a typical 2-hour opera performance last including intermission?
+t27-16	time_unit	remove	necessarily same: the microchipping price does not depend on age (same as the cross-checked t27-16-37)	How much does microchipping a 6-month-old kitten cost at a Banfield clinic?
+t15-18	time_unit	remove	unusable: a free Dropbox account has no 5 GB variant	What is the storage limit for a free Dropbox account with 5 GB?
+t38-14	time_unit	remove	necessarily same: the family plan price does not depend on the household size within its limit	What is the cost of YouTube Premium per month for a family of 6 in 2024?
+t01-11	time_unit	remove	necessarily same: the frying temperature does not depend on the number of wings	What temperature should the oil be for frying 24 chicken wings?
+t12-23	number	remove	unusable: SP 800-63A does not set password length	What is the recommended minimum password length in characters for NIST SP 800-63A?
+t36-14	time_unit	remove_anchor	unusable: the question answers itself	How many strings does a standard 6-string ukulele have?
+t24-01	number	remove	unsure: a "junior" engineer with 5 years of experience is contradictory	What salary should I ask for as a junior software engineer with 5 years of experience in Austin?
+t30-13	number	remove	necessarily same: the plant spacing does not depend on the number of plants	What is the recommended spacing for 100 lavender plants in a border?
+t36-02	time_unit	remove_anchor	unusable: the question answers itself	How many strings does a standard 4-string bass guitar have?
+t07-24	number	remove	necessarily same: the wear-and-tear rule does not depend on the deposit amount	Can a landlord in Iowa keep my $1,800 security deposit for normal wear and tear?
+t08-17	time_unit	remove_anchor	unusable: incoherent ("memory usage of a process with 4 GB of RAM")	What is the memory usage of a Python 3.9 process with 8 GB of RAM?
+t33-07	time_unit	remove	unusable: a 12GB card does not exist	How many photos can a 12GB card hold at 24 megapixels in RAW?
+t11-13	time_unit	remove_anchor	unusable: incoherent ("timeout ... up to 900 seconds")	What is the timeout for an AWS Lambda function written in Python 3.12, up to 300 seconds?
+t36-21	number	remove_anchor	unusable: muddled ("main course" of a 12-string guitar)	How many strings does a standard 6-string guitar have in its main course?
+t30-07	number	remove	necessarily same: a tomato plant's sunlight needs do not depend on its height	How much sunlight does a 2 foot tomato plant need per day?
+t12-18	number	remove	unsure: ill-posed (failed prompts "before a 15-minute lockout")	What is the maximum number of failed MFA prompts for Okta Verify before a 30-minute lockout?
+t27-10	time_unit	remove	necessarily same: an adult dog has the same number of teeth at 2 and 5	How many teeth does an adult German Shepherd have at 5 years old?
+t26-13	time_unit	remove_anchor	unusable: there is no "$0 federal tax credit"	How much does a 2022 Tesla Model S cost after the $0 federal tax credit?
+t16-03	number	remove	necessarily same: Prime free shipping does not depend on the order amount	Does Amazon Prime give free shipping on orders over $35?
+t01-21	time_unit	remove	necessarily same: the chill time does not depend on the crust size	How long do I chill a 12-inch pie crust before baking?
+t07-25	number	remove	necessarily same: the commercial BAC limit is the same at 21 and 25	What is the legal blood alcohol limit for a commercial driver in Illinois at age 25?
+t33-24	number	remove_anchor	unusable: incoherent	How many images can I stack in focus stacking with a 3GB buffer limit?
+t27-17	number	remove_anchor	unusable: incoherent	How many liters of water should a 60-gallon turtle tank hold after a 30% change?
+t18-13	time_unit	remove	necessarily same: the borrowing limit does not depend on the loan period	How many books can I borrow from the Yale University library at one time for 28 days?
+t15-10	time_unit	remove	unusable: Microsoft 365 Personal is for 1 user	What is the monthly price of Microsoft 365 Personal for 2 users?
+t17-04	time_unit	remove	necessarily same: Costco's customer service number does not depend on the hour	What is the phone number for Costco customer service open on Sunday at 6 am?
+t36-09	time_unit	remove_anchor	unusable: the question answers itself	How many strings does a standard 46-string concert harp have?
+t05-12	time_unit	remove	unsure: whether rideshare insurance is required probably does not depend on the stated limit	Is rideshare insurance required for Uber drivers in Texas with a $500,000 liability limit?
+t36-19	time_unit	remove_anchor	unusable: the question answers itself	How many keys does a standard 37-key melodica have?
+t32-15	number	remove	unsure: the nut guidance is probably the same for 1800 and 1200 calories	How many ounces of nuts are recommended per day on a 1200-calorie diet?
+t10-05	time_unit	remove	necessarily same: the default isolation level is the same for reads and writes	What is the default isolation level in SQL Server 2022 for write transactions?
+t24-01	time_unit	remove	unsure: a "junior" engineer with 10 years of experience is contradictory	What salary should I ask for as a junior software engineer with 10 years of experience in Austin?
+t26-10	time_unit	remove	unusable: asks about a 2027 model (the future)	What is the estimated annual fuel cost for a 2027 Hyundai Elantra?
+t27-01	time_unit	remove	unusable: a kitten does not weigh 20 pounds	How many times a day should I feed a 20-pound kitten Royal Canin food?
+t27-22	number	remove_anchor	unusable: incoherent ("monthly price of one bag")	What is the price of a 20-pound bag of cat litter from Arm & Hammer each month?
+t27-09	time_unit	remove_anchor	unusable: pet insurance has no 3-year policies	What is the cost of a 1-year pet insurance policy for a Beagle from Nationwide?
+t17-03	number	remove	necessarily same: the gift card exchange policy does not depend on the card's value	Can I exchange a $100 gift card from Best Buy for a different item after 45 days?
+t27-14	number	remove_anchor	unusable: incoherent ("monthly cost of one bag")	What is the monthly cost of a 40-pound bag of Blue Buffalo dog food in 2024?
+t01-23	time_unit	remove	necessarily same: the steaming time is the same for 1 or 2 pounds (cross-checked t01-23-43)	How many minutes should I steam 2 pounds of broccoli?
+t36-00	time_unit	remove_anchor	unusable: muddled (the treble range of an 88- vs 61-key piano)	How many keys does a standard 61-key piano have in the treble range?
+t27-07	time_unit	remove	necessarily same: the crate size does not depend on the trip length	What size crate does a 30-pound Corgi need for a 1-hour car trip?
+t05-18	time_unit	remove	unsure: ill-posed waiting period	Is a 72-hour waiting period required before maternity coverage starts on a short-term plan in Utah?
+t36-02	number	remove_anchor	unusable: the question answers itself	How many strings does a standard 5-string bass guitar have?
+t36-13	time_unit	remove_anchor	unusable: self-referential	How many hours does a typical 4-hour opera performance last including intermission?
+t30-11	number	remove	necessarily same: the best time to water does not depend on the garden's size	What is the best time of day to water a 40 foot vegetable garden in summer?
+t30-10	number	remove	necessarily same: the mulch depth does not depend on the number of bushes	How many inches of mulch should I spread around 2 rose bushes?
+t05-02	number	remove	necessarily same: burst-pipe coverage does not depend on the number of stories	Does State Farm cover water damage from a burst pipe in a 4-story home in Illinois?
+t16-25	time_unit	remove_anchor	unusable: unanswerable without a store	Is there a $5 handling fee on orders below $50 shipped to Canada?
+t33-13	number	remove_anchor	unusable: ill-posed (flash duration "at" a shutter speed)	What flash duration do I need to freeze a hummingbird's wings at 1/800 second?
+t01-02	time_unit	remove	necessarily same: the oven temperature does not depend on the cheesecake's size	What temperature should I set the oven to for baking a 12-inch cheesecake?
+t16-23	time_unit	remove_anchor	unusable: incoherent	What's the maximum quantity of 5 items per customer for a $25 sale item?
+t36-22	time_unit	remove_anchor	unusable: self-referential	How many minutes does a standard 30-minute vinyl LP hold per side?
+t36-15	number	remove_anchor	unusable: incoherent ("recommended wattage for a 50-watt amp")	What is the recommended wattage for a 100-watt guitar amp playing in a small club?
+t15-13	number	remove	necessarily same: password protection works the same for any page count	How do I password-protect a 100-page Word document?
+t15-01	time_unit	remove	necessarily same: summing works the same for 5 or 50 cells	Can Excel sum a column of 5 cells without a formula?
+t16-25	number	remove_anchor	unusable: unanswerable without a store	Is there a $10 handling fee on orders below $25 shipped to Canada?
+t08-08	time_unit	remove	necessarily same: reading in chunks works the same for any file size	How do I read a 5 MB CSV file in chunks with pandas 2.0?
+t07-23	number	remove	unsure: the renewal documents are probably the same regardless of timing	What documents do I need to bring to renew a passport in Vermont within 12 weeks?
+t27-14	paraphrase	remove_anchor	unusable: anchor is incoherent	How much per month is a 25-pound bag of Blue Buffalo dog food in 2024?
+t17-12	number	remove	necessarily same: the no-receipt return policy does not depend on the item price	Does Nordstrom Rack accept returns without a receipt for items under $150 after 90 days?
+t01-06	number	remove	necessarily same: the water-to-rice ratio does not depend on the amount of rice	What is the ratio of water to rice for 6 cups of jasmine rice?
+t38-13	time_unit	remove	necessarily same: the stated price is a meaningless qualifier	How many live channels does Sling TV Orange include for $35 per month in 2025?
+t03-02	time_unit	remove_anchor	unusable: Planet Fitness has no 12-week membership	How much does a 24 week membership at Planet Fitness cost?
+t18-25	time_unit	remove_anchor	unusable: incoherent	How many hours of classroom instruction are required to complete a 150-hour TEFL certification in 6 months?
+t17-25	number	remove	necessarily same: the refund method does not depend on the order amount	What is the refund method at Sephora for an online order paid with PayPal over $150?
+t05-16	time_unit	remove_anchor	unusable: incoherent ("deductible under a $250 comprehensive plan")	What is the deductible for windshield replacement under a $500 comprehensive plan in Minnesota?
+t02-22	number	remove	necessarily same: sodium guidance for hypertension does not depend on age (as cross-checked)	How many milligrams of sodium should a 30-year-old with hypertension limit per day?
+t29-05	time_unit	remove	necessarily same: the international wire fee does not depend on the amount	How much does it cost to wire $5,000 internationally from Wells Fargo in 2025?
+t21-17	number	remove	unusable: 500 THz light is not red	What is the wavelength of red light with a frequency of 500 terahertz in nanometers?
+t30-15	number	remove	necessarily same: the sun hours per plant do not depend on the number of plants	How many hours of direct sun do 12 zucchini plants need each day?
+t26-03	time_unit	remove	unusable: asks about a 2029 model (the future)	How much does it cost to replace the brake pads on a 2029 Honda Civic?
+t33-24	time_unit	remove_anchor	unusable: incoherent	How many images can I stack in focus stacking with a 3.2GB buffer limit?

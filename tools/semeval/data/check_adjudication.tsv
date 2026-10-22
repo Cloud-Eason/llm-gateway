@@ -1,0 +1,288 @@
+# Adjudication of every question the LLM well-formedness check flagged (check_cache/v3). Not blind: the reviewer knew each question was flagged.
+# keep = the flag is wrong (the question is fine); remove = the question names something that does not exist, rests on a false premise, or is incoherent/unanswerable.
+# anchor_id	key	action	issue flagged	question
+t00-15	entity	remove	nonexistent	Does the Yellowstone National Park shuttle run every 15 minutes in July?
+t01-08	time_unit	keep	false_premise	How long do I marinate 2 pounds of flank steak in the freezer?
+t01-12	entity	keep	false_premise	How many grams of sugar are in a 9-by-13-inch brownie pan?
+t01-13	entity	keep	false_premise	How long should I knead pizza dough for a 1-pound loaf?
+t01-15	entity	remove	false_premise	How many slices does a 10-inch calzone cut into?
+t02-07	entity	keep	false_premise	How much water should a 70 kg child drink per day in liters?
+t03-12	entity	keep	false_premise	What pace per mile should I run to finish a full marathon in 2 hours?
+t03-17	A	remove	unanswerable	How many hours before a marathon should I eat 3 hours pre-race?
+t03-17	p0	remove	unanswerable	3 hours pre-race, how many hours before a marathon should I eat?
+t03-17	p1	remove	unanswerable	Before a marathon, should I eat 3 hours pre-race for how many hours?
+t03-17	entity	remove	unanswerable	How many hours before a triathlon should I eat 3 hours pre-race?
+t03-17	time_unit	remove	unanswerable	How many hours before a marathon should I eat 4 hours pre-race?
+t03-17	number	remove	unanswerable	How many hours before a marathon should I eat 2 hours pre-race?
+t03-22	A	remove	unanswerable	How much should I stretch for 10 minutes after a 5 mile run?
+t03-22	p0	remove	unanswerable	After a 5 mile run, how much should I stretch for 10 minutes?
+t03-22	p1	remove	unanswerable	For 10 minutes after a 5 mile run, how much should I stretch?
+t03-22	entity	remove	unanswerable	How much should I stretch for 10 minutes after a 5 mile walk?
+t03-22	time_unit	remove	unanswerable	How much should I stretch for 20 minutes after a 5 mile run?
+t03-26	entity	remove	false_premise	How many volleyball games are in a set played to 6 games?
+t04-10	entity	keep	nonexistent	What is the 70/20/10 budget rule for someone earning $4,000 a month?
+t04-11	time_unit	keep	nonexistent	How much is the earned income tax credit for a family with 3 children in 2024?
+t04-18	entity	remove	nonexistent	What is the maximum Medicare benefit at full retirement age in 2024?
+t05-06	number	remove	false_premise	Can I add a 22-year-old teen driver to my Geico policy without raising my rate by more than 50%?
+t05-21	number	keep	false_premise	Does USAA offer gap insurance for a 7-year-old car loan in Virginia?
+t06-12	entity	remove	nonexistent	What is the 2024 income threshold for the additional Social Security tax for a single person?
+t08-00	number	remove	nonexistent	How do I convert a list to a tuple in Python 2.11?
+t08-03	time_unit	remove	false_premise	What does the walrus operator do in Python 3.7?
+t08-04	A	remove	false_premise	How many items can a Python 3.11 dictionary hold by default?
+t08-04	entity	remove	false_premise	How many items can a Python 3.10 dictionary hold by default?
+t08-04	time_unit	remove	false_premise	How many items can a Python 3.11 set hold by default?
+t08-06	entity	remove	nonexistent	How do I install the numpy library version 2.28 with pip?
+t08-10	entity	remove	nonexistent	How do I schedule a task every 5 minutes using Celery 3.10?
+t08-13	entity	remove	nonexistent	What is the size limit for an HTTP request body in Flask 0.100?
+t08-19	entity	remove	false_premise	What is the command to freeze poetry dependencies to a requirements.txt file in pip 23.0?
+t08-20	time_unit	remove	false_premise	How do I merge two dictionaries in Python 3.8 with the union operator?
+t08-21	A	keep	false_premise	What is the maximum integer value supported by Python 3.11 on a 64-bit system?
+t08-21	entity	keep	false_premise	What is the maximum integer value supported by Python 3.10 on a 64-bit system?
+t08-21	time_unit	keep	false_premise	What is the maximum integer value supported by Python 3.11 on a 32-bit system?
+t09-03	A	keep	nonexistent	What is the maximum number of parameters allowed in a Java method signature as of Java 17?
+t09-03	p0	keep	nonexistent	As of Java 17, what is the maximum number of parameters a Java method signature can have?
+t09-03	p1	keep	nonexistent	In a Java method signature as of Java 17, what is the maximum number of parameters allowed?
+t09-03	number	keep	nonexistent	What is the maximum number of parameters allowed in a Java method signature as of Java 21?
+t09-03	time_unit	keep	nonexistent	What is the maximum number of parameters allowed in a Java method signature as of Java 8?
+t09-04	A	keep	false_premise	How do I install Go 1.22 on Ubuntu 22.04 using the apt package manager?
+t09-04	p0	keep	false_premise	Using the apt package manager, how do I install Go 1.22 on Ubuntu 22.04?
+t09-04	p1	keep	false_premise	What are the steps to install Go 1.22 on Ubuntu 22.04 with the apt package manager?
+t09-04	time_unit	keep	false_premise	How do I install Go 1.20 on Ubuntu 22.04 using the apt package manager?
+t09-04	number	keep	false_premise	How do I install Go 1.21 on Ubuntu 22.04 using the apt package manager?
+t09-05	A	keep	unanswerable	What is the average latency of a Java Spring Boot endpoint that calls a database with 50 connections in the pool?
+t09-05	p0	keep	unanswerable	For a Java Spring Boot endpoint calling a database with 50 connections in the pool, what is the average latency?
+t09-05	p1	keep	unanswerable	What average latency should a Java Spring Boot endpoint expect when it calls a database with 50 connections in the pool?
+t09-05	number	keep	unanswerable	What is the average latency of a Java Spring Boot endpoint that calls a database with 5 connections in the pool?
+t09-05	entity	remove	false_premise	What is the average latency of a Go Spring Boot endpoint that calls a database with 50 connections in the pool?
+t09-09	entity	remove	nonexistent	How many threads does the Go virtual machine create by default on a 4-core CPU?
+t09-11	entity	remove	nonexistent	How do I run a Go 17 application in a Docker container with 2 GB of memory allocated?
+t09-12	time_unit	keep	nonexistent	What is the syntax for a generic method with 5 type parameters in Java 8?
+t09-13	A	keep	unanswerable	How long does it take to compile a Go project with 500 source files on a 4-core machine?
+t09-13	p0	keep	unanswerable	On a 4-core machine, how long does compiling a Go project with 500 source files take?
+t09-13	p1	keep	unanswerable	What is the compile time for a Go project with 500 source files on a 4-core machine?
+t09-13	entity	keep	unanswerable	How long does it take to compile a Java project with 500 source files on a 4-core machine?
+t09-13	number	keep	unanswerable	How long does it take to compile a Go project with 50 source files on a 4-core machine?
+t09-14	entity	remove	nonexistent	What is the default stack size in kilobytes for a new Go thread in JDK 17?
+t09-15	entity	remove	false_premise	How do I benchmark a Java function that processes 1000 items using the testing package?
+t09-16	entity	remove	nonexistent	What is the maximum number of active connections a Go HikariCP pool should have for 200 concurrent users?
+t09-17	entity	remove	false_premise	How do I schedule a Java task to run every 5 minutes using the time package?
+t09-18	entity	remove	nonexistent	What is the size in bytes of a Go char primitive on a 64-bit JVM?
+t09-20	entity	remove	nonexistent	What is the recommended number of threads for a Go ForkJoinPool on a machine with 12 cores?
+t09-21	entity	remove	nonexistent	How do I migrate a Java module from version 1.18 to 1.21 without breaking imports?
+t09-24	entity	remove	false_premise	What is the default garbage collector for a Go application running on JDK 11 with 8 GB of heap?
+t09-26	entity	remove	nonexistent	What is the memory footprint in megabytes of a minimal Java binary built with version 1.22?
+t10-02	entity	remove	nonexistent	How long does it take Cassandra 7 to build an index on 10 million documents?
+t10-03	entity	remove	nonexistent	What is the maximum size of a single Memcached 7 string value in megabytes?
+t10-04	entity	keep	nonexistent	How many replicas can a ScyllaDB 4.1 cluster support per data center?
+t10-05	entity	remove	nonexistent	What is the default isolation level in Oracle 2022 for read transactions?
+t10-07	entity	remove	nonexistent	How many columns can a DuckDB 3.45 table have by default?
+t10-07	time_unit	keep	false_premise	How many columns can a SQLite 3.45 table have by maximum?
+t10-09	entity	remove	nonexistent	How many shards can a single Couchbase 7 cluster hold across 3 data centers?
+t10-10	entity	remove	nonexistent	What is the maximum replication lag in seconds allowed by default in MariaDB 8.0 group replication?
+t10-11	entity	remove	nonexistent	How many concurrent connections does MySQL 16 support with 4 GB of RAM?
+t10-12	entity	remove	nonexistent	What is the default autovacuum interval in seconds for Greenplum 14 tables?
+t10-14	entity	remove	nonexistent	How many indexes can a single IBM Db2 23c table have by default?
+t10-15	entity	remove	nonexistent	What is the maximum transaction size in megabytes for DuckDB 3.45?
+t10-16	entity	remove	nonexistent	How long does a pg_dump of a 500 GB MySQL 15 database typically take in hours?
+t10-17	entity	remove	nonexistent	How many partitions can a single TimescaleDB 13 table have at most?
+t10-18	entity	remove	nonexistent	What is the default write concern timeout in milliseconds for Couchbase 6.0?
+t10-19	entity	remove	nonexistent	How many CPUs does Oracle 2022 Standard Edition support per instance?
+t10-20	entity	remove	nonexistent	What is the maximum key length in bytes for a MariaDB 8.0 InnoDB index?
+t10-22	entity	remove	nonexistent	How many read replicas can Amazon Aurora MySQL 15 have per cluster?
+t10-23	entity	remove	nonexistent	What is the default lock timeout in seconds for CockroachDB 12 transactions?
+t10-24	entity	remove	nonexistent	How many tables can a single DuckDB 3.40 database file contain at most?
+t10-25	entity	remove	nonexistent	What is the recommended RAM in gigabytes for a 100 GB Memcached 7 instance?
+t10-26	entity	remove	nonexistent	How many days does Amazon RDS retain automated backups by default for PostgreSQL 8.0?
+t11-07	A	remove	false_premise	What is the default TTL for a DNS record in Amazon Route 53 when it is 300 seconds?
+t11-07	p0	remove	false_premise	When the TTL is 300 seconds, what is the default TTL for a DNS record in Amazon Route 53?
+t11-07	p1	remove	false_premise	In Amazon Route 53, what TTL of 300 seconds is the default for a DNS record?
+t11-07	entity	remove	false_premise	What is the default TTL for a DNS record in Google Cloud DNS when it is 300 seconds?
+t11-07	time_unit	remove	false_premise	What is the default TTL for a DNS record in Amazon Route 53 when it is 600 seconds?
+t11-09	A	remove	false_premise	What is the maximum length of a Kubernetes label value, which is 63 characters?
+t11-09	p0	remove	false_premise	Which maximum length of 63 characters applies to a Kubernetes label value?
+t11-09	p1	remove	false_premise	A Kubernetes label value has what maximum length of 63 characters?
+t11-09	entity	remove	false_premise	What is the maximum length of a Kubernetes annotation value, which is 63 characters?
+t11-11	A	remove	false_premise	What is the default retention period for Docker container logs, set to 7 days?
+t11-11	p0	remove	false_premise	When the retention period is 7 days, what is the default for Docker container logs?
+t11-11	p1	remove	false_premise	Docker container logs have what default retention period of 7 days?
+t11-11	entity	remove	false_premise	What is the default retention period for Podman container logs, set to 7 days?
+t11-15	A	remove	false_premise	What is the maximum number of replicas per deployment in Kubernetes 1.27, set to 100?
+t11-15	p0	remove	false_premise	In Kubernetes 1.27, when set to 100, what is the maximum number of replicas per deployment?
+t11-15	p1	remove	false_premise	When replicas are set to 100, what maximum per deployment does Kubernetes 1.27 allow?
+t11-15	time_unit	remove	false_premise	What is the maximum number of replicas per deployment in Kubernetes 1.27, set to 1000?
+t11-15	number	remove	false_premise	What is the maximum number of replicas per deployment in Kubernetes 1.27, set to 200?
+t11-17	A	remove	false_premise	What is the default port for Prometheus, which is 9090, on a Linux host?
+t11-17	p0	remove	false_premise	Which default port of 9090 does Prometheus use on a Linux host?
+t11-17	p1	remove	false_premise	On a Linux host, what default port of 9090 is used by Prometheus?
+t11-17	entity	remove	false_premise	What is the default port for Grafana, which is 9090, on a Linux host?
+t11-25	A	remove	false_premise	What is the default connection timeout for HAProxy, set to 5 seconds, in version 2.8?
+t11-25	p0	remove	false_premise	In HAProxy 2.8, when set to 5 seconds, what is the default connection timeout?
+t11-25	p1	remove	false_premise	For HAProxy 2.8, what default connection timeout of 5 seconds applies?
+t11-25	entity	remove	false_premise	What is the default connection timeout for Envoy, set to 5 seconds, in version 2.8?
+t11-25	time_unit	remove	false_premise	What is the default connection timeout for HAProxy, set to 10 seconds, in version 2.8?
+t12-09	number	keep	false_premise	How many rounds does SHA-512 perform on each 1024-bit block?
+t12-13	A	remove	false_premise	How many times can a YubiKey 5 NFC be used before the battery dies?
+t12-13	p0	remove	false_premise	Before the battery dies, how many times can a YubiKey 5 NFC be used?
+t12-13	p1	remove	false_premise	What is the number of uses a YubiKey 5 NFC supports before its battery dies?
+t12-13	entity	remove	false_premise	How many times can a YubiKey 5 Nano be used before the battery dies?
+t12-13	time_unit	remove	false_premise	How many times can a YubiKey 5 NFC be used before the firmware expires?
+t12-15	entity	remove	false_premise	How many hours does a typical SOC 2 Type I audit observation period last?
+t12-27	entity	remove	false_premise	What is the maximum number of hosts a /24 subnet can have in IPv6?
+t14-00	entity	remove	nonexistent	What is the maximum RAM capacity of the Dell Xps 13 9520 laptop?
+t14-03	number	remove	nonexistent	How many CPU cores does the AMD Ryzen 9 7951x processor have?
+t14-04	entity	remove	nonexistent	What is the base clock speed of the Intel Core i7 13900k in gigahertz?
+t14-04	number	remove	nonexistent	What is the base clock speed of the Intel Core i9 13901k in gigahertz?
+t14-05	entity	remove	nonexistent	How much does the Corsair RM750x 850 watt power supply cost on Amazon?
+t14-06	entity	remove	nonexistent	What is the maximum resolution supported by the Acer Rog Swift 27 inch gaming monitor?
+t14-07	number	keep	nonexistent	How many USB ports does the Raspberry Pi 5 Model B have?
+t14-08	entity	remove	nonexistent	What is the price of the Logitech Mx Master 2 mouse at Best Buy?
+t14-08	number	keep	nonexistent	What is the price of the Logitech Mx Master 4 mouse at Best Buy?
+t14-09	number	remove	nonexistent	How many terabytes of storage does the PlayStation 6 console ship with?
+t14-10	number	remove	nonexistent	What is the warranty period for the EVGA Supernova 751 G6 power supply in years?
+t14-11	number	remove	nonexistent	How many megabits per second is the TP-Link Archer Ax74 router rated for?
+t14-13	number	remove	nonexistent	How many PCIe lanes does the AMD Threadripper 3991x CPU provide?
+t14-14	number	remove	nonexistent	What is the refresh rate of the LG Ultragear 27GN951 monitor in hertz?
+t14-16	number	remove	nonexistent	What is the maximum boost clock of the AMD Radeon RX 7901 XTX in megahertz?
+t14-17	number	remove	nonexistent	How many fan headers does the Gigabyte B651 Aorus Elite Ax motherboard have?
+t14-18	number	keep	nonexistent	What is the battery life of the Lenovo ThinkPad X1 Carbon Gen 12 in hours?
+t14-19	entity	keep	nonexistent	How many gigabytes of VRAM does the Nvidia RTX 4060 have?
+t14-21	number	remove	nonexistent	How much does the Intel Core i5 13601k cost at Micro Center?
+t14-22	number	remove	nonexistent	What is the power consumption of the Intel Core i7 13701k at stock settings in watts?
+t14-23	number	remove	nonexistent	How many dimm slots does the Asus Prime Z791-A motherboard have?
+t14-25	time_unit	remove	false_premise	How many hours does the Razer Blade 15 laptop last on two charges?
+t15-10	entity	keep	false_premise	What is the monthly price of Microsoft 365 Family for 1 user?
+t15-24	entity	remove	nonexistent	Does Microsoft 365 Business Starter include 30 GB of storage per user?
+t15-26	entity	remove	nonexistent	What is the maximum number of columns in a Google Sheets 2019 worksheet?
+t16-00	A	keep	unanswerable	What is the return window for Nike running shoes bought online at $120?
+t16-01	A	remove	unanswerable	How much does 2-day shipping cost on orders under $50?
+t16-02	A	remove	unanswerable	Can I return a $300 tablet within 30 days if the box is opened?
+t16-04	A	remove	unanswerable	What is the discount code for 15% off orders above $100 this weekend?
+t16-04	entity	remove	unanswerable	What is the discount code for 15% off orders above $100 at Target this weekend?
+t16-04	number	remove	unanswerable	What is the discount code for 20% off orders above $100 this weekend?
+t16-07	A	remove	nonexistent	What is the price of the 64GB iPhone 15 with a 24-month installment plan?
+t16-15	A	remove	unanswerable	What is the minimum order for free delivery from Instacart at $10?
+t16-15	p1	remove	unanswerable	For free delivery from Instacart, what's the minimum order amount of $10?
+t16-15	entity	remove	unanswerable	What is the minimum order for free delivery from DoorDash at $10?
+t16-15	time_unit	remove	unanswerable	What is the minimum order for free delivery from Instacart at $35?
+t17-18	entity	remove	false_premise	What is the warranty return window at Samsung for an iPhone 14 bought 20 days ago?
+t17-21	A	remove	nonexistent	What number do I call to reach a human at Sprint about a $75 overcharge from last month?
+t17-21	p0	remove	nonexistent	About a $75 overcharge from last month, what number reaches a human at Sprint?
+t17-21	p1	remove	nonexistent	Which phone number gets me a human at Sprint regarding a $75 overcharge from last month?
+t17-21	number	remove	nonexistent	What number do I call to reach a human at Sprint about a $200 overcharge from last month?
+t18-10	A	remove	unanswerable	What is the minimum word count for a 5000-word dissertation chapter due in April?
+t19-05	A	keep	unanswerable	What is the maximum number of hours allowed for the TOEFL iBT test?
+t19-05	entity	keep	unanswerable	What is the maximum number of hours allowed for the IELTS Academic test?
+t19-05	time_unit	keep	unanswerable	What is the maximum number of minutes allowed for the TOEFL iBT test?
+t19-12	A	remove	false_premise	How much time is allowed for the essay section on the SAT in 2025?
+t19-12	p0	remove	false_premise	In 2025, how much time does the SAT essay section allow?
+t19-12	p1	remove	false_premise	What is the time allowance for the essay section on the 2025 SAT?
+t19-12	time_unit	keep	false_premise	How much time is allowed for the essay section on the SAT in 2015?
+t19-12	number	keep	false_premise	How much time is allowed for the essay section on the SAT in 2016?
+t19-15	entity	remove	nonexistent	What is the fee for the AP Subject Tests in 2021 before they were discontinued?
+t19-23	entity	remove	unanswerable	What is the lowest possible score on the ACT and what percentile does a 1200 fall in for 2025?
+t19-24	A	keep	unanswerable	How many hours of prep are recommended before taking the MCAT for the first time?
+t19-24	p0	keep	unanswerable	Before a first attempt at the MCAT, how many hours of preparation are recommended?
+t19-24	p1	keep	unanswerable	What number of prep hours is recommended before someone takes the MCAT for the first time?
+t19-24	entity	keep	unanswerable	How many hours of prep are recommended before taking the LSAT for the first time?
+t19-24	time_unit	keep	unanswerable	How many hours of prep are recommended before taking the MCAT for the second time?
+t20-05	entity	remove	unanswerable	What is 15% of 200 dollars after tax?
+t20-08	entity	remove	unanswerable	What is the area of a square that is 7 feet long and 4 feet wide?
+t20-16	entity	remove	false_premise	If a loan of $5,000 has a 6% annual tax rate, how much tax is paid in one year?
+t21-03	entity	remove	false_premise	How fast does sound travel through a vacuum in kilometers per second?
+t21-04	entity	remove	false_premise	How long does it take for 500 grams of dry ice at 0 degrees Celsius to melt at room temperature?
+t21-06	entity	remove	false_premise	How many protons does a nitrogen atom with atomic mass 12 have?
+t21-12	entity	remove	false_premise	How many electrons are in the outer shell of a fluorine atom with atomic number 17?
+t21-12	time_unit	remove	false_premise	How many electrons are in the outer shell of a chlorine atom with atomic number 19?
+t21-17	entity	remove	false_premise	What is the wavelength of blue light with a frequency of 430 terahertz in nanometers?
+t21-18	entity	remove	false_premise	How many valence electrons does a sulfur atom with atomic number 8 have?
+t21-24	entity	remove	nonexistent	How many neutrons does a plutonium-235 nucleus with 92 protons contain?
+t22-01	entity	remove	nonexistent	In what year did the Moscow Wall fall, ending its 28-year existence?
+t22-02	entity	remove	false_premise	How many delegates signed the US Bill of Rights in 1787?
+t22-03	entity	remove	false_premise	How long was the Titanic's maiden voyage from Southampton to Boston in 1912?
+t22-04	entity	remove	false_premise	How many American colonies declared independence from France in 1776?
+t22-05	entity	remove	false_premise	What year did the Roman Empire split into two halves under Constantine?
+t22-06	entity	remove	false_premise	How many soldiers died at the Battle of Antietam over 3 days in 1863?
+t22-06	time_unit	remove	false_premise	How many soldiers died at the Battle of Gettysburg over 5 days in 1863?
+t22-07	entity	remove	false_premise	When did the Apollo 13 mission land on the Moon in July 1969?
+t22-07	time_unit	remove	false_premise	When did the Apollo 11 mission land on the Moon in August 1969?
+t22-08	entity	remove	false_premise	How many years did the Great Recession last after the 1929 stock market crash?
+t22-09	entity	remove	nonexistent	How many people were executed during the Boston witch trials in 1692?
+t22-09	time_unit	remove	false_premise	How many people were executed during the Salem witch trials in 1693?
+t22-10	entity	remove	false_premise	What was the population of the Byzantine Empire at its peak around 117 AD?
+t22-10	time_unit	keep	false_premise	What was the population of the Roman Empire at its peak around 217 AD?
+t22-11	entity	remove	false_premise	How many ships did the Spanish Armada send against Ireland in 1588?
+t22-11	time_unit	remove	false_premise	How many ships did the Spanish Armada send against England in 1688?
+t22-12	time_unit	remove	false_premise	How many terms did Franklin D. Roosevelt serve as US president before 1935?
+t22-13	entity	remove	false_premise	How many years did the Qing dynasty rule China before 1644?
+t22-14	entity	remove	false_premise	How many miles did Lewis and Clark travel on their expedition from 1804 to 1816?
+t22-15	entity	remove	nonexistent	How many days did the Berlin Missile Crisis last in October 1962?
+t22-15	time_unit	remove	false_premise	How many days did the Cuban Missile Crisis last in November 1962?
+t22-16	entity	remove	false_premise	How many people died in the 1906 Los Angeles earthquake?
+t22-16	time_unit	remove	false_premise	How many people died in the 1907 San Francisco earthquake?
+t22-17	entity	remove	false_premise	How many amendments does the US Bill of Rights have as of 1992?
+t22-17	time_unit	keep	false_premise	How many amendments does the US Constitution have as of 1982?
+t22-18	entity	keep	false_premise	How many years did the Vietnam War last for Australia from 1965 to 1973?
+t22-19	entity	remove	false_premise	What year was the Magna Carta signed by King Richard at Runnymede?
+t22-20	entity	remove	false_premise	How many astronauts walked on the Moon during the Gemini program from 1969 to 1972?
+t22-20	time_unit	keep	false_premise	How many astronauts walked on the Moon during the Apollo program from 1969 to 1975?
+t22-21	entity	remove	false_premise	How many wives did Henry VII have between 1509 and 1547?
+t22-21	time_unit	keep	false_premise	How many wives did Henry VIII have between 1509 and 1557?
+t22-22	entity	remove	false_premise	How many states were in the Confederate States in 1900?
+t22-23	entity	remove	false_premise	How many days did the Battle of Kursk last from 1942 to 1943?
+t22-24	time_unit	keep	false_premise	How many pyramids did the Egyptians build at Giza around 2600 BC?
+t22-25	time_unit	remove	false_premise	How many years did Prohibition last in the United States from 1920 to 1935?
+t22-26	entity	remove	false_premise	How many colonists died during the winter at Morristown in 1777?
+t23-16	entity	keep	false_premise	How many Great Lakes are there in Africa?
+t26-00	entity	remove	nonexistent	What is the 0 to 60 mph time for the 2024 Chevrolet Camaro GT?
+t26-01	entity	remove	nonexistent	How many miles per gallon does a 2022 Honda Camry get on the highway?
+t26-02	entity	keep	nonexistent	What is the towing capacity in pounds of the 2023 Chevrolet Silverado?
+t26-03	entity	remove	nonexistent	How much does it cost to replace the brake pads on a 2019 Toyota Civic?
+t26-05	entity	remove	nonexistent	How often should I change the oil in a 2020 Toyota Outback?
+t26-06	entity	remove	nonexistent	What is the horsepower of the 2023 Ford Corvette Stingray?
+t26-07	entity	remove	nonexistent	How many seats does a 2024 Toyota Odyssey have in the third row?
+t26-08	entity	remove	nonexistent	What is the monthly lease payment for a 2024 Audi 3 Series with $3,000 down?
+t26-09	entity	remove	nonexistent	How long does it take to charge a 2023 Chevrolet Leaf from 20% to 80%?
+t26-10	entity	remove	nonexistent	What is the estimated annual fuel cost for a 2022 Kia Elantra?
+t26-11	entity	remove	nonexistent	How many miles can a 2021 Honda RAV4 Hybrid go on a full tank?
+t26-12	entity	remove	nonexistent	What is the ground clearance in inches of the 2023 Ford Wrangler?
+t26-15	entity	remove	nonexistent	How many gallons does the fuel tank of a 2023 Nissan Tacoma hold?
+t26-16	entity	remove	nonexistent	What is the warranty coverage in years for the 2024 Hyundai Telluride?
+t26-17	entity	remove	nonexistent	How much does it cost to insure a 2023 Mazda Forester for a 25-year-old driver?
+t26-18	entity	remove	nonexistent	What is the cargo space in cubic feet behind the second row of a 2024 Toyota CR-V?
+t26-19	entity	remove	nonexistent	How many seconds does the 2023 Chevrolet Charger Hellcat take to reach 60 mph?
+t26-20	entity	remove	nonexistent	What is the resale value of a 2018 Honda Corolla after 5 years?
+t26-21	entity	remove	nonexistent	How many amps does a Level 2 charger deliver to a 2024 Chevrolet Mustang Mach-E?
+t26-22	entity	remove	nonexistent	What is the maximum payload in pounds of a 2022 Chevrolet Ranger?
+t26-23	entity	remove	nonexistent	How much does a set of 4 winter tires for a 2023 Subaru CX-5 cost?
+t26-25	entity	remove	nonexistent	How many kilowatts does the 2024 Nissan Bolt EUV DC fast charger output?
+t27-02	time_unit	keep	false_premise	What is the average lifespan of a French Bulldog kept indoors in a 1-bedroom apartment?
+t27-07	number	keep	false_premise	What size crate does a 60-pound Corgi need for a 4-hour car trip?
+t27-22	time_unit	remove	false_premise	What is the price of a 40-pound bag of cat litter from Arm & Hammer each month?
+t28-10	entity	keep	false_premise	How many inches of rain did New Orleans get during Hurricane Harvey in 2017?
+t28-10	number	remove	false_premise	How many inches of rain did Houston get during Hurricane Harvey in 2018?
+t28-16	time_unit	keep	false_premise	How many inches of snow did Boston get in the blizzard of January 2015?
+t28-16	number	remove	false_premise	How many inches of snow did Boston get in the blizzard of February 2016?
+t29-25	entity	keep	false_premise	How much does it cost per month to use Venmo with a Bank of America account in 2025?
+t30-20	entity	keep	false_premise	How many BTUs does a garage heater need for a 100 square foot greenhouse?
+t32-16	entity	keep	false_premise	How many calories does 1 pound of muscle equal?
+t35-04	A	keep	nonexistent	How many GB of RAM does the Nintendo Switch 2 have?
+t35-04	p0	keep	nonexistent	What amount of RAM in GB does the Nintendo Switch 2 have?
+t35-04	p1	keep	nonexistent	The Nintendo Switch 2 has how many GB of RAM?
+t35-04	time_unit	keep	nonexistent	How many GB of storage does the Nintendo Switch 2 have?
+t35-05	entity	remove	false_premise	What is the maximum resolution of the PlayStation 4 in 4K mode?
+t35-11	A	keep	nonexistent	How many controllers can connect to a single Nintendo Switch 2 at once?
+t35-11	p0	keep	nonexistent	At once, how many controllers can be connected to one Nintendo Switch 2?
+t35-11	p1	keep	nonexistent	What is the maximum number of controllers that can connect to a single Nintendo Switch 2 simultaneously?
+t35-11	time_unit	keep	nonexistent	How many controllers can connect to a single Nintendo Switch 2 in handheld mode?
+t35-17	entity	remove	nonexistent	How many hours is the average playtime of a single match in Rocket League 2?
+t35-19	A	remove	nonexistent	How many GB of VRAM does the Nintendo Switch 2 use for game loading?
+t35-19	p0	remove	nonexistent	For game loading, how many GB of VRAM does the Nintendo Switch 2 use?
+t35-19	p1	remove	nonexistent	What amount of VRAM in GB does the Nintendo Switch 2 use for loading games?
+t35-19	time_unit	remove	nonexistent	How many GB of RAM does the Nintendo Switch 2 use for game loading?
+t35-21	time_unit	remove	false_premise	How many hours does it take to complete the main story of Spider-Man 2 on PS4?
+t35-23	time_unit	keep	false_premise	How many hours of battery life does the PlayStation Portal offer while playing locally?
+t35-24	entity	remove	nonexistent	What is the frame rate in FPS of Super Smash Bros Melee on Nintendo Switch?
+t37-00	time_unit	keep	false_premise	What is the recommended bedtime for a 5-year-old toddler?
+t37-02	entity	keep	unanswerable	How many hours of sleep does a 2-year-old need each night at daycare?
+t37-09	entity	remove	false_premise	How many teeth should a 2-year-old have by the first birthday?
+t38-11	number	remove	false_premise	How many hours of 8K content does Netflix offer in the US in 2025?
