@@ -12,4 +12,5 @@ scrape_configs:
       - names: [gateway]
         type: A
         port: 8080
+        refresh_interval: 5s   # 默认 30s：网关比 Prometheus 晚启动或扩缩容时，最多 30s 才被发现
     metrics_path: /metrics
