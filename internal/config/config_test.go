@@ -142,22 +142,29 @@ func fallbackWarnings(cfg *config.Config) []string {
 	return out
 }
 
-func TestSkipLanguages(t *testing.T) {
+func TestSemanticLanguages(t *testing.T) {
 	cfg, err := config.Load(writeConfig(t, baseYAML))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := *cfg.Cache.Embedding.SkipLanguages; len(got) != 1 || got[0] != "zh" {
-		t.Errorf("default skip_languages = %v, want [zh]", got)
+	if got := *cfg.Cache.Embedding.SemanticLanguages; len(got) != 1 || got[0] != "en" {
+		t.Errorf("default semantic_languages = %v, want [en]", got)
 	}
-	cfg, err = config.Load(writeConfig(t, baseYAML+"cache:\n  embedding:\n    skip_languages: []\n"))
+	cfg, err = config.Load(writeConfig(t, baseYAML+"cache:\n  embedding:\n    semantic_languages: [en, zh]\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := *cfg.Cache.Embedding.SkipLanguages; len(got) != 0 {
-		t.Errorf("explicit [] = %v, want empty (every language allowed)", got)
+	if got := *cfg.Cache.Embedding.SemanticLanguages; len(got) != 2 {
+		t.Errorf("semantic_languages = %v, want [en zh]", got)
 	}
-	if _, err := config.Load(writeConfig(t, baseYAML+"cache:\n  embedding:\n    skip_languages: [ja]\n")); err == nil {
+	cfg, err = config.Load(writeConfig(t, baseYAML+"cache:\n  embedding:\n    semantic_languages: []\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *cfg.Cache.Embedding.SemanticLanguages; len(got) != 0 {
+		t.Errorf("explicit [] = %v, want empty (no language uses the semantic cache)", got)
+	}
+	if _, err := config.Load(writeConfig(t, baseYAML+"cache:\n  embedding:\n    semantic_languages: [ja]\n")); err == nil {
 		t.Error("an undetected language must be rejected")
 	}
 }

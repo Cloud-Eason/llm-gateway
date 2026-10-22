@@ -61,9 +61,10 @@ type EmbeddingConfig struct {
 	Timeout time.Duration `koanf:"timeout"`
 	Dim     int           `koanf:"dim"`
 	Prefix  string        `koanf:"prefix"` // prepended to every input; "query: " for E5 models
-	// SkipLanguages: queries in these languages use the exact cache only (DESIGN.md §16.9). Default ["zh"]: with
-	// multilingual-e5-small no threshold kept Chinese false hits under 1% (§16.10). Set [] to allow every language.
-	SkipLanguages *[]string `koanf:"skip_languages"`
+	// SemanticLanguages: only queries in these languages (en, zh) may use the semantic cache; every other language uses the
+	// exact cache only (DESIGN.md §16.9). Default ["en"]: the only language for which the evaluation found a safe threshold
+	// (§16.10); a language that was not evaluated cannot be shown safe either.
+	SemanticLanguages *[]string `koanf:"semantic_languages"`
 }
 
 // ModelCacheConfig is an alias's cache policy.
@@ -376,8 +377,8 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Cache.Redis.OpTimeout, 50*time.Millisecond)
 	setDefault(&c.Cache.Embedding.Timeout, 150*time.Millisecond)
 	setDefault(&c.Cache.Embedding.Dim, 384)
-	if c.Cache.Embedding.SkipLanguages == nil {
-		c.Cache.Embedding.SkipLanguages = &[]string{"zh"}
+	if c.Cache.Embedding.SemanticLanguages == nil {
+		c.Cache.Embedding.SemanticLanguages = &[]string{"en"}
 	}
 	setDefault(&c.Cache.WriteQueue, 1000)
 	for i := range c.Models {
@@ -540,10 +541,10 @@ func (c *Config) Validate() error {
 	if rl.Instances < 1 || rl.RPMBurstRatio <= 0 || rl.TPMBurstRatio <= 0 || rl.MaxDebtRatio < 0 || rl.DefaultMaxTokens < 1 {
 		errs = append(errs, errors.New("ratelimit: instances, burst ratios and default_max_tokens must be positive, max_debt_ratio non-negative"))
 	}
-	if sl := c.Cache.Embedding.SkipLanguages; sl != nil {
+	if sl := c.Cache.Embedding.SemanticLanguages; sl != nil {
 		for _, l := range *sl {
-			if l != "zh" {
-				errs = append(errs, fmt.Errorf("cache.embedding.skip_languages: only \"zh\" is detected, got %q", l))
+			if l != "en" && l != "zh" {
+				errs = append(errs, fmt.Errorf("cache.embedding.semantic_languages: only \"en\" and \"zh\" are detected, got %q", l))
 			}
 		}
 	}

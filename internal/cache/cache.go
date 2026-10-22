@@ -24,10 +24,10 @@ type Options struct {
 	Index        *Index
 	Embedder     Embedder
 	EmbedTimeout time.Duration
-	// SkipLanguages lists languages (see Language) whose queries use the exact cache only: neither looked up in nor written to
-	// the semantic index.
-	SkipLanguages []string
-	QueueSize     int
+	// SemanticLanguages lists the languages (see Language) whose queries may use the semantic cache; queries in any other
+	// language use the exact cache only (neither looked up in nor written to the semantic index). nil: every language.
+	SemanticLanguages []string
+	QueueSize         int
 	Metrics       *observability.Metrics
 	Logger        *slog.Logger
 }
@@ -39,7 +39,7 @@ type Cache struct {
 	index    *Index
 	embedder Embedder
 	embedTO  time.Duration
-	skipLang map[string]bool
+	langs    map[string]bool // nil: every language
 	group    *Group
 	m        *observability.Metrics
 	log      *slog.Logger
@@ -60,9 +60,12 @@ func New(opts Options) *Cache {
 	}
 	c := &Cache{store: opts.Store, versions: opts.Versions, index: opts.Index, embedder: opts.Embedder,
 		embedTO: opts.EmbedTimeout, group: NewGroup(), m: opts.Metrics, log: opts.Logger,
-		writes: make(chan writeJob, opts.QueueSize), skipLang: map[string]bool{}}
-	for _, l := range opts.SkipLanguages {
-		c.skipLang[l] = true
+		writes: make(chan writeJob, opts.QueueSize)}
+	if opts.SemanticLanguages != nil {
+		c.langs = map[string]bool{}
+		for _, l := range opts.SemanticLanguages {
+			c.langs[l] = true
+		}
 	}
 	for i := 0; i < 2; i++ {
 		c.wg.Add(1)
@@ -114,7 +117,7 @@ func (c *Cache) Get(ctx context.Context, l Lookup) (*Hit, []float32) {
 	if !l.Decision.Semantic || !c.Semantic() || l.Material.Query == "" {
 		return nil, nil
 	}
-	if c.skipLang[Language(l.Material.Query)] {
+	if !c.languageAllowed(l.Material.Query) {
 		c.m.CacheLookups.WithLabelValues(LayerSemantic, "skipped_language").Inc()
 		return nil, nil
 	}
@@ -172,6 +175,10 @@ func (c *Cache) exact(ctx context.Context, key, current, layer string) *Hit {
 	return &Hit{Entry: e, Resp: resp, Layer: layer}
 }
 
+func (c *Cache) languageAllowed(query string) bool {
+	return c.langs == nil || c.langs[Language(query)]
+}
+
 // embed computes the embedding under a short timeout; on timeout or error it returns nil (skip the semantic cache without affecting the request).
 func (c *Cache) embed(ctx context.Context, text string) []float32 {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.embedTO)
@@ -225,7 +232,7 @@ func (c *Cache) writer() {
 			c.m.CacheWriteDropped.WithLabelValues(LayerExact).Inc()
 			continue
 		}
-		if !l.Decision.Semantic || !c.Semantic() || l.Material.Query == "" || c.skipLang[Language(l.Material.Query)] {
+		if !l.Decision.Semantic || !c.Semantic() || l.Material.Query == "" || !c.languageAllowed(l.Material.Query) {
 			continue
 		}
 		vec := job.vec

@@ -60,7 +60,7 @@ type fixtureOpts struct {
 	primary, backup provider.Provider
 	embedder        cache.Embedder
 	semantic        cache.SemanticMode
-	skipLanguages   []string
+	semanticLangs   []string
 	timeouts        router.Timeouts
 	tenant          string
 }
@@ -72,7 +72,7 @@ func newCacheFixture(t *testing.T, o fixtureOpts) *cacheFixture {
 	t.Cleanup(func() { _ = resp2.Close() })
 	m := observability.NewMetrics()
 	opts := cache.Options{Store: cache.NewStore(rdb, prefix, time.Second), Versions: cache.NewVersions(rdb, prefix, time.Second, m),
-		Metrics: m, EmbedTimeout: 100 * time.Millisecond, SkipLanguages: o.skipLanguages}
+		Metrics: m, EmbedTimeout: 100 * time.Millisecond, SemanticLanguages: o.semanticLangs}
 	if o.embedder != nil {
 		opts.Index, opts.Embedder = cache.NewIndex(resp2, prefix, 4, time.Second), o.embedder
 	}
@@ -417,18 +417,19 @@ func TestSemanticCache(t *testing.T) {
 	}
 }
 
-// Chinese queries skip the semantic cache when zh is in SkipLanguages (DESIGN.md §16.9): no embedding, no semantic document,
-// only the exact cache; English queries on the same alias still hit semantically.
-func TestSemanticCacheSkipsLanguages(t *testing.T) {
+// Only languages in SemanticLanguages use the semantic cache (DESIGN.md §16.9): a Chinese or Spanish query gets no
+// embedding and no semantic document, only the exact cache; English queries on the same alias still hit semantically.
+func TestSemanticCacheLanguages(t *testing.T) {
 	emb := &fakeEmbedder{vecs: map[string][]float32{
-		"北京到上海多远":                           {1, 0, 0, 0},
-		"上海离北京有多远":                          {0.99, 0.14, 0, 0},
-		"How far is Beijing from Shanghai?": {0, 0, 1, 0},
-		"How far is Shanghai from Beijing?": {0, 0, 0.99, 0.14},
+		"北京到上海多远":                                 {1, 0, 0, 0},
+		"上海离北京有多远":                                {0.99, 0.14, 0, 0},
+		"¿Qué distancia hay de Pekín a Shanghái?": {1, 0, 0, 0},
+		"How far is Beijing from Shanghai?":       {0, 0, 1, 0},
+		"How far is Shanghai from Beijing?":       {0, 0, 0.99, 0.14},
 	}}
 	var calls atomic.Int64
 	f := newCacheFixture(t, fixtureOpts{primary: countingUnary(&calls, func() *openai.ChatCompletionResponse { return upstreamResp("about 1200 km", "stop", "") }, 0),
-		embedder: emb, semantic: cache.SemanticOn, skipLanguages: []string{cache.LangZH}})
+		embedder: emb, semantic: cache.SemanticOn, semanticLangs: []string{cache.LangEN}})
 	q := func(text string) string {
 		return `{"model":"test-model","temperature":0,"messages":[{"role":"user","content":"` + text + `"}]}`
 	}
@@ -440,11 +441,14 @@ func TestSemanticCacheSkipsLanguages(t *testing.T) {
 	if rec := f.do(q("北京到上海多远")); rec.Header().Get(cache.HeaderCache) != "HIT-EXACT" {
 		t.Fatalf("Chinese repeat: %s, want HIT-EXACT (the exact cache still applies)", rec.Header().Get(cache.HeaderCache))
 	}
-	if n := emb.calls.Load(); n != 0 {
-		t.Fatalf("embedding calls for Chinese queries = %d, want 0", n)
+	if rec := f.do(q("¿Qué distancia hay de Pekín a Shanghái?")); rec.Header().Get(cache.HeaderCache) != "MISS" {
+		t.Fatalf("Spanish query: %s, want MISS (not an evaluated language)", rec.Header().Get(cache.HeaderCache))
 	}
-	if got := testutil.ToFloat64(f.m.CacheLookups.WithLabelValues("semantic", "skipped_language")); got != 2 {
-		t.Fatalf("semantic skipped_language = %v, want 2", got)
+	if n := emb.calls.Load(); n != 0 {
+		t.Fatalf("embedding calls for non-English queries = %d, want 0", n)
+	}
+	if got := testutil.ToFloat64(f.m.CacheLookups.WithLabelValues("semantic", "skipped_language")); got != 3 {
+		t.Fatalf("semantic skipped_language = %v, want 3", got)
 	}
 
 	f.do(q("How far is Beijing from Shanghai?"))
@@ -453,6 +457,6 @@ func TestSemanticCacheSkipsLanguages(t *testing.T) {
 		t.Fatalf("English paraphrase: %s, want HIT-SEMANTIC", rec.Header().Get(cache.HeaderCache))
 	}
 	if keys, _ := f.rdb.Keys(context.Background(), f.prefix+"sc:*").Result(); len(keys) != 1 {
-		t.Fatalf("semantic documents = %d, want 1 (Chinese queries are never indexed)", len(keys))
+		t.Fatalf("semantic documents = %d, want 1 (only the English query is indexed)", len(keys))
 	}
 }

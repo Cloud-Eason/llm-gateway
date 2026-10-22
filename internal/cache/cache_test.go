@@ -253,12 +253,19 @@ func TestSingleflight(t *testing.T) {
 
 func TestLanguage(t *testing.T) {
 	for text, want := range map[string]string{
-		"北京到上海多远":                           cache.LangZH,
-		"如何用 Python 读取 CSV 文件":              cache.LangZH, // 7 Han characters, 2 words
-		"What does 你好 mean?":                "",           // 2 Han characters, 3 words
-		"How far is Beijing from Shanghai?": "",
-		"":                                  "",
-		"12345 + 678":                       "",
+		"北京到上海多远":                                              cache.LangZH,
+		"如何用 Python 读取 CSV 文件":                                 cache.LangZH, // 7 Han characters, 2 words
+		"How far is Beijing from Shanghai?":                    cache.LangEN,
+		"How do I add a 4 GB swap file on a Debian 12 server?": cache.LangEN, // one strong word, five weak ones
+		"What’s the best way to learn Go?":                     cache.LangEN, // curly apostrophe
+		"What does 你好 mean?":                                   "",           // Han characters are not ASCII letters: not recognized as English, the safe side
+		"¿Cuál es la distancia entre Madrid y Barcelona?":      "",           // non-ASCII letter
+		"Como funciona o Python?":                              "",           // Portuguese, ASCII only, no English word
+		"Was ist der beste Weg, um Go zu lernen?":              "",           // German "was", "um": weak or unknown
+		"東京から大阪までの距離は？":                                        cache.LangZH, // kanji outnumber Latin words: errs towards Chinese
+		"서울에서 부산까지 얼마나 걸리나요?":                                  "",
+		"Convert 45 miles per hour to kilometers per hour.":    "", // no strong word: loses the semantic cache, the safe side
+		"": "",
 	} {
 		if got := cache.Language(text); got != want {
 			t.Errorf("Language(%q) = %q, want %q", text, got, want)
