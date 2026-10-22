@@ -256,6 +256,9 @@ func writeRegenReport(path string, reports []RegenReport, u Usage, droppedAnchor
 	fmt.Fprintf(&b, "# Hard-negative regeneration report\n\n- Generated: %s\n", time.Now().UTC().Format(time.RFC3339))
 	b.WriteString("- Why: the first LLM review found label error rates above the 10% limit for these categories (`human_check.md`); prompt `regenPrompt` in `tools/semeval/gen/regen.go`\n")
 	fmt.Fprintf(&b, "- API usage: %d requests, %d prompt tokens (%d cache hits), %d completion tokens\n", u.Requests, u.PromptTokens, u.CacheHitTokens, u.CompletionTokens)
+	b.WriteString("- Raw responses are committed in `regen_cache/`; rerunning with them reproduces this dataset without calling the API (API usage above is 0 for cached topics)\n")
+	b.WriteString("- The model's two short answers (anchor and negative) are used only to filter out negatives whose answer does not change and as an audit trail; " +
+		"they do not guarantee that a label is correct. Label correctness rests on the blind LLM review and the human spot check (`human_check.md`).\n")
 	fmt.Fprintf(&b, "- Anchors dropped because no hard negative was left: %d\n\n", droppedAnchors)
 	b.WriteString("| Category | Anchors | Returned null | Dropped by rules | Kept (tune / test) | Drop reasons |\n|---|---:|---:|---:|---|---|\n")
 	for _, r := range reports {

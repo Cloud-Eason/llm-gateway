@@ -5,4 +5,3 @@
 __pycache__/
 # Public evaluation datasets are fetched at evaluation time, never committed (see tools/semeval/fetch).
 tools/semeval/data/public/
-tools/semeval/data/regen_cache/

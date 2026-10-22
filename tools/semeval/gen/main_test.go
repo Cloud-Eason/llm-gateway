@@ -42,7 +42,7 @@ func TestValidate(t *testing.T) {
 		},
 		{Text: "How long is the train ride from Boston to New York?", Paraphrases: []string{"x y z w"}},
 	}}
-	r, out := validate(in)
+	r, out := validate(in, map[string]bool{})
 	if len(out) != 1 || r.DroppedAnchor["duplicate"] != 1 {
 		t.Fatalf("kept %d anchors, report %+v", len(out), r)
 	}

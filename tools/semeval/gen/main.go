@@ -8,6 +8,7 @@
 //	set -a; source .env; set +a
 //	go run ./tools/semeval/gen -out tools/semeval/data               # generate anchors.jsonl + report + review sample
 //	go run ./tools/semeval/gen -out tools/semeval/data -topics 1     # pilot run on the first topic (cost check)
+//	go run ./tools/semeval/gen -out tools/semeval/data -append       # add anchors for topics not yet in anchors.jsonl
 //	go run ./tools/semeval/gen -out tools/semeval/data -sample 200   # only rewrite the review sample
 //	go run ./tools/semeval/gen -out tools/semeval/data -regen number,time_unit   # regenerate the hard negatives of some categories
 //
@@ -49,6 +50,9 @@ var Topics = []string{
 	"office software", "online shopping", "returns and customer service", "education and studying", "standardized tests",
 	"math and unit conversion", "physics and chemistry", "history", "geography", "careers and job hunting",
 	"renting and buying a home", "cars", "pets", "weather and climate", "banking",
+	// Added with -append after the regeneration left the test set short of 1,000 hard negatives.
+	"gardening", "home repair and DIY", "nutrition and diet", "photography and cameras", "cloud computing",
+	"video games and consoles", "music and instruments", "parenting and childcare", "streaming services and subscriptions", "energy bills and utilities",
 }
 
 const anchorPrompt = `You are building an English evaluation dataset for a semantic cache. A semantic cache treats questions with the same meaning as the same question and returns the cached answer.
@@ -151,7 +155,8 @@ func (c *client) chat(prompt string) ([]byte, error) {
 func main() {
 	out := flag.String("out", "tools/semeval/data", "output directory")
 	perTopic := flag.Int("anchors", 26, "anchors per topic")
-	nTopics := flag.Int("topics", len(Topics), "use only the first n topics (pilot runs)")
+	nTopics := flag.Int("topics", 30, "use only the first n topics (pilot runs); the first run used 30")
+	appendNew := flag.Bool("append", false, "generate only topics missing from anchors.jsonl and append them")
 	sample := flag.Int("sample", 0, "only (re)write the human review sample of this many pairs")
 	regen := flag.String("regen", "", "comma-separated categories whose hard negatives are regenerated for the existing anchors")
 	concurrency := flag.Int("concurrency", 6, "parallel requests")
@@ -192,6 +197,18 @@ func main() {
 	}
 
 	topics := Topics[:min(*nTopics, len(Topics))]
+	var existing []Anchor
+	if *appendNew {
+		var err error
+		if existing, err = readAnchors(filepath.Join(*out, "anchors.jsonl")); err != nil {
+			fail(err)
+		}
+		have := map[string]bool{}
+		for _, a := range existing {
+			have[a.Topic] = true
+		}
+		topics = slices.DeleteFunc(slices.Clone(Topics), func(t string) bool { return have[t] })
+	}
 	var (
 		mu      sync.Mutex
 		anchors = map[string][]Anchor{}
@@ -206,7 +223,16 @@ func main() {
 		go func(topic string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			raw, err := c.chat(fmt.Sprintf(anchorPrompt, topic, *perTopic, catList.String()))
+			// Raw responses are kept (and committed) so the dataset can be rebuilt without the API.
+			// The first 30 topics predate this cache; their output is preserved in anchors.jsonl itself.
+			cache := filepath.Join(*out, "gen_cache", "anchors-"+topicID(topic)+".json")
+			raw, err := os.ReadFile(cache)
+			if err != nil {
+				if raw, err = c.chat(fmt.Sprintf(anchorPrompt, topic, *perTopic, catList.String())); err == nil {
+					_ = os.MkdirAll(filepath.Dir(cache), 0o755)
+					err = os.WriteFile(cache, raw, 0o644)
+				}
+			}
 			var parsed struct {
 				Items []Anchor `json:"items"`
 			}
@@ -226,16 +252,31 @@ func main() {
 	}
 	wg.Wait()
 
-	report, final := validate(anchors)
+	seen := map[string]bool{}
+	for _, a := range existing {
+		for _, q := range questions(a) {
+			seen[norm(q)] = true
+		}
+	}
+	report, final := validate(anchors, seen)
 	report.Failed, report.Usage, report.PerTopic = failed, c.usage, *perTopic
-	if err := writeJSONL(filepath.Join(*out, "anchors.jsonl"), final); err != nil {
+	if len(failed) > 0 && *appendNew {
+		fail(fmt.Errorf("%d failed requests, nothing appended: %s", len(failed), strings.Join(failed, "; ")))
+	}
+	reportName := "generation_report.md"
+	if *appendNew {
+		reportName = "generation_report_append.md"
+	}
+	if err := writeJSONL(filepath.Join(*out, "anchors.jsonl"), append(existing, final...)); err != nil {
 		fail(err)
 	}
-	if err := writeReport(filepath.Join(*out, "generation_report.md"), report); err != nil {
+	if err := writeReport(filepath.Join(*out, reportName), report); err != nil {
 		fail(err)
 	}
-	if err := writeSample(filepath.Join(*out, "review_sample.md"), final, 200, nil); err != nil {
-		fail(err)
+	if !*appendNew {
+		if err := writeSample(filepath.Join(*out, "review_sample.md"), final, 200, nil); err != nil {
+			fail(err)
+		}
 	}
 	fmt.Fprintf(os.Stderr, "anchors=%d failed requests=%d usage=%+v\n", len(final), len(failed), c.usage)
 }
@@ -327,10 +368,10 @@ func norm(s string) string {
 // minHardJaccard: below this, the "hard" negative differs from the anchor in more than its key element.
 const minHardJaccard = 0.5
 
-func validate(byTopic map[string][]Anchor) (Report, []Anchor) {
+// seen holds the normalized questions already in the dataset (append mode); it is extended in place.
+func validate(byTopic map[string][]Anchor, seen map[string]bool) (Report, []Anchor) {
 	r := Report{DroppedAnchor: map[string]int{}, DroppedParaphrase: map[string]int{}, DroppedNegative: map[string]int{},
 		ByCategory: map[string]map[string]int{"tune": {}, "test": {}}, Paraphrases: map[string]int{}}
-	seen := map[string]bool{}
 	var out []Anchor
 	for _, topic := range sortedKeys(byTopic) {
 		n := 0
