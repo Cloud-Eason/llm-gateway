@@ -67,6 +67,7 @@ func main() {
 	flag.StringVar(&langs, "langs", "en,zh", "languages to evaluate")
 	flag.StringVar(&sizes, "sizes", "1000,5000,20000", "retrieval index sizes")
 	flag.StringVar(&c.out, "out", "tools/semeval/results", "where the report is written")
+	flag.Float64Var(&sweepStep, "step", sweepStep, "threshold grid step")
 	flag.Parse()
 	c.langs = strings.Split(langs, ",")
 	for _, s := range strings.Split(sizes, ",") {
@@ -500,12 +501,15 @@ func (r rate) String() string {
 	return fmt.Sprintf("%.1f%% [%.1f, %.1f] (%d/%d)", 100*r.P(), 100*lo, 100*hi, r.K, r.N)
 }
 
-// thresholds swept: 0.500 to 0.995 in steps of 0.0025 (wider than DESIGN's 0.70–0.99, because E5
-// similarities are compressed towards the top).
+// sweepStep is the threshold grid step (-step).
+var sweepStep = 0.001
+
+// thresholds swept: 0.500 to 0.999 (wider than DESIGN's first 0.70–0.99, because E5 similarities are
+// compressed towards the top).
 func thresholds() []float64 {
 	var ts []float64
-	for i := 0; i <= 198; i++ {
-		ts = append(ts, math.Round((0.5+0.0025*float64(i))*10000)/10000)
+	for i := 0; 0.5+sweepStep*float64(i) <= 0.999+1e-9; i++ {
+		ts = append(ts, math.Round((0.5+sweepStep*float64(i))*1e5)/1e5)
 	}
 	return ts
 }
@@ -526,6 +530,7 @@ type pairwiseResult struct {
 	TestHit   rate
 	TestFalse rate
 	ByCat     map[string]rate // test false-hit rate per hard-negative category (self-built)
+	Test      []scored        // for the curves
 }
 
 const maxFalse = 0.01
@@ -561,7 +566,7 @@ func pairwiseAll(pairs []Pair, emb *embedder) []pairwiseResult {
 		if len(tune) == 0 {
 			continue
 		}
-		r := pairwiseResult{Name: set.name, ByCat: map[string]rate{}}
+		r := pairwiseResult{Name: set.name, ByCat: map[string]rate{}, Test: test}
 		r.Threshold, r.Feasible = pickPairwise(tune)
 		r.TuneHit, r.TuneFalse = pairRates(tune, r.Threshold)
 		r.TestHit, r.TestFalse = pairRates(test, r.Threshold)
@@ -599,7 +604,7 @@ func pairRates(ss []scored, t float64) (hit, falseHit rate) {
 
 // pickPairwise returns the threshold with the highest hit rate whose false-hit rate is ≤ 1%.
 func pickPairwise(tune []scored) (float64, bool) {
-	best, bestHit, ok := 0.995, -1.0, false
+	best, bestHit, ok := 0.999, -1.0, false
 	for _, t := range thresholds() {
 		hit, fh := pairRates(tune, t)
 		if fh.P() <= maxFalse && hit.P() > bestHit {
@@ -848,7 +853,7 @@ func ratesAt(qs []query, t float64) retrievalRates {
 
 // pickRetrieval returns the threshold with the highest correct-hit rate whose bad-hit rate is ≤ 1%.
 func pickRetrieval(qs []query) (float64, bool) {
-	best, bestHit, ok := 0.995, -1.0, false
+	best, bestHit, ok := 0.999, -1.0, false
 	for _, t := range thresholds() {
 		r := ratesAt(qs, t)
 		if r.Bad.P() <= maxFalse && r.Correct.P() > bestHit {
@@ -884,7 +889,8 @@ func (r *report) write() error {
 	fmt.Fprintf(&b, "# Semantic cache threshold evaluation: %s\n\n", r.cfg.model)
 	fmt.Fprintf(&b, "- Generated: %s by `tools/semeval/eval`\n- Embeddings: %s\n", time.Now().UTC().Format(time.RFC3339), r.info)
 	b.WriteString("- Threshold rule: highest hit rate with a false-hit rate ≤ 1% (pairwise), or with (wrong + false hits) / all queries ≤ 1% (retrieval); chosen on the tune split, reported on the test split. Intervals are Wilson 95%.\n")
-	b.WriteString("- Thresholds swept from 0.500 to 0.995 in steps of 0.0025.\n\n")
+	fmt.Fprintf(&b, "- Thresholds swept from 0.500 to 0.999 in steps of %g.\n", sweepStep)
+	fmt.Fprintf(&b, "- Curves (test split): `%s_pairwise.svg`, `%s_retrieval.svg`; numbers in `%s_curves.csv`.\n\n", name, name, name)
 
 	b.WriteString("## Data\n\nPairs whose two texts are identical after normalization are dropped (they score 1.0 with any model).\n\n")
 	b.WriteString("| Source | Language | Split | Paraphrase pairs | Hard-negative pairs | Identical pairs dropped |\n|---|---|---|---:|---:|---:|\n")
@@ -1001,6 +1007,9 @@ func (r *report) write() error {
 	if err := os.MkdirAll(r.cfg.out, 0o755); err != nil {
 		return err
 	}
+	if err := r.writeCurves(name); err != nil {
+		return err
+	}
 	return os.WriteFile(filepath.Join(r.cfg.out, name+".md"), []byte(b.String()), 0o644)
 }
 
@@ -1008,22 +1017,24 @@ func (r *report) write() error {
 // hand. The file quotes public data, so it stays in the git-ignored public directory.
 func (r *report) writeWrongHits() error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Wrong hits for inspection (%s)\n\nFor each source, test split at its largest index size: paraphrase queries whose top-1 is another entry, at the source's tune threshold.\n", r.cfg.model)
-	best := map[string]retrievalResult{}
+	fmt.Fprintf(&b, "# Wrong hits for inspection (%s)\n\nTest split: paraphrase queries whose top-1 is another entry, at the source's tune threshold. QQP: every wrong hit at every index size (for the audit); other sources: the first 25 at the largest size.\n", r.cfg.model)
+	largest := map[string]int{}
 	for _, x := range r.retrieval {
-		if x.Split == "test" && x.Size > best[x.Source].Size {
-			best[x.Source] = x
+		if x.Split == "test" && x.Size > largest[x.Source] {
+			largest[x.Source] = x.Size
 		}
 	}
-	for _, src := range sortedKeys(best) {
-		x := best[src]
-		t, _ := pickRetrieval(r.find(src, "tune", x.Size))
-		fmt.Fprintf(&b, "\n## %s (index %d, threshold %.4f)\n\n", src, x.Size, t)
+	for _, x := range r.retrieval {
+		if x.Split != "test" || (x.Source != "qqp" && x.Size != largest[x.Source]) {
+			continue
+		}
+		t, _ := pickRetrieval(r.find(x.Source, "tune", x.Size))
+		fmt.Fprintf(&b, "\n## %s (index %d, threshold %.4f)\n\n", x.Source, x.Size, t)
 		n := 0
 		for _, q := range x.Queries {
-			if q.Positive && q.Top >= 0 && q.Top != q.Anchor && q.Sim >= t && n < 25 {
+			if q.Positive && q.Top >= 0 && q.Top != q.Anchor && q.Sim >= t && (x.Source == "qqp" || n < 25) {
 				n++
-				fmt.Fprintf(&b, "- %.4f\n  - query: %s\n  - expected: %s\n  - got: %s\n", q.Sim, q.B, x.Entries[q.Anchor], x.Entries[q.Top])
+				fmt.Fprintf(&b, "- %s-%d-%02d %.4f\n  - query: %s\n  - expected: %s\n  - got: %s\n", x.Source, x.Size, n, q.Sim, q.B, x.Entries[q.Anchor], x.Entries[q.Top])
 			}
 		}
 	}
