@@ -1,4 +1,4 @@
-# LLM Gateway 设计文档（v0.4，已确认）
+# LLM Gateway 设计文档（v0.5，已确认）
 
 > 本文档是写代码之前的设计基线：整体架构、核心接口、数据模型、关键设计取舍。
 > 确认后各 Phase 按此实现；实现中如有偏离，回到这里更新。
@@ -421,6 +421,8 @@ CREATE TABLE batch_items (
 
 ### 5.3 熔断器（自研）
 
+> Phase 4 的完整设计见 §14.3；与本节不一致之处以 §14 为准。
+
 - 粒度：provider + 上游模型。**状态在每个实例本地**，不放 Redis。理由：(1) 熔断是“我观察到的下游健康度”，每个实例独立判断是业界通行做法（gobreaker、resilience4j、Envoy outlier detection 都是本地的）；(2) 共享状态意味着每次上游调用都多一次 Redis 往返，且 Redis 故障会和熔断逻辑耦合。代价：N 个实例各自需要累积足够样本才会打开，可以接受。
 - 滑动窗口：**基于时间的环形桶**（如 10 个 × 1s），每桶记录 total / failures / slow；O(1) 更新，读窗口时求和。
 - 打开条件：窗口内请求数 ≥ `min_requests`（避免 2 个请求失败 1 个就 50% 熔断）且（失败率 ≥ `failure_rate` 或 慢调用比例 ≥ `slow_call_rate`）。
@@ -429,6 +431,8 @@ CREATE TABLE batch_items (
 - 与 **sony/gobreaker** 对比：gobreaker 使用固定间隔内的计数（`Interval` 到期清零）+ 用户自定义 `ReadyToTrip(counts)`，没有慢调用概念，没有真正的滑动窗口（间隔边界计数突然归零）。本实现更接近 **resilience4j**：滑动窗口 + 失败率 + 慢调用率 + 最小请求数。generation 机制与 gobreaker 相同。
 
 ### 5.4 重试与 Fallback 编排
+
+> Phase 4 的完整设计见 §14（与本节不一致之处以 §14 为准，例如：超时不在同一目标上重试、直接 fallback；增加重试预算与能力匹配）。
 
 ```
 for candidate in alias.chain:                     # 跨 provider：fallback
@@ -1063,7 +1067,7 @@ models:
 - 官方默认**开启**思考模式。网关增加**目标级默认参数** `models[].targets[].params`：调用该目标时只补客户端没有传的顶层字段，**客户端显式传入时不覆盖**（包括对未知字段显式传 `null`）；`model`、`messages`、`stream`、`stream_options` 为保留字段，配置校验时拒绝。
   - `chat-default`：DeepSeek 目标注入 `thinking: {type: disabled}`；
   - `chat-reasoning`（新增）：注入 `thinking: {type: enabled}`，并单独设置 `max_output_tokens: 32768`、`default_max_tokens: 16384`。
-  - **为什么挂在目标上而不是别名上**：`thinking` 是 DeepSeek 专有参数，挂在别名上会被 fallback 带到 OpenAI，导致 400（未知参数）。挂在目标上只在调用 DeepSeek 时注入。客户端自己传入的厂商专有参数仍然会原样转发，fallback 时的处理见 §14.4。
+  - **为什么挂在目标上而不是别名上**：`thinking` 是 DeepSeek 专有参数，挂在别名上会被 fallback 带到 OpenAI，导致 400（未知参数）。挂在目标上只在调用 DeepSeek 时注入。客户端自己传入的厂商专有参数仍然会原样转发，fallback 时的处理见 §14.5。
 - 别名级 `default_max_tokens` 覆盖全局默认值（请求没带 max_tokens 时的预扣输出上限）。
 
 ### 13.1 思考模式的影响（实测，2026-10-22，deepseek-flash）
@@ -1088,3 +1092,162 @@ models:
 - **prompt 的固定开销**：思考模式下 b ≈ +22：DeepSeek 实际的固定开销约为 4 + 26 = 30 个 token，而公式按 7 估算，估算偏低约 23 个 token。**仍然不加固定开销**：思考请求的预扣量至少是 prompt + 16384，22 个 token 不到 0.2%，对账会修正；为一个厂商的一种模式在公式里加特例不值得。
 - **对账偏差**：有 usage 时对账用真实值，推理 token 已包含在内，没有偏差。流中途断开时按“prompt 估算 + 已转发 chunk 数”估算，推理 chunk 也被计数，估算方法同样适用。
 - **其他**：`chat-default` 默认关闭思考，避免普通对话在不知情的情况下支付推理 token、并且回答变慢；需要推理的调用方显式选择 `chat-reasoning`，或在请求里传 `thinking`。
+
+## 14. Phase 4 详细设计：Key 池、熔断、重试与 Fallback（v0.5，已确认）
+
+### 14.1 编排总览（`internal/router`）
+
+```
+Execute(req):                                     # 用户侧限流（§11）在此之前完成，只预扣一次
+  deadline = now + route 总超时                     # 所有尝试、退避、fallback 共享
+  for target in route.Targets:
+      if 请求需要的能力 ⊄ target.capabilities: 记录 skip(capability); continue      # §14.5
+      if breaker[target].Allow() 拒绝:            记录 skip(circuit_open); continue
+      retries = 0
+      loop:
+          key = keypool.Pick(target.provider, 排除本请求已失败的 key)   # 全部冷却 → skip(no_key)，换下一个 target
+          lease = upstreamGuard.Acquire(...)       # 上游速率 + 并发（§11.7）；打满 → skip(capacity)
+          result = call(target, key, 剩余预算)
+          lease.Release(本次尝试的实际用量)        # 每次尝试单独对账、立即归还并发名额
+          keypool.Report(key, result)               # 429/401/402 → 冷却该 key
+          breaker.Record(result)                    # 计入失败的种类见 §14.3
+          if 成功（流式：拿到首个 chunk）: return
+          if key 级错误 and 本请求换 key 次数 < 2: 换 key 重发（不退避、不计入重试次数与重试预算）; continue
+          if !可重试(result) or retries ≥ 1 or 重试预算不足 or 剩余预算不够: break
+          retries++; sleep(full_jitter(retries))
+  return 503（全部不可用，Retry-After = 最早的冷却/熔断恢复时间）或 504（预算耗尽）
+```
+
+- handler 只调用 `router.Execute`，不感知重试与 fallback；`resilience` 包只提供与业务无关的熔断器、退避、重试预算原语。
+- **流式的提交点**（Phase 1）不变：只有在向客户端写出首个 chunk 之前才能重试或 fallback；之后的失败以 SSE error 事件结束。
+
+### 14.2 Key 池
+
+**剩余额度的数据来源（实测）**：
+- DeepSeek 的响应**没有任何限流相关的响应头**（2026-10-22 实测，只有 `x-ds-trace-id` 等）；余额接口 `GET /user/balance` 返回的是**金额**（`total_balance` 等）和 `is_available`，不是速率额度。
+- OpenAI 在每个响应里返回 `x-ratelimit-remaining-requests/tokens`，但只有调用之后才知道，两次调用之间的值是旧的；也没有可用的余额 API。
+- 网关自己的上游令牌桶（Phase 3，Redis）知道“按配置的额度，我们还剩多少”，但它反映的是**配置值**，不是上游的真实剩余。
+
+**结论：不做“按剩余额度加权”，采用平滑加权轮询（SWRR，权重来自配置）+ 冷却**。原因：主力上游 DeepSeek 根本拿不到剩余速率额度；OpenAI 的头部数据是滞后的，按它加权会在多实例间来回震荡（所有实例同时看到同一个 key 剩余多，同时涌向它）；而“额度不够”这件事已经由两层机制覆盖——上游令牌桶在调用前挡住超出配置额度的请求，上游真的返回 429 时由冷却兜底。余额接口只用于**告警**（Phase 5：DeepSeek `is_available=false` 或余额低于阈值时告警），不参与选择。
+
+**冷却**（状态存 Redis，多实例共享；Redis 不可用时退化为进程内冷却）：
+
+| 上游响应 | 含义 | 冷却 |
+|---|---|---|
+| 429 | 速率限制 | **短冷却**：有 `Retry-After` 用它，否则 1s；**连续 429 指数增加**：1s、2s、4s … 上限 60s。成功一次后连续计数清零 |
+| 402 / insufficient_quota | 余额耗尽 | **长冷却 30min** + 告警（充值后最多 30min 自动恢复，或通过 Admin 接口手动解除） |
+| 401 / 403 | key 无效或被吊销 | **长冷却 1h** + 告警。不永久停用：冷却结束后的第一个请求就是探测，key 恢复后自动生效，不需要人工记得去解除 |
+
+- **全部 key 冷却时视为 provider 不可用**，直接 fallback（§8 决策 4），不重试、不计入熔断失败，`Retry-After` 取最早结束的冷却。
+- 401/402/429 是 **key 级**问题，**不计入熔断器**：一个 key 被限流不代表 provider 不健康，计入会让一个耗尽的 key 把整个 provider 熔断。
+- **“换 key”与“重试”是两回事**：
+  - key 级错误（401 / 402 / 429）说明的是**这个 key** 的问题，冷却该 key 后，**在同一 provider 内换一个 key 立即重发**（不退避）。
+  - 换 key **不计入**“每个目标最多重试 1 次”，**不消耗**重试预算——重试预算是为了防止上游故障时放大流量，而换 key 时上游本身是健康的。
+  - 但**每个请求最多换 2 次 key**：所有 key 都被 429 时（例如整个账号被限流），无上限地换 key 会把一个请求放大成 N 个上游请求，反而加重上游压力。换满 2 次后按普通失败处理（可以 fallback 到其他 provider）。
+  - **401 冷却到期后的探测**就是一个普通用户请求：如果 key 仍然无效，按上面的规则透明地换到其他 key 重发，**用户请求不会因为探测失败而失败**；该 key 重新进入 1h 冷却。
+  - `Pick` 排除本请求已经失败过的 key；其余重试（5xx、连接错误）也优先换 key。
+- 配置：`providers[].keys: [{id, secret, weight}]`；保留 `api_keys` 简写（id 为 `0`、`1`…，权重 1）。key 的 `id` 出现在日志、指标和 Redis key 里，secret 不出现。
+- 指标：`llm_upstream_key_cooldowns_total{provider, reason=rate_limited|quota|auth}`、`llm_upstream_keys_available{provider}`（gauge）。
+
+### 14.3 熔断器（`internal/resilience`，自研）
+
+- **粒度**：provider + 上游模型（即一个 target）。状态**每个实例本地**，理由见 §5.3。
+- **窗口**：基于时间的滑动窗口，10 个 1s 的桶组成环形数组（`window: 10s`），每个桶记录 total / failures / slow，O(1) 更新，读取时对未过期的桶求和。相比“按请求数”的窗口，时间窗口在低流量时不会拿几分钟前的旧结果做判断。
+- **打开条件**：窗口内请求数 ≥ `min_requests`（默认 20），且 失败率 ≥ 50% **或** 慢调用率 ≥ 80%。最小请求数避免“2 个请求失败 1 个就熔断”。
+- **慢调用**：
+  - **流式按 TTFT 判断**：TTFT > `slow_call_ttft`（默认 10s）即为慢调用。流的总时长取决于输出长度，不能反映上游健康度。
+  - **非流式**：上游生成完才返回响应头，耗时同样取决于输出长度，默认**不做**慢调用判断（`slow_call_unary: 0`），只看失败率；需要时可按目标单独配置阈值。
+- **打开 → 半开**：`open_duration`（默认 15s）后进入半开，最多放行 `half_open_probes`（默认 3）个并发探测请求；**全部成功**才关闭（清空窗口），**任一失败**立即重新打开。半开期间超出探测名额的请求按“打开”处理（直接 fallback）。
+- **流式请求的结果在首个 chunk 时上报**（成功 + TTFT），释放半开的探测名额，而不是等整个流结束：否则一个持续几分钟的流会一直占着探测名额。
+  - 首个 chunk 之后的**流中途失败**，再向滑动窗口**追加一次失败**：只计入失败率统计（这次调用在窗口里同时有一次成功和一次失败，略微高估了总数，但中途失败本身就是上游不健康的信号）；**不影响半开状态的探测逻辑**——探测在首个 chunk 时已经判定成功，追加的失败不会让半开重新打开。
+- **只有非流式流量的模型**（或某个 target 上只有非流式请求），由于非流式默认不做慢调用判断，熔断器**只根据错误和超时**（`Timeout` 计入失败）判断。
+- **generation**：每次状态切换 generation +1，`Allow` 时记下 generation，上报时不一致就丢弃——避免“打开之前发出的慢请求在半开期间返回”污染探测结果。
+- **计入失败**：`Server`（5xx 及流中 error 事件）、`Timeout`（连接/TTFT/空闲/总超时）、`Connection`、`Protocol`（响应无法解析）。
+- **不计入**：`RateLimited`、`Quota`、`Auth`（key 级，交给 Key 池）、`BadRequest`（请求本身的问题，换哪个上游都一样）、`Canceled`（客户端断开）。
+- 指标：`llm_circuit_breaker_state{provider, model}`（0 closed / 1 half_open / 2 open），状态切换时打日志。
+
+**与 sony/gobreaker 的对比**：
+
+| | sony/gobreaker | 本实现 |
+|---|---|---|
+| 统计窗口 | Closed 状态下按 `Interval` 周期**整体清零**的计数（翻滚窗口），清零瞬间之前的失败全部丢失 | 10 × 1s 环形桶的**滑动窗口**，平滑淘汰 |
+| 打开条件 | 用户自定义 `ReadyToTrip(counts)`，常见写法是连续失败 N 次 | 失败率 + **慢调用率** + 最小请求数（接近 resilience4j） |
+| 慢调用 | 不支持 | 支持，流式按 TTFT |
+| 半开 | `MaxRequests` 个请求，连续成功 `MaxRequests` 次后关闭 | 相同语义（`half_open_probes`） |
+| 结果归属 | generation 机制 | 相同（借鉴自 gobreaker） |
+| 失败分类 | `IsSuccessful(err)` 回调 | 按 `UpstreamError.Kind` 显式分类 |
+
+不直接用 gobreaker 的原因：需要慢调用（尤其是按 TTFT）和滑动窗口；自己实现约 200 行，可以完整讲清楚每个状态转换。
+
+### 14.4 重试
+
+- **只在首个 chunk 之前重试**（非流式请求没有部分输出，任何可重试错误都可以重试）。
+- **可在同一 target 上重试**（消耗重试次数与预算）：`Server`（5xx）、`Connection`（连接被拒绝、连接被重置、流在首个 chunk 前被截断）——这类错误通常是瞬时的，换一个连接（和 key）重发有很大概率成功。
+- **不在同一 target 上重试，直接 fallback**：`Timeout`（连接/TTFT 超时）——上游慢，原地重试大概率还是慢，还会耗尽共享的超时预算。
+- **换 key 重发**（不算重试，见 §14.2）：`RateLimited`、`Quota`、`Auth`。
+- **不重试也不 fallback**：`BadRequest`（请求本身的问题）、`Canceled`（客户端已断开）。
+- **退避**：指数退避 + **full jitter**：`sleep = rand(0, min(cap, base × 2^attempt))`，base 100ms、cap 2s；每个 target 最多 2 次尝试（即重试 1 次）。full jitter 让多个客户端/实例的重试在时间上分散开，不会同步撞向刚恢复的上游。
+- **共享总超时预算**：整个请求（所有尝试、退避、fallback）共享一个截止时间（别名的总超时）；每次尝试的超时 = min(目标的总超时, 剩余预算)；剩余预算不够一次退避 + 一次 TTFT 时不再重试。预算耗尽返回 504。
+- **重试预算（防重试风暴）**：每个 target 一个本地令牌桶式的预算——每个**原始请求**存入 0.1 个令牌，每次**重试**取出 1 个，另有每秒 `min_retries_per_sec`（默认 5）的保底（低流量时也能重试）。效果：上游大面积故障时，重试流量最多是正常流量的 **10%**，而不是“每个请求都重试一次”把负载翻倍。思路同 Finagle 的 RetryBudget / gRPC 的 retry throttling。fallback 到另一个 target 不消耗重试预算（它去的是另一个上游）。
+- **重试可能导致重复计费**：超时或连接中断时，上游可能已经处理（并计费）了第一次请求，只是响应没有回来；LLM 生成不是幂等的，没有办法确认。网关的处理：
+  - 用户侧 TPM/配额按**最终成功那次**的 usage 对账，失败的尝试不向用户计费（失败是网关/上游的问题）；
+  - 上游侧令牌桶按 §11.4 的规则对每次尝试单独对账（超时的尝试保留 prompt 估算）；
+  - Phase 7 的计量事件记录每次尝试（`attempts` 字段），失败尝试的估算成本单独汇总，财务对账时用来解释“上游账单 > 计量汇总”的差额；
+  - 重试次数上限（每 target 1 次）和重试预算（10%）同时限制了这部分成本。
+
+### 14.5 Fallback
+
+- **能力匹配**：target 配置 `capabilities`（如 `[tools, json_schema, vision, reasoning]`），请求的需求从请求体推导：`tools`/`tool_choice` → `tools`；`response_format.type = json_schema` → `json_schema`（`json_object` 视为 `json_mode`）；消息中有 `image_url` → `vision`。
+  - 不具备所需能力的 target **跳过**，不尝试（尝试也只会得到 400 或语义错误的回答）。记为 `skip(capability)`。
+  - **别名下没有任何 target 支持**所需能力：返回 **400** `model_capability_unsupported`，message 列出缺少的能力——这是请求与别名的不匹配，重试没有意义。这个判断只看配置，在编排开始前完成。
+  - **有支持的 target，但暂时不可用**（熔断打开、key 全部冷却、上游容量打满）：返回 **503** + `Retry-After`（取这些 target 中最早的恢复时间：熔断的剩余打开时间、最早结束的冷却），因为稍后重试是可能成功的。
+  - 主目标满足、fallback 目标不满足：主目标失败后跳过该 fallback 目标；`x-gateway-attempts` 中能看到 `skip(capability)`。
+  - **客户端自带的厂商专有参数**（如 `thinking`）原样转发给每个 target。fallback 到不认识它的厂商可能得到 400；为此 target 可配置 `drop_params: [thinking]`，在调用该 target 前删掉这些字段。目标级的 `params`（§13）本来就只注入给本目标。
+- **与 Phase 3 限流的衔接**：
+  - **用户侧**：预扣只在进入编排之前做一次（别名级），fallback 不重新预扣；最终按成功那次尝试的 usage 对账（失败尝试不向用户计费，见 §14.4）。
+  - **上游侧**：每次尝试对**本次的 target + key** 单独 `Acquire`，尝试结束（无论成败）**立即** `Release` 并按本次实际用量对账，然后才退避或切换——退避期间不占着并发名额，切换 provider 后旧上游的令牌和名额已经归还。
+  - 某个 target 上游容量打满（`Acquire` 超时）：记为 `skip(capacity)`，直接 fallback，不在本 target 等待剩余预算。
+- **响应头与指标**：
+  - `X-Gateway-Provider` / `X-Gateway-Upstream-Model`：最终服务的目标；
+  - `X-Gateway-Fallback: 1`（发生了 fallback 时）；
+  - `X-Gateway-Attempts`：每次尝试与跳过的记录，如 `deepseek/deepseek-flash#k0:502,deepseek/deepseek-flash#k1:timeout,openai/gpt-4o-mini:skip(capability)`；只含 key id，不含 secret；
+  - `llm_fallback_total{from, to}`（provider 名），`llm_upstream_attempts_total{provider, model, outcome}`。
+
+### 14.6 配置
+
+```yaml
+providers:
+  - name: deepseek
+    keys:
+      - { id: k0, secret: "${DEEPSEEK_API_KEY:-}", weight: 1 }
+    cooldown: { rate_limited_base: 1s, rate_limited_max: 60s, quota: 30m, auth: 1h }
+resilience:
+  retry: { max_attempts: 2, base: 100ms, cap: 2s, budget_ratio: 0.1, min_retries_per_sec: 5 }
+  breaker: { window: 10s, buckets: 10, min_requests: 20, failure_rate: 0.5,
+             slow_call_ttft: 10s, slow_call_unary: 0s, slow_call_rate: 0.8,
+             open_duration: 15s, half_open_probes: 3 }
+models:
+  - name: chat-default
+    targets:
+      - { provider: deepseek, model: deepseek-flash, capabilities: [tools, json_mode], params: {...} }
+      - { provider: openai, model: gpt-4o-mini, capabilities: [tools, json_mode, json_schema, vision], drop_params: [thinking] }
+```
+
+### 14.7 测试
+
+- **时钟可注入**：熔断器的窗口与开闭、冷却的过期与指数增长、重试预算的补充都通过注入的 `Now` 驱动，单元测试不 sleep。
+- **单元测试**：熔断器状态机（最小请求数、失败率、慢调用率、半开探测名额、全部成功才关闭、generation 丢弃旧结果、不计入失败的错误种类）；SWRR 分布；冷却时长与连续 429 的指数增长；full jitter 的取值范围；重试预算上限；能力匹配与 `drop_params`。
+- **编排测试**（`internal/router`，两个 mockllm 实例作为主/备上游，用 `internal/mockllm.Server` 直接起 httptest 服务器，通过 `SetConfig` 在运行时注入故障）：
+  1. 主上游 **50% 错误**：断言最终成功率 ≥ 99%、发生了 fallback、主上游收到的总请求数 ≤ 原始请求数 × (1 + 10%) + 保底（重试预算生效）。
+  2. 主上游 **100% 错误**：熔断器在 `min_requests` 之后打开，之后的请求**不再到达**主上游（主上游请求计数停止增长），全部由备用上游服务；`open_duration` 之后只有 `half_open_probes` 个探测到达主上游；恢复正常后关闭。
+  3. 主上游 **50% 挂起（超时）**：TTFT 超时后不在主上游重试、直接 fallback；总耗时不超过别名的总超时预算。
+  4. **429 与换 key**：两个 key 中一个持续返回 429 → 该 key 冷却、请求透明地转到另一个 key 成功，不消耗重试预算、熔断器不打开；三个 key 全部返回 429 → 每个请求最多发出 3 次（1 + 换 2 次 key）上游请求，然后 fallback。
+  4b. **401 探测失败**：冷却到期的 401 key 被选中、仍然返回 401 → 透明换到另一个 key，用户请求成功，该 key 重新冷却 1h。
+  4c. **能力**：没有任何 target 支持 → 400；唯一支持的 target 熔断打开 → 503 + Retry-After。
+  5. **流式**：首个 chunk 之前失败 → fallback 成功；首个 chunk 之后失败 → SSE error 事件，不 fallback。
+  6. **上游名额**：每次尝试结束后上游并发名额立即归还（退避期间可以被其他请求使用）。
+- **端到端**：smoke 增加“mockllm 注入 100% 错误后，请求由备用上游服务、响应头含 `X-Gateway-Fallback: 1`”；compose 增加第二个 mock 上游 `mockllm-b`。k6 的故障注入压测在 Phase 8。
+
+### 14.8 交付与提交
+
+`internal/resilience`（熔断器、退避、重试预算）、`internal/provider` 的 Key 池、`internal/router` 的编排、handler 改为调用编排、配置、指标、compose 第二个 mock；按模块分几次提交，最后打 tag `phase-4`。
