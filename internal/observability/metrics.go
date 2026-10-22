@@ -29,13 +29,15 @@ type Metrics struct {
 	Tokens          *prometheus.CounterVec   // llm_tokens_total{model, provider, type}
 
 	// 以下指标由后续阶段埋点。
-	CostUSD              *prometheus.CounterVec // llm_cost_usd_total{model, tenant}（Phase 7）
-	CacheHits            *prometheus.CounterVec // llm_cache_hits_total{layer}（Phase 6）
-	RateLimitRejections  *prometheus.CounterVec // llm_ratelimit_rejections_total{dimension}（Phase 3）
-	RateLimitDegraded    prometheus.Gauge       // llm_ratelimit_degraded：1 表示 Redis 不可用、限流已降级（Phase 3）
-	CircuitBreakerState  *prometheus.GaugeVec   // llm_circuit_breaker_state{provider, model}，0=closed 1=half_open 2=open（Phase 4）
-	Fallbacks            *prometheus.CounterVec // llm_fallback_total{from, to}（Phase 4）
-	UpstreamKeyCooldowns *prometheus.CounterVec // llm_upstream_key_cooldowns_total{provider, reason}（Phase 4）
+	CostUSD              *prometheus.CounterVec   // llm_cost_usd_total{model, tenant}（Phase 7）
+	CacheHits            *prometheus.CounterVec   // llm_cache_hits_total{layer}（Phase 6）
+	RateLimitRejections  *prometheus.CounterVec   // llm_ratelimit_rejections_total{dimension}（Phase 3）
+	RateLimitDegraded    prometheus.Gauge         // llm_ratelimit_degraded：1 表示 Redis 不可用、限流已降级（Phase 3）
+	RedisOpDuration      *prometheus.HistogramVec // gateway_redis_op_duration_seconds{op}（Phase 3）
+	RedisBreakerState    prometheus.Gauge         // gateway_redis_breaker_state：0=closed 1=open（Phase 3）
+	CircuitBreakerState  *prometheus.GaugeVec     // llm_circuit_breaker_state{provider, model}，0=closed 1=half_open 2=open（Phase 4）
+	Fallbacks            *prometheus.CounterVec   // llm_fallback_total{from, to}（Phase 4）
+	UpstreamKeyCooldowns *prometheus.CounterVec   // llm_upstream_key_cooldowns_total{provider, reason}（Phase 4）
 
 	Inflight prometheus.Gauge // gateway_inflight_requests
 
@@ -80,6 +82,11 @@ func NewMetrics() *Metrics {
 			"dimension"),
 		RateLimitDegraded: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "llm_ratelimit_degraded", Help: "1 when Redis is unavailable and rate limiting runs in its degraded mode.",
+		})).(prometheus.Gauge),
+		RedisOpDuration: f.histogram("gateway_redis_op_duration_seconds", "Latency of rate limiter Redis operations, including failures and timeouts.",
+			[]float64{0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.1}, "op"),
+		RedisBreakerState: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "gateway_redis_breaker_state", Help: "Rate limiter Redis short-circuit state: 0=closed, 1=open (requests bypass Redis).",
 		})).(prometheus.Gauge),
 		CircuitBreakerState: f.gauge("llm_circuit_breaker_state", "Circuit breaker state: 0=closed, 1=half_open, 2=open.",
 			"provider", "model"),

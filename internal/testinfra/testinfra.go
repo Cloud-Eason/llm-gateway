@@ -136,7 +136,7 @@ func (e *Env) NewStore(t testing.TB) *store.Store {
 // NewRedis 返回 Redis 客户端和当前测试独有的 key 前缀；测试结束时删除该前缀下的所有 key。
 func (e *Env) NewRedis(t testing.TB) (*redis.Client, string) {
 	t.Helper()
-	rdb := redis.NewClient(&redis.Options{Addr: e.RedisAddr})
+	rdb := redis.NewClient(&redis.Options{Addr: e.RedisAddr, ContextTimeoutEnabled: true})
 	prefix := "test:" + randomSuffix() + ":"
 	t.Cleanup(func() {
 		ctx := context.Background()

@@ -32,6 +32,21 @@ auth:
   l2_ttl: 5m                 # Redis
   negative_ttl: 10s          # 无效 key 的负缓存（L1 和 L2）
 
+# 分布式限流，见 docs/DESIGN.md §11
+ratelimit:
+  instances: 1               # 网关实例数 N（应配置为最大实例数）：local 降级与上游并发许可按 1/N 分摊
+  rpm_burst_ratio: 1.0       # 桶容量 = 限额 × ratio
+  tpm_burst_ratio: 1.0
+  max_debt_ratio: 1.0        # 欠账下限 = -桶容量 × ratio
+  default_max_tokens: 4096   # 请求没带 max_tokens 时预扣 min(模型 max_output_tokens, 此值)
+  on_redis_error: local      # local | open | closed
+  quota_on_redis_error: open # open | closed
+  redis_breaker: { failures: 5, open_for: 5s }
+  settle_timeout: 1s
+
+upstream:
+  acquire_timeout: 2s        # 上游限流/并发许可打满时最多等待，超时返回 503
+
 log:
   level: info
   format: json               # 本地调试可用 text
@@ -42,6 +57,7 @@ providers:
     base_url: ${MOCK_BASE_URL:-http://localhost:9000/v1}
     api_keys: ["mock-key"]
     timeouts: { connect: 2s, ttft: 10s, idle: 10s, total: 120s }
+    limits: { rpm: 0, tpm: 0, max_concurrency: 1000 }   # 0 = 不限
 
   # 模型名与 base_url 以各家官方文档为准。
   - name: deepseek
@@ -49,6 +65,7 @@ providers:
     base_url: https://api.deepseek.com/v1
     api_keys: ["${DEEPSEEK_API_KEY:-}"]
     timeouts: { connect: 3s, ttft: 30s, idle: 30s, total: 300s }
+    limits: { rpm: 60, tpm: 200000, max_concurrency: 10 }   # 冒烟测试用的保守值；以 DeepSeek 实际给的额度为准
 
   - name: openai
     type: openai_compatible
@@ -59,10 +76,12 @@ providers:
 # 对外暴露的逻辑模型名 -> 有序的上游目标（第一个是主目标，其余是 fallback 链，Phase 4 启用）。
 models:
   - name: mock-chat
+    max_output_tokens: 4096
     targets:
       - { provider: mock, model: mock-1 }
 
   - name: chat-default
+    max_output_tokens: 8192
     targets:
       - { provider: deepseek, model: deepseek-chat }
       - { provider: openai, model: gpt-4o-mini }

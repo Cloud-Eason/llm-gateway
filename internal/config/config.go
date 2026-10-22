@@ -37,6 +37,46 @@ type Config struct {
 	Redis     RedisConfig      `koanf:"redis"`
 	Auth      AuthConfig       `koanf:"auth"`
 	Admin     AdminConfig      `koanf:"admin"`
+	RateLimit RateLimitConfig  `koanf:"ratelimit"`
+	Upstream  UpstreamConfig   `koanf:"upstream"`
+}
+
+// 限流降级策略（DESIGN.md §11.6）。
+const (
+	OnErrorLocal  = "local"
+	OnErrorOpen   = "open"
+	OnErrorClosed = "closed"
+)
+
+// RateLimitConfig 见 DESIGN.md §11.10。
+type RateLimitConfig struct {
+	// Instances 是网关实例数 N：local 降级模式与上游并发信号量都按 1/N 分摊。应配置为最大实例数。
+	Instances         int           `koanf:"instances"`
+	RPMBurstRatio     float64       `koanf:"rpm_burst_ratio"`
+	TPMBurstRatio     float64       `koanf:"tpm_burst_ratio"`
+	MaxDebtRatio      float64       `koanf:"max_debt_ratio"`
+	DefaultMaxTokens  int           `koanf:"default_max_tokens"`
+	OnRedisError      string        `koanf:"on_redis_error"`
+	QuotaOnRedisError string        `koanf:"quota_on_redis_error"`
+	RedisBreaker      BreakerConfig `koanf:"redis_breaker"`
+	SettleTimeout     time.Duration `koanf:"settle_timeout"`
+}
+
+type BreakerConfig struct {
+	Failures int           `koanf:"failures"`
+	OpenFor  time.Duration `koanf:"open_for"`
+}
+
+type UpstreamConfig struct {
+	// AcquireTimeout 是上游限流或并发许可打满时的最长等待时间，超时返回 503。
+	AcquireTimeout time.Duration `koanf:"acquire_timeout"`
+}
+
+// UpstreamLimits 是上游给每个 API Key 的额度；0 表示不限。
+type UpstreamLimits struct {
+	RPM            int `koanf:"rpm"`
+	TPM            int `koanf:"tpm"`
+	MaxConcurrency int `koanf:"max_concurrency"`
 }
 
 type PostgresConfig struct {
@@ -98,6 +138,8 @@ type ProviderConfig struct {
 	Headers             map[string]string `koanf:"headers"`
 	Timeouts            TimeoutConfig     `koanf:"timeouts"`
 	MaxIdleConnsPerHost int               `koanf:"max_idle_conns_per_host"`
+	// Limits 对该 provider 的每个上游 key 生效。
+	Limits UpstreamLimits `koanf:"limits"`
 }
 
 type TimeoutConfig struct {
@@ -112,6 +154,8 @@ type TimeoutConfig struct {
 type ModelConfig struct {
 	Name    string         `koanf:"name"`
 	Targets []TargetConfig `koanf:"targets"`
+	// MaxOutputTokens 是该别名下模型的最大输出；用于 TPM 预扣的输出上限。0 表示只用 ratelimit.default_max_tokens。
+	MaxOutputTokens int `koanf:"max_output_tokens"`
 }
 
 type TargetConfig struct {
@@ -192,6 +236,18 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Auth.L2TTL, 5*time.Minute)
 	setDefault(&c.Auth.NegativeTTL, 10*time.Second)
 	setDefault(&c.Admin.Addr, "127.0.0.1:8081")
+	rl := &c.RateLimit
+	setDefault(&rl.Instances, 1)
+	setDefault(&rl.RPMBurstRatio, 1.0)
+	setDefault(&rl.TPMBurstRatio, 1.0)
+	setDefault(&rl.MaxDebtRatio, 1.0)
+	setDefault(&rl.DefaultMaxTokens, 4096)
+	setDefault(&rl.OnRedisError, OnErrorLocal)
+	setDefault(&rl.QuotaOnRedisError, OnErrorOpen)
+	setDefault(&rl.RedisBreaker.Failures, 5)
+	setDefault(&rl.RedisBreaker.OpenFor, 5*time.Second)
+	setDefault(&rl.SettleTimeout, time.Second)
+	setDefault(&c.Upstream.AcquireTimeout, 2*time.Second)
 	setDefault(&c.Log.Level, "info")
 	setDefault(&c.Log.Format, "json")
 	for i := range c.Providers {
@@ -264,6 +320,18 @@ func (c *Config) Validate() error {
 	}
 	if c.Admin.Token != "" && len(c.Admin.Token) < MinAdminTokenLength {
 		errs = append(errs, fmt.Errorf("admin.token must be at least %d characters (generate one with: openssl rand -hex 32)", MinAdminTokenLength))
+	}
+	rl := c.RateLimit
+	switch rl.OnRedisError {
+	case OnErrorLocal, OnErrorOpen, OnErrorClosed:
+	default:
+		errs = append(errs, fmt.Errorf("ratelimit.on_redis_error must be local, open or closed, got %q", rl.OnRedisError))
+	}
+	if rl.QuotaOnRedisError != OnErrorOpen && rl.QuotaOnRedisError != OnErrorClosed {
+		errs = append(errs, fmt.Errorf("ratelimit.quota_on_redis_error must be open or closed, got %q", rl.QuotaOnRedisError))
+	}
+	if rl.Instances < 1 || rl.RPMBurstRatio <= 0 || rl.TPMBurstRatio <= 0 || rl.MaxDebtRatio < 0 || rl.DefaultMaxTokens < 1 {
+		errs = append(errs, errors.New("ratelimit: instances, burst ratios and default_max_tokens must be positive, max_debt_ratio non-negative"))
 	}
 	if c.Auth.L1TTL > c.Auth.L2TTL {
 		errs = append(errs, errors.New("auth.l1_ttl must not exceed auth.l2_ttl"))
