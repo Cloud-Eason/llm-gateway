@@ -23,6 +23,9 @@ import (
 const (
 	EnvPrefix                    = "GATEWAY_"
 	ProviderTypeOpenAICompatible = "openai_compatible"
+
+	// MinAdminTokenLength 拒绝过短的 admin token（例如误配成 "admin"）。
+	MinAdminTokenLength = 32
 )
 
 type Config struct {
@@ -30,6 +33,41 @@ type Config struct {
 	Log       LogConfig        `koanf:"log"`
 	Providers []ProviderConfig `koanf:"providers"`
 	Models    []ModelConfig    `koanf:"models"`
+	Postgres  PostgresConfig   `koanf:"postgres"`
+	Redis     RedisConfig      `koanf:"redis"`
+	Auth      AuthConfig       `koanf:"auth"`
+	Admin     AdminConfig      `koanf:"admin"`
+}
+
+type PostgresConfig struct {
+	DSN      string `koanf:"dsn"`
+	MaxConns int32  `koanf:"max_conns"`
+}
+
+type RedisConfig struct {
+	Addr     string `koanf:"addr"`
+	Password string `koanf:"password"`
+	DB       int    `koanf:"db"`
+	// KeyPrefix 加在所有 Redis key 和 Pub/Sub 频道名前面：多个环境共用一个 Redis 时互不干扰，
+	// 集成测试也靠它在同一个 Redis 里隔离并行的测试。
+	KeyPrefix string `koanf:"key_prefix"`
+	// OpTimeout 是单次 Redis 操作的超时。设得很短：Redis 慢的时候宁可降级（认证回源 PG），
+	// 也不要让每个请求都等满超时。
+	OpTimeout time.Duration `koanf:"op_timeout"`
+}
+
+// AuthConfig 是 API Key 认证缓存的参数，见 DESIGN.md §10.3。
+type AuthConfig struct {
+	L1Size      int           `koanf:"l1_size"`
+	L1TTL       time.Duration `koanf:"l1_ttl"`
+	L2TTL       time.Duration `koanf:"l2_ttl"`
+	NegativeTTL time.Duration `koanf:"negative_ttl"`
+}
+
+// AdminConfig 配置独立端口上的 Admin API。Token 为空时不启动 Admin API。
+type AdminConfig struct {
+	Addr  string `koanf:"addr"`
+	Token string `koanf:"token"`
 }
 
 type ServerConfig struct {
@@ -144,6 +182,16 @@ func (c *Config) applyDefaults() {
 	setDefault(&s.IdleTimeout, 120*time.Second)
 	setDefault(&s.ShutdownTimeout, 30*time.Second)
 	setDefault(&s.MaxBodyBytes, int64(10<<20))
+	setDefault(&c.Postgres.DSN, "postgres://gateway:gateway@localhost:5432/gateway?sslmode=disable")
+	setDefault(&c.Postgres.MaxConns, int32(20))
+	setDefault(&c.Redis.Addr, "localhost:6379")
+	setDefault(&c.Redis.KeyPrefix, "gw:")
+	setDefault(&c.Redis.OpTimeout, 50*time.Millisecond)
+	setDefault(&c.Auth.L1Size, 10000)
+	setDefault(&c.Auth.L1TTL, 30*time.Second)
+	setDefault(&c.Auth.L2TTL, 5*time.Minute)
+	setDefault(&c.Auth.NegativeTTL, 10*time.Second)
+	setDefault(&c.Admin.Addr, "127.0.0.1:8081")
 	setDefault(&c.Log.Level, "info")
 	setDefault(&c.Log.Format, "json")
 	for i := range c.Providers {
@@ -213,6 +261,12 @@ func (c *Config) Validate() error {
 	}
 	if len(c.Models) == 0 {
 		errs = append(errs, errors.New("at least one model alias is required"))
+	}
+	if c.Admin.Token != "" && len(c.Admin.Token) < MinAdminTokenLength {
+		errs = append(errs, fmt.Errorf("admin.token must be at least %d characters (generate one with: openssl rand -hex 32)", MinAdminTokenLength))
+	}
+	if c.Auth.L1TTL > c.Auth.L2TTL {
+		errs = append(errs, errors.New("auth.l1_ttl must not exceed auth.l2_ttl"))
 	}
 	return errors.Join(errs...)
 }

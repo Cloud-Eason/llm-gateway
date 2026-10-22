@@ -83,3 +83,11 @@ func TestIdleDefaultNeverExceedsTotal(t *testing.T) {
 		t.Errorf("idle = %s, want default capped at total (10s)", got)
 	}
 }
+
+func TestAdminTokenTooShortIsRejected(t *testing.T) {
+	t.Setenv("GATEWAY_ADMIN__TOKEN", "admin")
+	_, err := config.Load(writeConfig(t, baseYAML))
+	if err == nil || !strings.Contains(err.Error(), "admin.token") {
+		t.Fatalf("expected admin.token error, got %v", err)
+	}
+}
