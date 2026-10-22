@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -12,25 +13,43 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 )
 
-// Fake 的行为完全由测试注入的函数决定。
+// Fake 的行为完全由测试注入的函数决定。每次调用使用的上游 key 记录在 Keys() 中。
 type Fake struct {
 	ProviderName string
 	ChatFunc     func(ctx context.Context, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error)
 	StreamFunc   func(ctx context.Context, req *openai.ChatCompletionRequest) (provider.Stream, error)
+
+	mu   sync.Mutex
+	keys []string
+}
+
+// Keys 返回按调用顺序记录的上游 key。
+func (f *Fake) Keys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.keys...)
+}
+
+func (f *Fake) record(key string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, key)
 }
 
 var _ provider.Provider = (*Fake)(nil)
 
 func (f *Fake) Name() string { return f.ProviderName }
 
-func (f *Fake) ChatCompletion(ctx context.Context, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error) {
+func (f *Fake) ChatCompletion(ctx context.Context, apiKey string, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error) {
+	f.record(apiKey)
 	if f.ChatFunc == nil {
 		return nil, errors.New("providertest: ChatFunc not set")
 	}
 	return f.ChatFunc(ctx, req)
 }
 
-func (f *Fake) ChatCompletionStream(ctx context.Context, req *openai.ChatCompletionRequest) (provider.Stream, error) {
+func (f *Fake) ChatCompletionStream(ctx context.Context, apiKey string, req *openai.ChatCompletionRequest) (provider.Stream, error) {
+	f.record(apiKey)
 	if f.StreamFunc == nil {
 		return nil, errors.New("providertest: StreamFunc not set")
 	}

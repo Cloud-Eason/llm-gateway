@@ -54,7 +54,7 @@ func TestLoadExpandsEnvAndAppliesOverrides(t *testing.T) {
 	if p.BaseURL != "http://localhost:9000/v1" {
 		t.Errorf("base_url = %q, default value not applied", p.BaseURL)
 	}
-	if keys := p.UsableKeys(); len(keys) != 1 || keys[0] != "secret" {
+	if keys := p.UsableKeys(); len(keys) != 1 || keys[0].Secret != "secret" || keys[0].ID != "0" {
 		t.Errorf("usable keys = %v, want [secret]", keys)
 	}
 	if p.Timeouts.TTFT != 2*time.Second || p.Timeouts.Idle != 30*time.Second || p.Timeouts.Total != 300*time.Second {

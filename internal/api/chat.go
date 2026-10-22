@@ -13,8 +13,6 @@ import (
 
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
-	"github.com/Cloud-Eason/llm-gateway/internal/provider"
-	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 )
 
@@ -28,15 +26,13 @@ type ChatHandler struct {
 
 // result 是一次上游调用的最终结果，用于上报指标。
 type result struct {
-	status int
-	usage  *openai.Usage
-	ttft   time.Duration
-	stage  stage // 对账用：请求进行到了哪一步
-	chunks int   // 已转发给客户端的 chunk 数
+	status   int
+	usage    *openai.Usage
+	ttft     time.Duration
+	stage    router.Stage // 对账用：请求进行到了哪一步
+	chunks   int          // 已转发给客户端的 chunk 数
+	provider string       // 最后尝试的 provider（指标用）
 }
-
-// upstreamKeyID 是 Phase 3 中每个 provider 唯一的上游 key 的 ID；Phase 4 由 Key 池提供。
-const upstreamKeyID = "0"
 
 func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -98,54 +94,36 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var res result
 	defer func() { settler.Settle(actualUsage(res, promptEst, reserved)) }()
 
-	// TODO(phase4): 熔断器判断 + 按 route.Targets 顺序 fallback（编排逻辑放在 internal/router）。
-	target := route.Targets[0]
-	p, ok := h.opts.Providers.Get(target.Provider)
-	if !ok {
-		openai.WriteError(w, openai.NewHTTPError(http.StatusInternalServerError, openai.ErrTypeAPI, "internal_error", "Provider is not registered"))
-		rec.Status = http.StatusInternalServerError
-		return
-	}
-	rec.Provider = p.Name()
-
-	log := observability.LoggerFrom(r.Context()).With(
-		slog.String("model", req.Model),
-		slog.String("provider", p.Name()),
-		slog.String("upstream_model", target.Model),
-		slog.Bool("stream", req.Stream),
-	)
-	w.Header().Set(HeaderProvider, p.Name())
-	w.Header().Set(HeaderUpstreamModel, target.Model)
-
-	lease, err := h.opts.AcquireUpstream(r.Context(), p.Name(), upstreamKeyID, reserved)
-	if err != nil {
-		res.status = statusClientClosed
-		if errors.Is(err, ratelimit.ErrUpstreamBusy) {
-			e := upstreamBusyError()
-			openai.WriteError(w, e)
-			res.status = e.Status
-		}
-		rec.Status = res.status
-		return
-	}
-	defer func() { lease.Settle(actualUsage(res, promptEst, reserved)) }()
-
-	upReq, err := req.WithModel(target.Model).WithDefaults(target.Params)
-	if err != nil {
-		e := openai.NewHTTPError(http.StatusInternalServerError, openai.ErrTypeAPI, "internal_error", "Failed to apply target parameters")
-		openai.WriteError(w, e)
-		res.status, rec.Status = e.Status, e.Status
-		return
-	}
+	// 能力匹配、熔断、选 key、上游名额、重试、fallback 都在编排器里（DESIGN.md §14）。
+	call := router.Call{Route: route, Request: req, PromptEstimate: promptEst, Reserved: reserved}
+	log := observability.LoggerFrom(r.Context()).With(slog.String("model", req.Model), slog.Bool("stream", req.Stream))
 	if req.Stream {
 		wantUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
-		res = h.serveStream(w, r, log, p, target.Timeouts, upReq, wantUsage, start)
+		res = h.serveStream(w, r, log, call, wantUsage, start)
 	} else {
-		res = h.serveUnary(w, r, log, p, target.Timeouts, upReq, start)
+		res = h.serveUnary(w, r, log, call, start)
+	}
+	if res.provider != "" {
+		rec.Provider = res.provider
 	}
 	rec.Status, rec.TTFT = res.status, res.ttft
 	if res.usage != nil {
 		rec.PromptTokens, rec.CompletionTokens = res.usage.PromptTokens, res.usage.CompletionTokens
+	}
+}
+
+// writeRouting 写出调试用的路由响应头：最终服务的目标、是否 fallback、每次尝试的结果。
+func writeRouting(w http.ResponseWriter, rep *router.Report) {
+	h := w.Header()
+	if rep.Served != nil {
+		h.Set(HeaderProvider, rep.Served.Provider)
+		h.Set(HeaderUpstreamModel, rep.Served.Model)
+	}
+	if rep.Fallback {
+		h.Set(HeaderFallback, "1")
+	}
+	if len(rep.Attempts) > 0 {
+		h.Set(HeaderAttempts, rep.AttemptsHeader())
 	}
 }
 
@@ -203,16 +181,15 @@ func validate(req *openai.ChatCompletionRequest) *openai.HTTPError {
 	return nil
 }
 
-func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *slog.Logger, p provider.Provider,
-	to router.Timeouts, req *openai.ChatCompletionRequest, start time.Time) result {
-
-	ctx, cancel := withTimeoutCause(r.Context(), to.Total, errTotalTimeout)
-	defer cancel()
-
-	resp, err := p.ChatCompletion(ctx, req)
+func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *slog.Logger, call router.Call, start time.Time) result {
+	resp, rep, err := h.opts.Executor.Unary(r.Context(), call)
+	writeRouting(w, rep)
+	res := result{provider: rep.Provider}
 	if err != nil {
-		return result{status: h.fail(w, r, ctx, log, err), stage: failedStage(r, ctx, err)}
+		res.status, res.stage = h.fail(w, r, log, err), rep.Stage
+		return res
 	}
+	log = log.With(slog.String("provider", rep.Served.Provider), slog.String("upstream_model", rep.Served.Model))
 	sse := newSSEWriter(w, h.opts.StreamWriteTimeout) // 复用其写超时管理
 	defer sse.close()
 	if h.opts.StreamWriteTimeout > 0 {
@@ -223,7 +200,7 @@ func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *sl
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	// 上游已经产生了 token，即使写给客户端失败也要计入用量。
-	res := result{status: http.StatusOK, usage: resp.Usage, stage: stageComplete}
+	res.status, res.usage, res.stage = http.StatusOK, resp.Usage, router.StageComplete
 	if _, err := w.Write(resp.Raw); err != nil {
 		log.Info("failed to write response to client", slog.Any("err", err))
 		res.status = statusClientClosed
@@ -233,26 +210,26 @@ func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *sl
 	return res
 }
 
-func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *slog.Logger, p provider.Provider,
-	to router.Timeouts, req *openai.ChatCompletionRequest, wantUsage bool, start time.Time) result {
+// serveStream 转发流式响应。编排器在拿到首个 chunk（提交点）时才返回：在此之前的失败
+// 已经在编排器里重试或 fallback 过，这里只会收到最终错误，仍然可以返回正常的 HTTP 错误。
+func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *slog.Logger, call router.Call,
+	wantUsage bool, start time.Time) (res result) {
 
-	// context 结构：r.Context()（客户端断开即取消）
-	//   └─ WithCancelCause（TTFT / 空闲计时器分别用 errTTFTTimeout / errIdleTimeout 取消它）
-	//        └─ WithTimeoutCause（总超时，原因 errTotalTimeout）
-	// 任何一层取消都会传到上游 HTTP 请求，立即断开上游连接，不再浪费 token。
-	ctx, cancel := context.WithCancelCause(r.Context())
-	defer cancel(nil)
-	ctx, cancelTotal := withTimeoutCause(ctx, to.Total, errTotalTimeout)
-	defer cancelTotal()
-
-	var ttftTimer *time.Timer
-	if to.TTFT > 0 {
-		ttftTimer = time.AfterFunc(to.TTFT, func() { cancel(errTTFTTimeout) })
-		defer ttftTimer.Stop()
+	sess, rep, err := h.opts.Executor.Stream(r.Context(), call)
+	writeRouting(w, rep)
+	res.provider = rep.Provider
+	if err != nil {
+		res.status, res.stage = h.fail(w, r, log, err), rep.Stage
+		return res
 	}
+	// 上游名额在整个流结束时才归还，并按实际用量对账。
+	defer func() { sess.Close(actualUsage(res, call.PromptEstimate, call.Reserved)) }()
+	log = log.With(slog.String("provider", rep.Served.Provider), slog.String("upstream_model", rep.Served.Model))
+
 	// 空闲计时器只覆盖"等待上游下一个 chunk"的时间：每次 Recv 前启动、返回后立即停表，
 	// 写客户端的耗时由 StreamWriteTimeout 单独约束，慢客户端不会被误判为上游卡住。
 	// 注意上游的 SSE 注释（": keep-alive"）在 Recv 内部被跳过，不会重置计时器。
+	idle := rep.Served.Timeouts.Idle
 	var idleTimer *time.Timer
 	defer func() {
 		if idleTimer != nil {
@@ -260,87 +237,61 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 		}
 	}()
 
-	stream, err := p.ChatCompletionStream(ctx, req)
-	if err != nil {
-		return result{status: h.fail(w, r, ctx, log, err), stage: failedStage(r, ctx, err)}
-	}
-	defer stream.Close()
-
 	sse := newSSEWriter(w, h.opts.StreamWriteTimeout)
 	defer sse.close()
+	sse.start()
+	res.ttft, res.stage = time.Since(start), router.StagePartial
 
-	var (
-		started bool
-		res     result
-	)
+	chunk := sess.First
 	for {
-		if started && to.Idle > 0 {
-			if idleTimer == nil {
-				idleTimer = time.AfterFunc(to.Idle, func() { cancel(errIdleTimeout) })
-			} else {
-				idleTimer.Reset(to.Idle)
-			}
+		if chunk.Usage != nil {
+			res.usage = chunk.Usage
 		}
-		chunk, err := stream.Recv()
-		if idleTimer != nil && !idleTimer.Stop() && err == nil {
-			// 计时器已经触发（chunk 恰好卡在超时边界到达）：ctx 已被取消，统一按空闲超时处理。
-			chunk, err = nil, context.Cause(ctx)
-		}
-		if errors.Is(err, io.EOF) {
-			if !started {
-				res.status = h.fail(w, r, ctx, log, &provider.UpstreamError{Provider: p.Name(), Kind: provider.KindProtocol, Message: "upstream stream ended without any chunk"})
+		// 网关为了计量总是向上游要 usage；客户端没要就不转发，
+		// 避免老版本 SDK 访问 choices[0] 时因空数组崩溃。
+		if !chunk.IsUsageOnly() || wantUsage {
+			if err := sse.writeData(chunk.Raw); err != nil {
+				log.Info("failed to write chunk, client likely gone", slog.Int("chunks_sent", res.chunks), slog.Any("err", err))
+				res.status = statusClientClosed
 				return res
 			}
+			res.chunks++
+		}
+
+		if idle > 0 {
+			if idleTimer == nil {
+				idleTimer = time.AfterFunc(idle, func() { sess.Cancel(errIdleTimeout) })
+			} else {
+				idleTimer.Reset(idle)
+			}
+		}
+		chunk, err = sess.Recv()
+		if idleTimer != nil && !idleTimer.Stop() && err == nil {
+			// 计时器已经触发（chunk 恰好卡在超时边界到达）：上游 context 已被取消，统一按空闲超时处理。
+			chunk, err = nil, context.Cause(sess.Context())
+		}
+		if errors.Is(err, io.EOF) {
 			if err := sse.writeDone(); err != nil {
 				log.Info("failed to write [DONE]", slog.Any("err", err))
 			}
 			logCompletion(log, res.usage, start, res.ttft, res.chunks)
-			res.status, res.stage = http.StatusOK, stageComplete
+			res.status, res.stage = http.StatusOK, router.StageComplete
 			return res
 		}
 		if err != nil {
-			if !started {
-				// 还没向客户端写过任何字节：可以返回正常的 HTTP 错误（Phase 4 在这里 fallback）。
-				res.status, res.stage = h.fail(w, r, ctx, log, err), failedStage(r, ctx, err)
-				return res
-			}
-			res.stage = stagePartial
 			if r.Context().Err() != nil {
 				log.Info("client disconnected mid-stream, upstream canceled", slog.Int("chunks_sent", res.chunks))
 				res.status = statusClientClosed
 				return res
 			}
-			herr := toHTTPError(ctx, err)
+			// 已经向客户端写出过数据：不能再 fallback，只能以 error 事件结束；熔断器追加一次失败。
+			sess.MidStreamFailure()
+			herr := toHTTPError(sess.Context(), err)
 			log.Warn("upstream failed mid-stream", slog.Int("chunks_sent", res.chunks), slog.String("code", herr.Code), slog.Any("err", err))
 			_ = sse.writeError(herr)
 			res.status = herr.Status
 			return res
 		}
-
-		if !started {
-			if ttftTimer != nil && !ttftTimer.Stop() {
-				// 计时器已经触发（首 token 恰好卡在超时边界到达）：统一按超时处理，保证语义确定。
-				res.status, res.stage = h.fail(w, r, ctx, log, context.Cause(ctx)), stageAwaitingOutput
-				return res
-			}
-			started = true
-			res.ttft = time.Since(start)
-			sse.start()
-		}
-		if chunk.Usage != nil {
-			res.usage = chunk.Usage
-		}
-		if chunk.IsUsageOnly() && !wantUsage {
-			// 网关为了计量总是向上游要 usage；客户端没要就不转发，
-			// 避免老版本 SDK 访问 choices[0] 时因空数组崩溃。
-			continue
-		}
-		if err := sse.writeData(chunk.Raw); err != nil {
-			log.Info("failed to write chunk, client likely gone", slog.Int("chunks_sent", res.chunks), slog.Any("err", err))
-			res.status, res.stage = statusClientClosed, stagePartial
-			return res
-		}
-		res.chunks++
 	}
 }
 
@@ -348,13 +299,13 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 const statusClientClosed = 499
 
 // fail 处理"尚未向客户端写出任何内容"时的错误，返回用于指标的状态码。
-func (h *ChatHandler) fail(w http.ResponseWriter, r *http.Request, ctx context.Context, log *slog.Logger, err error) int {
+func (h *ChatHandler) fail(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) int {
 	if r.Context().Err() != nil {
 		// 客户端已经断开，写什么都没意义；访问日志会记为 499。
 		log.Info("client disconnected before response", slog.Any("err", err))
 		return statusClientClosed
 	}
-	herr := toHTTPError(ctx, err)
+	herr := toHTTPError(nil, err)
 	log.Warn("chat completion failed", slog.Int("status", herr.Status), slog.String("code", herr.Code), slog.Any("err", err))
 	openai.WriteError(w, herr)
 	return herr.Status

@@ -23,6 +23,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider/openaicompat"
 	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
+	"github.com/Cloud-Eason/llm-gateway/internal/resilience"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 	"github.com/Cloud-Eason/llm-gateway/internal/server"
 	"github.com/Cloud-Eason/llm-gateway/internal/store"
@@ -83,7 +84,7 @@ func run(cfgPath string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	reg, timeouts, err := buildProviders(cfg, logger)
+	reg, timeouts, upstreamKeys, err := buildProviders(cfg, logger)
 	if err != nil {
 		return err
 	}
@@ -130,14 +131,37 @@ func run(cfgPath string) error {
 	}
 	guard := ratelimit.NewUpstreamGuard(limiter, upstreamLimits, cfg.Upstream.AcquireTimeout)
 
+	// Key 池：冷却状态存 Redis，多实例共享（DESIGN.md §14.2）。
+	cooldowns := provider.NewRedisCooldownStore(rdb, cfg.Redis.KeyPrefix, cfg.Redis.OpTimeout)
+	pools := make(map[string]*provider.KeyPool, len(upstreamKeys))
+	for _, pc := range cfg.Providers {
+		if keys, ok := upstreamKeys[pc.Name]; ok {
+			pools[pc.Name] = provider.NewKeyPool(pc.Name, keys, provider.KeyPoolOptions{
+				Cooldown: provider.CooldownConfig(pc.Cooldown), Store: cooldowns, Metrics: metrics, Logger: logger,
+			})
+		}
+	}
+	rc, bc := cfg.Resilience.Retry, cfg.Resilience.Breaker
+	executor := router.NewExecutor(reg, pools, router.GuardAcquire(guard), router.ExecutorOptions{
+		Config: router.ExecConfig{
+			MaxAttempts: rc.MaxAttempts, MaxKeySwitches: rc.MaxKeySwitches, BackoffBase: rc.Base, BackoffCap: rc.Cap,
+			BudgetRatio: rc.BudgetRatio, MinRetriesPerSec: rc.MinRetriesPerSec,
+			Breaker: resilience.BreakerConfig{
+				Window: bc.Window, Buckets: bc.Buckets, MinRequests: bc.MinRequests, FailureRate: bc.FailureRate,
+				SlowCallRate: bc.SlowCallRate, OpenDuration: bc.OpenDuration, HalfOpenProbes: bc.HalfOpenProbes,
+			},
+			SlowCallTTFT: bc.SlowCallTTFT, SlowCallUnary: bc.SlowCallUnary,
+		},
+		Metrics: metrics, Logger: logger,
+	})
+
 	app := api.NewHandler(api.Options{
 		Authenticate:       authn.Middleware,
 		Reserve:            api.LimiterReserve(limiter),
-		AcquireUpstream:    api.GuardAcquire(guard),
+		Executor:           executor,
 		Estimator:          estimator,
 		DefaultMaxTokens:   cfg.RateLimit.DefaultMaxTokens,
 		Router:             rt,
-		Providers:          reg,
 		MaxBodyBytes:       cfg.Server.MaxBodyBytes,
 		BodyReadTimeout:    cfg.Server.BodyReadTimeout,
 		StreamWriteTimeout: cfg.Server.StreamWriteTimeout,
@@ -165,9 +189,12 @@ func run(cfgPath string) error {
 }
 
 // buildProviders 为每个配置了 API Key 的 provider 创建适配器；没有 Key 的 provider 被禁用并告警。
-func buildProviders(cfg *config.Config, log *slog.Logger) (*provider.Registry, map[string]router.Timeouts, error) {
+// buildProviders 为每个配置了 API Key 的 provider 创建适配器，并返回各 provider 的上游 key 列表；
+// 没有 Key 的 provider 被禁用并告警。
+func buildProviders(cfg *config.Config, log *slog.Logger) (*provider.Registry, map[string]router.Timeouts, map[string][]provider.Key, error) {
 	var ps []provider.Provider
 	timeouts := make(map[string]router.Timeouts)
+	keysByProvider := make(map[string][]provider.Key)
 	for _, pc := range cfg.Providers {
 		keys := pc.UsableKeys()
 		if len(keys) == 0 {
@@ -177,20 +204,22 @@ func buildProviders(cfg *config.Config, log *slog.Logger) (*provider.Registry, m
 		c, err := openaicompat.New(openaicompat.Config{
 			Name:                pc.Name,
 			BaseURL:             pc.BaseURL,
-			APIKey:              keys[0], // Phase 4：替换为 Key 池
 			ConnectTimeout:      pc.Timeouts.Connect,
 			Headers:             pc.Headers,
 			MaxIdleConnsPerHost: pc.MaxIdleConnsPerHost,
 		})
 		if err != nil {
-			return nil, nil, fmt.Errorf("provider %s: %w", pc.Name, err)
+			return nil, nil, nil, fmt.Errorf("provider %s: %w", pc.Name, err)
 		}
 		ps = append(ps, c)
+		for _, k := range keys {
+			keysByProvider[pc.Name] = append(keysByProvider[pc.Name], provider.Key{ID: k.ID, Secret: k.Secret, Weight: k.Weight})
+		}
 		timeouts[pc.Name] = router.Timeouts{TTFT: pc.Timeouts.TTFT, Idle: pc.Timeouts.Idle, Total: pc.Timeouts.Total}
 		log.Info("provider enabled", slog.String("provider", pc.Name), slog.String("base_url", pc.BaseURL), slog.Int("keys", len(keys)))
 	}
 	reg, err := provider.NewRegistry(ps...)
-	return reg, timeouts, err
+	return reg, timeouts, keysByProvider, err
 }
 
 // buildRouter 跳过引用已禁用 provider 的目标；一个别名的目标全部不可用时禁用该别名。
@@ -211,13 +240,14 @@ func buildRouter(cfg *config.Config, reg *provider.Registry, timeouts map[string
 				}
 				params[k] = b
 			}
-			targets = append(targets, router.Target{Provider: tc.Provider, Model: tc.Model, Timeouts: timeouts[tc.Provider], Params: params})
+			targets = append(targets, router.Target{Provider: tc.Provider, Model: tc.Model, Timeouts: timeouts[tc.Provider],
+				Params: params, Capabilities: tc.Capabilities, DropParams: tc.DropParams})
 		}
 		if len(targets) == 0 {
 			log.Warn("model alias disabled: no available target", slog.String("model", mc.Name))
 			continue
 		}
-		routes = append(routes, router.Route{Alias: mc.Name, Targets: targets, MaxOutputTokens: mc.MaxOutputTokens, DefaultMaxTokens: mc.DefaultMaxTokens})
+		routes = append(routes, router.Route{Alias: mc.Name, Targets: targets, MaxOutputTokens: mc.MaxOutputTokens, DefaultMaxTokens: mc.DefaultMaxTokens, Timeout: mc.Timeout})
 		log.Info("model alias enabled", slog.String("model", mc.Name), slog.Int("targets", len(targets)))
 	}
 	if len(routes) == 0 {

@@ -33,7 +33,6 @@ const (
 type Config struct {
 	Name           string
 	BaseURL        string // 例如 https://api.deepseek.com/v1，不含 /chat/completions
-	APIKey         string // Phase 4 会替换为 Key 池
 	ConnectTimeout time.Duration
 	Headers        map[string]string
 	// MaxIdleConnsPerHost 默认值只有 2，高并发下会导致大量连接反复建立/TIME_WAIT，必须调大。
@@ -44,7 +43,6 @@ type Config struct {
 type Client struct {
 	name     string
 	endpoint string
-	apiKey   string
 	headers  map[string]string
 	http     *http.Client
 }
@@ -81,7 +79,6 @@ func New(cfg Config) (*Client, error) {
 	return &Client{
 		name:     cfg.Name,
 		endpoint: strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions",
-		apiKey:   cfg.APIKey,
 		headers:  cfg.Headers,
 		// 刻意不设置 http.Client.Timeout：它会把整个响应体读取也算进去，直接掐断长流。
 		// 超时统一由调用方通过 ctx 控制（总超时、TTFT 超时）。
@@ -91,12 +88,12 @@ func New(cfg Config) (*Client, error) {
 
 func (c *Client) Name() string { return c.name }
 
-func (c *Client) ChatCompletion(ctx context.Context, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error) {
+func (c *Client) ChatCompletion(ctx context.Context, apiKey string, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error) {
 	up := *req
 	up.Stream = false
 	up.StreamOptions = nil
 
-	httpReq, err := c.newRequest(ctx, &up)
+	httpReq, err := c.newRequest(ctx, apiKey, &up)
 	if err != nil {
 		return nil, err
 	}
@@ -121,14 +118,14 @@ func (c *Client) ChatCompletion(ctx context.Context, req *openai.ChatCompletionR
 	return &out, nil
 }
 
-func (c *Client) ChatCompletionStream(ctx context.Context, req *openai.ChatCompletionRequest) (provider.Stream, error) {
+func (c *Client) ChatCompletionStream(ctx context.Context, apiKey string, req *openai.ChatCompletionRequest) (provider.Stream, error) {
 	up := *req
 	up.Stream = true
 	// 总是向上游要用量：TPM 对账、计费都需要真实 usage。
 	// 客户端没要的话，handler 会把这个尾部 chunk 吞掉，不改变客户端看到的协议。
 	up.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
 
-	httpReq, err := c.newRequest(ctx, &up)
+	httpReq, err := c.newRequest(ctx, apiKey, &up)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +142,7 @@ func (c *Client) ChatCompletionStream(ctx context.Context, req *openai.ChatCompl
 	return newSSEStream(ctx, c.name, resp.Body), nil
 }
 
-func (c *Client) newRequest(ctx context.Context, body *openai.ChatCompletionRequest) (*http.Request, error) {
+func (c *Client) newRequest(ctx context.Context, apiKey string, body *openai.ChatCompletionRequest) (*http.Request, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshal upstream request: %w", err)
@@ -155,7 +152,7 @@ func (c *Client) newRequest(ctx context.Context, body *openai.ChatCompletionRequ
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	req.Header.Set("Authorization", "Bearer "+apiKey)
 	for k, v := range c.headers {
 		req.Header.Set(k, v)
 	}

@@ -9,15 +9,16 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/auth"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
-	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 	"github.com/Cloud-Eason/llm-gateway/internal/tokenize"
 )
 
-// 调试用响应头。Phase 4 增加 X-Gateway-Fallback，Phase 6 增加 X-Gateway-Cache。
+// 调试用响应头。Phase 6 增加 X-Gateway-Cache。
 const (
-	HeaderProvider      = "X-Gateway-Provider"
-	HeaderUpstreamModel = "X-Gateway-Upstream-Model"
+	HeaderProvider      = "X-Gateway-Provider"       // 最终服务的 provider
+	HeaderUpstreamModel = "X-Gateway-Upstream-Model" // 最终服务的上游模型
+	HeaderFallback      = "X-Gateway-Fallback"       // 由别名的非首选目标服务时为 1
+	HeaderAttempts      = "X-Gateway-Attempts"       // 每次尝试与跳过的记录（只含 key id）
 )
 
 // Options 是 API 层的依赖与参数。
@@ -25,13 +26,13 @@ type Options struct {
 	// Authenticate 是认证中间件，必须把 *auth.Principal 放进 context。必填：
 	// 不存在“关闭认证”的模式，handler 在 context 里拿不到 Principal 时拒绝请求（fail closed）。
 	Authenticate func(http.Handler) http.Handler
-	// Reserve、AcquireUpstream、Estimator 同样必填（限流不存在关闭模式）。
-	Reserve            ReserveFunc
-	AcquireUpstream    AcquireFunc
-	Estimator          *tokenize.Estimator
-	DefaultMaxTokens   int
-	Router             *router.Router
-	Providers          *provider.Registry
+	// Reserve、Estimator、Executor 同样必填（限流不存在关闭模式）。
+	Reserve          ReserveFunc
+	Estimator        *tokenize.Estimator
+	DefaultMaxTokens int
+	Router           *router.Router
+	// Executor 编排上游调用：能力匹配、熔断、选 key、上游名额、重试、fallback。
+	Executor           *router.Executor
 	MaxBodyBytes       int64
 	BodyReadTimeout    time.Duration
 	StreamWriteTimeout time.Duration
@@ -49,8 +50,8 @@ func NewHandler(opts Options) http.Handler {
 	if opts.Metrics == nil {
 		opts.Metrics = observability.NewMetrics()
 	}
-	if opts.Authenticate == nil || opts.Reserve == nil || opts.AcquireUpstream == nil || opts.Estimator == nil {
-		panic("api: Authenticate, Reserve, AcquireUpstream and Estimator are required")
+	if opts.Authenticate == nil || opts.Reserve == nil || opts.Estimator == nil || opts.Executor == nil {
+		panic("api: Authenticate, Reserve, Estimator and Executor are required")
 	}
 	if opts.DefaultMaxTokens <= 0 {
 		opts.DefaultMaxTokens = 4096

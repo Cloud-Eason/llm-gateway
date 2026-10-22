@@ -1,7 +1,7 @@
-// Package router 负责把对外的逻辑模型名（别名）解析为有序的上游目标列表。
+// Package router 负责把对外的逻辑模型名（别名）解析为有序的上游目标列表，
+// 并编排一次请求的执行：能力匹配、熔断、选 key、重试、fallback（executor.go，DESIGN.md §14）。
 //
-// 例如 "chat-default" -> [deepseek/deepseek-chat, openai/gpt-4o-mini]。
-// Phase 1 只使用第一个目标；Phase 4 的 fallback 会按顺序遍历 Targets。
+// 例如 "chat-default" -> [deepseek/deepseek-flash, openai/gpt-4o-mini]。
 package router
 
 import (
@@ -25,7 +25,13 @@ type Target struct {
 	Timeouts Timeouts
 	// Params 是调用该目标时注入的默认参数（只补客户端没有传的字段）。
 	Params map[string]json.RawMessage
+	// Capabilities 是目标支持的能力；为空表示不限制。DropParams 是调用前删除的字段。
+	Capabilities []string
+	DropParams   []string
 }
+
+// ID 是目标的唯一标识（provider/model），用于熔断器、重试预算和指标。
+func (t Target) ID() string { return t.Provider + "/" + t.Model }
 
 // Route 是一个逻辑模型别名及其 fallback 链。
 type Route struct {
@@ -35,6 +41,9 @@ type Route struct {
 	MaxOutputTokens int
 	// DefaultMaxTokens 覆盖全局的 default_max_tokens；0 表示使用全局值。
 	DefaultMaxTokens int
+	// Timeout 是整个请求（所有尝试、退避、fallback）共享的超时预算；0 表示取各目标总超时的最大值。
+	// 首选目标自己的总超时应小于它，否则首选目标挂起到超时后没有时间 fallback。
+	Timeout time.Duration
 }
 
 // Router 构建后只读，可并发访问。

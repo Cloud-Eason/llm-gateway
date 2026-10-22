@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,16 +32,46 @@ const (
 )
 
 type Config struct {
-	Server    ServerConfig     `koanf:"server"`
-	Log       LogConfig        `koanf:"log"`
-	Providers []ProviderConfig `koanf:"providers"`
-	Models    []ModelConfig    `koanf:"models"`
-	Postgres  PostgresConfig   `koanf:"postgres"`
-	Redis     RedisConfig      `koanf:"redis"`
-	Auth      AuthConfig       `koanf:"auth"`
-	Admin     AdminConfig      `koanf:"admin"`
-	RateLimit RateLimitConfig  `koanf:"ratelimit"`
-	Upstream  UpstreamConfig   `koanf:"upstream"`
+	Server     ServerConfig     `koanf:"server"`
+	Log        LogConfig        `koanf:"log"`
+	Providers  []ProviderConfig `koanf:"providers"`
+	Models     []ModelConfig    `koanf:"models"`
+	Postgres   PostgresConfig   `koanf:"postgres"`
+	Redis      RedisConfig      `koanf:"redis"`
+	Auth       AuthConfig       `koanf:"auth"`
+	Admin      AdminConfig      `koanf:"admin"`
+	RateLimit  RateLimitConfig  `koanf:"ratelimit"`
+	Upstream   UpstreamConfig   `koanf:"upstream"`
+	Resilience ResilienceConfig `koanf:"resilience"`
+}
+
+// ResilienceConfig 见 DESIGN.md §14。
+type ResilienceConfig struct {
+	Retry   RetryConfig   `koanf:"retry"`
+	Breaker CircuitConfig `koanf:"breaker"`
+}
+
+type RetryConfig struct {
+	// MaxAttempts 是每个目标的最多尝试次数（含首次），换 key 不计入。
+	MaxAttempts int `koanf:"max_attempts"`
+	// MaxKeySwitches 是每个请求最多因 key 级错误（401/402/429）换 key 的次数。
+	MaxKeySwitches   int           `koanf:"max_key_switches"`
+	Base             time.Duration `koanf:"base"`
+	Cap              time.Duration `koanf:"cap"`
+	BudgetRatio      float64       `koanf:"budget_ratio"`
+	MinRetriesPerSec float64       `koanf:"min_retries_per_sec"`
+}
+
+type CircuitConfig struct {
+	Window         time.Duration `koanf:"window"`
+	Buckets        int           `koanf:"buckets"`
+	MinRequests    int           `koanf:"min_requests"`
+	FailureRate    float64       `koanf:"failure_rate"`
+	SlowCallTTFT   time.Duration `koanf:"slow_call_ttft"`
+	SlowCallUnary  time.Duration `koanf:"slow_call_unary"` // 0 表示非流式不判断慢调用
+	SlowCallRate   float64       `koanf:"slow_call_rate"`
+	OpenDuration   time.Duration `koanf:"open_duration"`
+	HalfOpenProbes int           `koanf:"half_open_probes"`
 }
 
 // 限流降级策略（DESIGN.md §11.6）。
@@ -133,15 +164,32 @@ type LogConfig struct {
 }
 
 type ProviderConfig struct {
-	Name                string            `koanf:"name"`
-	Type                string            `koanf:"type"`
-	BaseURL             string            `koanf:"base_url"`
+	Name    string `koanf:"name"`
+	Type    string `koanf:"type"`
+	BaseURL string `koanf:"base_url"`
+	// Keys 是上游 key 列表；APIKeys 是简写（id 依次为 0、1、…，权重 1），两者不能同时使用。
+	Keys                []KeyConfig       `koanf:"keys"`
 	APIKeys             []string          `koanf:"api_keys"`
+	Cooldown            CooldownConfig    `koanf:"cooldown"`
 	Headers             map[string]string `koanf:"headers"`
 	Timeouts            TimeoutConfig     `koanf:"timeouts"`
 	MaxIdleConnsPerHost int               `koanf:"max_idle_conns_per_host"`
 	// Limits 对该 provider 的每个上游 key 生效。
 	Limits UpstreamLimits `koanf:"limits"`
+}
+
+type KeyConfig struct {
+	ID     string `koanf:"id"`
+	Secret string `koanf:"secret"`
+	Weight int    `koanf:"weight"`
+}
+
+// CooldownConfig 是 key 级错误后的冷却时长（DESIGN.md §14.2）。
+type CooldownConfig struct {
+	RateLimitedBase time.Duration `koanf:"rate_limited_base"`
+	RateLimitedMax  time.Duration `koanf:"rate_limited_max"`
+	Quota           time.Duration `koanf:"quota"`
+	Auth            time.Duration `koanf:"auth"`
 }
 
 type TimeoutConfig struct {
@@ -158,6 +206,8 @@ type ModelConfig struct {
 	Targets []TargetConfig `koanf:"targets"`
 	// MaxOutputTokens 是该别名下模型的最大输出；用于 TPM 预扣的输出上限。0 表示只用 default_max_tokens。
 	MaxOutputTokens int `koanf:"max_output_tokens"`
+	// Timeout 是整个请求（所有尝试、退避、fallback）的超时预算；0 表示取各目标 provider 总超时的最大值。
+	Timeout time.Duration `koanf:"timeout"`
 	// DefaultMaxTokens 覆盖 ratelimit.default_max_tokens：请求没带 max_tokens 时的预扣输出上限。
 	// 思考模式的输出（含推理过程）远长于普通对话，需要单独设置（DESIGN.md §13.1）。
 	DefaultMaxTokens int `koanf:"default_max_tokens"`
@@ -169,14 +219,27 @@ type TargetConfig struct {
 	// Params 是调用这个目标时注入的默认参数，只补客户端没有传的顶层字段。
 	// 挂在目标而不是别名上：厂商专有参数（如 DeepSeek 的 thinking）不能被 fallback 带到其他厂商。
 	Params map[string]any `koanf:"params"`
+	// Capabilities 声明目标支持的能力（tools、json_mode、json_schema、vision）；不声明表示不限制。
+	Capabilities []string `koanf:"capabilities"`
+	// DropParams 是调用该目标前从请求中删除的字段（例如客户端自带的其他厂商专有参数）。
+	DropParams []string `koanf:"drop_params"`
 }
 
-// UsableKeys 返回非空的 API Key（未设置的 ${VAR} 会展开成空字符串）。
-func (p ProviderConfig) UsableKeys() []string {
-	var out []string
-	for _, k := range p.APIKeys {
-		if k = strings.TrimSpace(k); k != "" {
-			out = append(out, k)
+// KnownCapabilities 是可以在 targets[].capabilities 中声明的能力。
+var KnownCapabilities = map[string]bool{"tools": true, "json_mode": true, "json_schema": true, "vision": true}
+
+// UsableKeys 返回 secret 非空的 key（未设置的 ${VAR} 会展开成空字符串）。
+// api_keys 简写的 id 取其在列表中的位置，空的条目被跳过时其余 key 的 id 不变。
+func (p ProviderConfig) UsableKeys() []KeyConfig {
+	var out []KeyConfig
+	for _, k := range p.Keys {
+		if k.Secret = strings.TrimSpace(k.Secret); k.Secret != "" {
+			out = append(out, KeyConfig{ID: k.ID, Secret: k.Secret, Weight: max(k.Weight, 1)})
+		}
+	}
+	for i, s := range p.APIKeys {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, KeyConfig{ID: strconv.Itoa(i), Secret: s, Weight: 1})
 		}
 	}
 	return out
@@ -256,6 +319,21 @@ func (c *Config) applyDefaults() {
 	setDefault(&rl.RedisBreaker.OpenFor, 5*time.Second)
 	setDefault(&rl.SettleTimeout, time.Second)
 	setDefault(&c.Upstream.AcquireTimeout, 2*time.Second)
+	rt, br := &c.Resilience.Retry, &c.Resilience.Breaker
+	setDefault(&rt.MaxAttempts, 2)
+	setDefault(&rt.MaxKeySwitches, 2)
+	setDefault(&rt.Base, 100*time.Millisecond)
+	setDefault(&rt.Cap, 2*time.Second)
+	setDefault(&rt.BudgetRatio, 0.1)
+	setDefault(&rt.MinRetriesPerSec, 5.0)
+	setDefault(&br.Window, 10*time.Second)
+	setDefault(&br.Buckets, 10)
+	setDefault(&br.MinRequests, 20)
+	setDefault(&br.FailureRate, 0.5)
+	setDefault(&br.SlowCallTTFT, 10*time.Second)
+	setDefault(&br.SlowCallRate, 0.8)
+	setDefault(&br.OpenDuration, 15*time.Second)
+	setDefault(&br.HalfOpenProbes, 3)
 	setDefault(&c.Log.Level, "info")
 	setDefault(&c.Log.Format, "json")
 	for i := range c.Providers {
@@ -266,6 +344,10 @@ func (c *Config) applyDefaults() {
 		setDefault(&p.Timeouts.Total, 300*time.Second)
 		setDefault(&p.Timeouts.Idle, min(30*time.Second, p.Timeouts.Total))
 		setDefault(&p.MaxIdleConnsPerHost, 256)
+		setDefault(&p.Cooldown.RateLimitedBase, time.Second)
+		setDefault(&p.Cooldown.RateLimitedMax, 60*time.Second)
+		setDefault(&p.Cooldown.Quota, 30*time.Minute)
+		setDefault(&p.Cooldown.Auth, time.Hour)
 	}
 }
 
@@ -298,6 +380,16 @@ func (c *Config) Validate() error {
 		if p.Timeouts.TTFT > p.Timeouts.Total {
 			errs = append(errs, fmt.Errorf("provider %q: timeouts.ttft must not exceed timeouts.total", p.Name))
 		}
+		if len(p.Keys) > 0 && len(p.APIKeys) > 0 {
+			errs = append(errs, fmt.Errorf("provider %q: use either keys or api_keys, not both", p.Name))
+		}
+		ids := map[string]bool{}
+		for j, k := range p.Keys {
+			if k.ID == "" || ids[k.ID] {
+				errs = append(errs, fmt.Errorf("provider %q keys[%d]: id must be non-empty and unique", p.Name, j))
+			}
+			ids[k.ID] = true
+		}
 		if p.Timeouts.Idle > p.Timeouts.Total {
 			errs = append(errs, fmt.Errorf("provider %q: timeouts.idle must not exceed timeouts.total", p.Name))
 		}
@@ -320,6 +412,11 @@ func (c *Config) Validate() error {
 			}
 			if t.Model == "" {
 				errs = append(errs, fmt.Errorf("model %q targets[%d]: model is required", m.Name, j))
+			}
+			for _, c := range t.Capabilities {
+				if !KnownCapabilities[c] {
+					errs = append(errs, fmt.Errorf("model %q targets[%d]: unknown capability %q", m.Name, j, c))
+				}
 			}
 			for k := range t.Params {
 				if openai.ReservedParams[k] {

@@ -22,6 +22,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/provider/openaicompat"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider/providertest"
 	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
+	"github.com/Cloud-Eason/llm-gateway/internal/resilience"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 	"github.com/Cloud-Eason/llm-gateway/internal/tokenize"
 )
@@ -49,7 +50,7 @@ func newHandlerWithMetrics(t *testing.T, p provider.Provider, to router.Timeouts
 	if err != nil {
 		t.Fatal(err)
 	}
-	return api.NewHandler(withLimits(api.Options{Router: rt, Providers: reg, StreamWriteTimeout: 5 * time.Second, Metrics: m,
+	return api.NewHandler(withLimits(reg, api.Options{Router: rt, StreamWriteTimeout: 5 * time.Second, Metrics: m,
 		Authenticate: asPrincipal(&auth.Principal{KeyID: "k1", TenantID: "t1", AllowedModels: []string{auth.AllModels}, RPMLimit: 60, TPMLimit: 100000})}))
 }
 
@@ -101,7 +102,7 @@ func (f *fakeLimiter) snapshot() (reserved, settled []int64) {
 	return append([]int64(nil), f.reserved...), append([]int64(nil), f.settled...)
 }
 
-func allowUpstream(context.Context, string, string, int64) (api.Settler, error) {
+func allowUpstream(context.Context, string, string, int64) (router.Lease, error) {
 	return noopSettler{}, nil
 }
 
@@ -111,13 +112,28 @@ func (noopSettler) Settle(int64) {}
 
 var permissive = &fakeLimiter{}
 
-// withLimits 补上限流相关的必填依赖（全部放行）。
-func withLimits(o api.Options) api.Options {
+// testExecutor 为每个 provider 建一个只有一把 key 的 Key 池；熔断器的最小请求数设得很大（这些测试不关心熔断），
+// 退避很短。熔断、换 key、fallback 的行为在 internal/router 中测试。
+func testExecutor(reg *provider.Registry, acquire router.AcquireFunc) *router.Executor {
+	pools := map[string]*provider.KeyPool{}
+	for _, name := range reg.Names() {
+		pools[name] = provider.NewKeyPool(name, []provider.Key{{ID: "k0", Secret: "test-key"}}, provider.KeyPoolOptions{
+			Cooldown: provider.CooldownConfig{RateLimitedBase: time.Second, RateLimitedMax: time.Minute, Quota: time.Minute, Auth: time.Minute}})
+	}
+	return router.NewExecutor(reg, pools, acquire, router.ExecutorOptions{Config: router.ExecConfig{
+		MaxAttempts: 2, MaxKeySwitches: 2, BackoffBase: time.Millisecond, BackoffCap: 5 * time.Millisecond,
+		BudgetRatio: 0.1, MinRetriesPerSec: 100,
+		Breaker: resilience.BreakerConfig{Window: 10 * time.Second, Buckets: 10, MinRequests: 1000, FailureRate: 0.5, OpenDuration: time.Second, HalfOpenProbes: 1},
+	}})
+}
+
+// withLimits 补上限流与编排相关的必填依赖（全部放行）。
+func withLimits(reg *provider.Registry, o api.Options) api.Options {
+	if o.Executor == nil {
+		o.Executor = testExecutor(reg, allowUpstream)
+	}
 	if o.Reserve == nil {
 		o.Reserve = permissive.reserve
-	}
-	if o.AcquireUpstream == nil {
-		o.AcquireUpstream = allowUpstream
 	}
 	if o.Estimator == nil {
 		o.Estimator = estimatorForTests()
@@ -364,7 +380,7 @@ func keepAliveUpstream(t *testing.T, firstChunks int) (*openaicompat.Client, <-c
 		}
 	}))
 	t.Cleanup(ts.Close)
-	c, err := openaicompat.New(openaicompat.Config{Name: "keepalive", BaseURL: ts.URL + "/v1", APIKey: "k"})
+	c, err := openaicompat.New(openaicompat.Config{Name: "keepalive", BaseURL: ts.URL + "/v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +524,7 @@ func TestModelPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := api.NewHandler(withLimits(api.Options{Router: rt, Providers: reg,
+	h := api.NewHandler(withLimits(reg, api.Options{Router: rt,
 		Authenticate: asPrincipal(&auth.Principal{AllowedModels: []string{"test-model", "not-deployed-yet"}})}))
 
 	rec := do(h, `{"model":"secret-model","messages":[{"role":"user","content":"hi"}]}`)
@@ -535,7 +551,7 @@ func TestHandlerWithoutPrincipalFailsClosed(t *testing.T) {
 	reg, _ := provider.NewRegistry(&providertest.Fake{ProviderName: "fake"})
 	rt, _ := router.New([]router.Route{{Alias: "test-model", Targets: []router.Target{{Provider: "fake", Model: "up"}}}}, reg.Has)
 	noop := func(next http.Handler) http.Handler { return next }
-	h := api.NewHandler(withLimits(api.Options{Router: rt, Providers: reg, Authenticate: noop}))
+	h := api.NewHandler(withLimits(reg, api.Options{Router: rt, Authenticate: noop}))
 	if rec := do(h, unaryBody); rec.Code != http.StatusInternalServerError {
 		t.Fatalf("got %d, want 500 when no principal is present", rec.Code)
 	}
@@ -550,7 +566,7 @@ func TestTargetParamsAreInjectedWithoutOverridingClient(t *testing.T) {
 	reg, _ := provider.NewRegistry(fake)
 	rt, _ := router.New([]router.Route{{Alias: "test-model", Targets: []router.Target{{Provider: "fake", Model: "up",
 		Params: map[string]json.RawMessage{"thinking": json.RawMessage(`{"type":"disabled"}`)}}}}}, reg.Has)
-	h := api.NewHandler(withLimits(api.Options{Router: rt, Providers: reg,
+	h := api.NewHandler(withLimits(reg, api.Options{Router: rt,
 		Authenticate: asPrincipal(&auth.Principal{AllowedModels: []string{"*"}, RPMLimit: 60, TPMLimit: 100000})}))
 
 	do(h, `{"model":"test-model","messages":[{"role":"user","content":"hi"}]}`)

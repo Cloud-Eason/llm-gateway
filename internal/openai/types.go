@@ -161,6 +161,30 @@ func (r *ChatCompletionRequest) WithDefaults(defaults map[string]json.RawMessage
 	return &out, nil
 }
 
+// WithoutParams 返回删掉指定未知字段（Extra）后的副本，用于 targets[].drop_params。
+// 只作用于网关不认识的字段：已知字段（temperature 等）是 OpenAI 协议的一部分，各家都支持。
+func (r *ChatCompletionRequest) WithoutParams(names []string) *ChatCompletionRequest {
+	drop := false
+	for _, n := range names {
+		if _, ok := r.Extra[n]; ok {
+			drop = true
+			break
+		}
+	}
+	if !drop {
+		return r
+	}
+	c := *r
+	c.Extra = make(map[string]json.RawMessage, len(r.Extra))
+	for k, v := range r.Extra {
+		c.Extra[k] = v
+	}
+	for _, n := range names {
+		delete(c.Extra, n)
+	}
+	return &c
+}
+
 // Usage 是上游返回的 token 用量。
 type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`

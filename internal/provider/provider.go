@@ -18,11 +18,11 @@ import (
 type Provider interface {
 	// Name 是配置中的 provider 名称，例如 "deepseek"。
 	Name() string
-	// ChatCompletion 发起非流式请求。req.Model 已经是上游真实模型名。
-	ChatCompletion(ctx context.Context, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error)
+	// ChatCompletion 发起非流式请求。req.Model 已经是上游真实模型名；apiKey 由 Key 池为每次调用选出。
+	ChatCompletion(ctx context.Context, apiKey string, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error)
 	// ChatCompletionStream 发起流式请求，返回时上游已经返回 200 响应头。
 	// ctx 取消时，实现必须中断上游连接。
-	ChatCompletionStream(ctx context.Context, req *openai.ChatCompletionRequest) (Stream, error)
+	ChatCompletionStream(ctx context.Context, apiKey string, req *openai.ChatCompletionRequest) (Stream, error)
 }
 
 // Stream 是一个拉取式（pull-based）的 chunk 迭代器。

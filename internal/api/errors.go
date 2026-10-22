@@ -4,17 +4,16 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
+	"github.com/Cloud-Eason/llm-gateway/internal/router"
 )
 
-var (
-	errTTFTTimeout  = errors.New("time to first token exceeded")
-	errIdleTimeout  = errors.New("upstream stream idle timeout exceeded")
-	errTotalTimeout = errors.New("upstream total timeout exceeded")
-)
+// errIdleTimeout 是 chunk 间空闲超时的取消原因（由 handler 的计时器触发）；TTFT 与总超时由编排器负责（router.Err*）。
+var errIdleTimeout = errors.New("upstream stream idle timeout exceeded")
 
 func newErr(status int, typ, code, msg string, cause error) *openai.HTTPError {
 	e := openai.NewHTTPError(status, typ, code, msg)
@@ -28,14 +27,29 @@ func newErr(status int, typ, code, msg string, cause error) *openai.HTTPError {
 //   - 上游 429 不直接转成 429：客户端并没有超出"它自己的"配额，429 留给 Phase 3 的用户侧限流，
 //     这里返回 503 + Retry-After，语义是"服务暂时不可用"。
 //
-// ctx 是本次上游调用的 context，用 context.Cause 区分 TTFT、空闲和总超时。
+// ctx 是流式会话的上游 context（流中途出错时），用 context.Cause 区分空闲超时与总超时；其余情况传 nil。
 func toHTTPError(ctx context.Context, err error) *openai.HTTPError {
-	switch cause := context.Cause(ctx); {
-	case errors.Is(cause, errTTFTTimeout):
-		return newErr(http.StatusGatewayTimeout, openai.ErrTypeAPI, "upstream_ttft_timeout", "Upstream did not produce the first token in time", err)
+	var cause error
+	if ctx != nil {
+		cause = context.Cause(ctx)
+	}
+	var capErr *router.CapabilityError
+	var unavailable *router.UnavailableError
+	switch {
+	case errors.As(err, &capErr):
+		e := newErr(http.StatusBadRequest, openai.ErrTypeInvalidRequest, "model_capability_unsupported",
+			"This model does not support the requested feature(s): "+strings.Join(capErr.Need, ", "), err)
+		return e
+	case errors.As(err, &unavailable):
+		e := newErr(http.StatusServiceUnavailable, openai.ErrTypeAPI, "upstream_unavailable",
+			"All upstream providers for this model are temporarily unavailable, please retry", err)
+		e.RetryAfter = unavailable.RetryAfter
+		return e
 	case errors.Is(cause, errIdleTimeout):
 		return newErr(http.StatusGatewayTimeout, openai.ErrTypeAPI, "upstream_idle_timeout", "Upstream stopped sending data", err)
-	case errors.Is(cause, errTotalTimeout):
+	case errors.Is(err, router.ErrTTFTTimeout) || errors.Is(cause, router.ErrTTFTTimeout):
+		return newErr(http.StatusGatewayTimeout, openai.ErrTypeAPI, "upstream_ttft_timeout", "Upstream did not produce the first token in time", err)
+	case errors.Is(err, router.ErrAttemptTimeout) || errors.Is(cause, router.ErrAttemptTimeout):
 		return newErr(http.StatusGatewayTimeout, openai.ErrTypeAPI, "upstream_timeout", "Upstream request timed out", err)
 	}
 
@@ -64,11 +78,4 @@ func toHTTPError(ctx context.Context, err error) *openai.HTTPError {
 	default:
 		return newErr(http.StatusBadGateway, openai.ErrTypeAPI, "upstream_error", "Upstream provider returned an error", err)
 	}
-}
-
-func withTimeoutCause(parent context.Context, d time.Duration, cause error) (context.Context, context.CancelFunc) {
-	if d <= 0 {
-		return context.WithCancel(parent)
-	}
-	return context.WithTimeoutCause(parent, d, cause)
 }

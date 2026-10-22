@@ -21,7 +21,7 @@ import (
 type limitedSetup struct {
 	to       router.Timeouts
 	maxOut   int // route.MaxOutputTokens
-	acquire  api.AcquireFunc
+	acquire  router.AcquireFunc
 	limiter  *fakeLimiter
 	principl *auth.Principal
 }
@@ -40,9 +40,9 @@ func newLimitedHandler(t *testing.T, p provider.Provider, s limitedSetup) http.H
 	if pr == nil {
 		pr = &auth.Principal{KeyID: "k1", AllowedModels: []string{"*"}, RPMLimit: 60, TPMLimit: 100000}
 	}
-	return api.NewHandler(withLimits(api.Options{
-		Router: rt, Providers: reg, Authenticate: asPrincipal(pr),
-		Reserve: s.limiter.reserve, AcquireUpstream: s.acquire, DefaultMaxTokens: 4096,
+	return api.NewHandler(withLimits(reg, api.Options{
+		Router: rt, Authenticate: asPrincipal(pr), Executor: testExecutor(reg, s.acquire),
+		Reserve: s.limiter.reserve, DefaultMaxTokens: 4096,
 	}))
 }
 
@@ -145,7 +145,7 @@ func TestSettlementOnEveryPath(t *testing.T) {
 			return resp, err
 		}}
 	}
-	busy := func(context.Context, string, string, int64) (api.Settler, error) {
+	busy := func(context.Context, string, string, int64) (router.Lease, error) {
 		return nil, ratelimit.ErrUpstreamBusy
 	}
 
@@ -154,7 +154,7 @@ func TestSettlementOnEveryPath(t *testing.T) {
 		p       provider.Provider
 		body    string
 		to      router.Timeouts
-		acquire api.AcquireFunc
+		acquire router.AcquireFunc
 		status  int
 		want    int64
 	}{

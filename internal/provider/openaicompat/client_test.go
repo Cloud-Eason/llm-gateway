@@ -33,7 +33,7 @@ func newMock(t *testing.T, cfg mockllm.Config) (*mockllm.Server, string) {
 
 func newClient(t *testing.T, baseURL string) *openaicompat.Client {
 	t.Helper()
-	c, err := openaicompat.New(openaicompat.Config{Name: "mock", BaseURL: baseURL + "/v1", APIKey: "test-key"})
+	c, err := openaicompat.New(openaicompat.Config{Name: "mock", BaseURL: baseURL + "/v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func asUpstream(t *testing.T, err error) *provider.UpstreamError {
 
 func TestChatCompletion(t *testing.T) {
 	_, url := newMock(t, mockllm.Config{})
-	resp, err := newClient(t, url).ChatCompletion(context.Background(), chatReq())
+	resp, err := newClient(t, url).ChatCompletion(context.Background(), "test-key", chatReq())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestChatCompletion(t *testing.T) {
 
 func TestStreamAlwaysRequestsUsage(t *testing.T) {
 	_, url := newMock(t, mockllm.Config{})
-	s, err := newClient(t, url).ChatCompletionStream(context.Background(), chatReq())
+	s, err := newClient(t, url).ChatCompletionStream(context.Background(), "test-key", chatReq())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestErrorClassification(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, url := newMock(t, tc.cfg)
-			_, err := newClient(t, url).ChatCompletion(context.Background(), chatReq())
+			_, err := newClient(t, url).ChatCompletion(context.Background(), "test-key", chatReq())
 			ue := asUpstream(t, err)
 			if ue.Kind != tc.kind || ue.RetryAfter != tc.retry {
 				t.Fatalf("got kind=%s retryAfter=%s, want kind=%s retryAfter=%s", ue.Kind, ue.RetryAfter, tc.kind, tc.retry)
@@ -129,7 +129,7 @@ func TestErrorClassification(t *testing.T) {
 func TestStreamCancelPropagatesToUpstream(t *testing.T) {
 	m, url := newMock(t, mockllm.Config{CompletionTokens: 200, ChunkInterval: mockllm.Duration(50 * time.Millisecond)})
 	ctx, cancel := context.WithCancel(context.Background())
-	s, err := newClient(t, url).ChatCompletionStream(ctx, chatReq())
+	s, err := newClient(t, url).ChatCompletionStream(ctx, "test-key", chatReq())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestSSEParserEdgeCases(t *testing.T) {
 			}))
 			defer ts.Close()
 
-			s, err := newClient(t, ts.URL).ChatCompletionStream(context.Background(), chatReq())
+			s, err := newClient(t, ts.URL).ChatCompletionStream(context.Background(), "test-key", chatReq())
 			if err != nil {
 				t.Fatal(err)
 			}
