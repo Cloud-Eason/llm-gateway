@@ -29,15 +29,17 @@ type Metrics struct {
 	Tokens          *prometheus.CounterVec   // llm_tokens_total{model, provider, type}
 
 	// 以下指标由后续阶段埋点。
-	CostUSD              *prometheus.CounterVec   // llm_cost_usd_total{model, tenant}（Phase 7）
-	CacheHits            *prometheus.CounterVec   // llm_cache_hits_total{layer}（Phase 6）
-	RateLimitRejections  *prometheus.CounterVec   // llm_ratelimit_rejections_total{dimension}（Phase 3）
-	RateLimitDegraded    prometheus.Gauge         // llm_ratelimit_degraded：1 表示 Redis 不可用、限流已降级（Phase 3）
-	RedisOpDuration      *prometheus.HistogramVec // gateway_redis_op_duration_seconds{op}（Phase 3）
-	RedisBreakerState    prometheus.Gauge         // gateway_redis_breaker_state：0=closed 1=open（Phase 3）
-	CircuitBreakerState  *prometheus.GaugeVec     // llm_circuit_breaker_state{provider, model}，0=closed 1=half_open 2=open（Phase 4）
-	Fallbacks            *prometheus.CounterVec   // llm_fallback_total{from, to}（Phase 4）
-	UpstreamKeyCooldowns *prometheus.CounterVec   // llm_upstream_key_cooldowns_total{provider, reason}（Phase 4）
+	CostUSD               *prometheus.CounterVec   // llm_cost_usd_total{model, tenant}（Phase 7）
+	CacheHits             *prometheus.CounterVec   // llm_cache_hits_total{layer}（Phase 6）
+	RateLimitRejections   *prometheus.CounterVec   // llm_ratelimit_rejections_total{dimension}（Phase 3）
+	RateLimitDegraded     prometheus.Gauge         // llm_ratelimit_degraded：1 表示 Redis 不可用、限流已降级（Phase 3）
+	RedisOpDuration       *prometheus.HistogramVec // gateway_redis_op_duration_seconds{op}（Phase 3）
+	RedisBreakerState     prometheus.Gauge         // gateway_redis_breaker_state：0=closed 1=open（Phase 3）
+	CircuitBreakerState   *prometheus.GaugeVec     // llm_circuit_breaker_state{provider, model}，0=closed 1=half_open 2=open（Phase 4）
+	Fallbacks             *prometheus.CounterVec   // llm_fallback_total{from, to}（Phase 4）
+	UpstreamKeyCooldowns  *prometheus.CounterVec   // llm_upstream_key_cooldowns_total{provider, reason}（Phase 4）
+	UpstreamKeysAvailable *prometheus.GaugeVec     // llm_upstream_keys_available{provider}（Phase 4）
+	UpstreamAttempts      *prometheus.CounterVec   // llm_upstream_attempts_total{provider, model, outcome}（Phase 4）
 
 	Inflight prometheus.Gauge // gateway_inflight_requests
 
@@ -97,6 +99,10 @@ func NewMetrics() *Metrics {
 		Inflight: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "gateway_inflight_requests", Help: "Requests currently being served.",
 		})).(prometheus.Gauge),
+		UpstreamKeysAvailable: f.gauge("llm_upstream_keys_available", "Upstream API keys not in cooldown.",
+			"provider"),
+		UpstreamAttempts: f.counter("llm_upstream_attempts_total", "Upstream call attempts (including retries, key switches and fallbacks) and skipped targets.",
+			"provider", "model", "outcome"),
 		AuthRequests: f.counter("gateway_auth_requests_total", "API key authentication outcomes.",
 			"result"),
 		AuthCacheLookups: f.counter("gateway_auth_cache_lookups_total", "Auth cache lookups by layer and result.",
