@@ -1,0 +1,85 @@
+package config_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Cloud-Eason/llm-gateway/internal/config"
+)
+
+func writeConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "gateway.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const baseYAML = `
+server:
+  addr: ":8080"
+providers:
+  - name: mock
+    base_url: ${TEST_MOCK_URL:-http://localhost:9000/v1}
+    api_keys: ["${TEST_MOCK_KEY}", "${TEST_UNSET_KEY}"]
+    timeouts:
+      ttft: 2s
+models:
+  - name: mock-chat
+    targets:
+      - provider: mock
+        model: mock-1
+`
+
+func TestLoadExpandsEnvAndAppliesOverrides(t *testing.T) {
+	t.Setenv("TEST_MOCK_KEY", "secret")
+	t.Setenv("GATEWAY_SERVER__ADDR", ":9999")
+	t.Setenv("GATEWAY_SERVER__SHUTDOWN_TIMEOUT", "7s")
+
+	cfg, err := config.Load(writeConfig(t, baseYAML))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.Addr != ":9999" {
+		t.Errorf("addr = %q, env override not applied", cfg.Server.Addr)
+	}
+	if cfg.Server.ShutdownTimeout != 7*time.Second {
+		t.Errorf("shutdown_timeout = %s, want 7s", cfg.Server.ShutdownTimeout)
+	}
+	p := cfg.Providers[0]
+	if p.BaseURL != "http://localhost:9000/v1" {
+		t.Errorf("base_url = %q, default value not applied", p.BaseURL)
+	}
+	if keys := p.UsableKeys(); len(keys) != 1 || keys[0] != "secret" {
+		t.Errorf("usable keys = %v, want [secret]", keys)
+	}
+	if p.Timeouts.TTFT != 2*time.Second || p.Timeouts.Idle != 30*time.Second || p.Timeouts.Total != 300*time.Second {
+		t.Errorf("timeouts = %+v", p.Timeouts)
+	}
+	if p.Type != config.ProviderTypeOpenAICompatible {
+		t.Errorf("type default not applied: %q", p.Type)
+	}
+}
+
+func TestValidateRejectsUnknownProvider(t *testing.T) {
+	bad := strings.Replace(baseYAML, "provider: mock", "provider: ghost", 1)
+	_, err := config.Load(writeConfig(t, bad))
+	if err == nil || !strings.Contains(err.Error(), `unknown provider "ghost"`) {
+		t.Fatalf("expected unknown provider error, got %v", err)
+	}
+}
+
+func TestIdleDefaultNeverExceedsTotal(t *testing.T) {
+	short := strings.Replace(baseYAML, "ttft: 2s", "ttft: 2s\n      total: 10s", 1)
+	cfg, err := config.Load(writeConfig(t, short))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Providers[0].Timeouts.Idle; got != 10*time.Second {
+		t.Errorf("idle = %s, want default capped at total (10s)", got)
+	}
+}

@@ -1,0 +1,157 @@
+package observability
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+// UnknownLabel 用于还不知道取值的标签（例如请求体解析失败时的 model）。
+// 标签值绝不能直接取自客户端输入：任意 model 字符串会让时间序列数量失控。
+const UnknownLabel = "unknown"
+
+// Metrics 集中定义网关的全部 Prometheus 指标。
+//
+// 所有指标在 Phase 1 一次性注册，名称和标签就此固定；各阶段只负责在对应位置埋点，
+// dashboard 和告警规则可以先于实现编写。标签基数约束：
+// model 是逻辑别名、provider 来自配置、tenant 是企业内部租户（几十到几百）——
+// 绝不使用 api_key、request_id、user 作为标签。
+type Metrics struct {
+	registry *prometheus.Registry
+
+	Requests        *prometheus.CounterVec   // llm_requests_total{model, provider, status, cache_hit}
+	RequestDuration *prometheus.HistogramVec // llm_request_duration_seconds{model, provider, stream}
+	TTFT            *prometheus.HistogramVec // llm_time_to_first_token_seconds{model, provider}
+	Tokens          *prometheus.CounterVec   // llm_tokens_total{model, provider, type}
+
+	// 以下指标由后续阶段埋点。
+	CostUSD              *prometheus.CounterVec // llm_cost_usd_total{model, tenant}（Phase 7）
+	CacheHits            *prometheus.CounterVec // llm_cache_hits_total{layer}（Phase 6）
+	RateLimitRejections  *prometheus.CounterVec // llm_ratelimit_rejections_total{dimension}（Phase 3）
+	RateLimitDegraded    prometheus.Gauge       // llm_ratelimit_degraded：1 表示 Redis 不可用、限流已降级（Phase 3）
+	CircuitBreakerState  *prometheus.GaugeVec   // llm_circuit_breaker_state{provider, model}，0=closed 1=half_open 2=open（Phase 4）
+	Fallbacks            *prometheus.CounterVec // llm_fallback_total{from, to}（Phase 4）
+	UpstreamKeyCooldowns *prometheus.CounterVec // llm_upstream_key_cooldowns_total{provider, reason}（Phase 4）
+
+	Inflight prometheus.Gauge // gateway_inflight_requests
+}
+
+// 桶边界针对 LLM 调用定制：默认桶（5ms~10s）对动辄几十秒的生成请求没有分辨率。
+var (
+	durationBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 300}
+	ttftBuckets     = []float64{0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 30}
+)
+
+// NewMetrics 创建并注册全部指标。使用独立的 Registry 而不是全局默认的，
+// 这样测试可以各自创建实例，互不冲突。
+func NewMetrics() *Metrics {
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(
+		collectors.NewGoCollector(), // goroutine 数、堆内存：流式压测场景要看
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+	)
+	f := factory{reg}
+	return &Metrics{
+		registry: reg,
+		Requests: f.counter("llm_requests_total", "Chat completion requests by outcome.",
+			"model", "provider", "status", "cache_hit"),
+		RequestDuration: f.histogram("llm_request_duration_seconds", "End-to-end chat completion latency as seen by the gateway.",
+			durationBuckets, "model", "provider", "stream"),
+		TTFT: f.histogram("llm_time_to_first_token_seconds", "Time from request arrival to the first streamed chunk sent to the client.",
+			ttftBuckets, "model", "provider"),
+		Tokens: f.counter("llm_tokens_total", "Tokens reported by upstream usage.",
+			"model", "provider", "type"),
+		CostUSD: f.counter("llm_cost_usd_total", "Estimated upstream cost in USD.",
+			"model", "tenant"),
+		CacheHits: f.counter("llm_cache_hits_total", "Response cache hits by layer.",
+			"layer"),
+		RateLimitRejections: f.counter("llm_ratelimit_rejections_total", "Requests rejected by user-side rate limits and quotas.",
+			"dimension"),
+		RateLimitDegraded: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "llm_ratelimit_degraded", Help: "1 when Redis is unavailable and rate limiting runs in its degraded mode.",
+		})).(prometheus.Gauge),
+		CircuitBreakerState: f.gauge("llm_circuit_breaker_state", "Circuit breaker state: 0=closed, 1=half_open, 2=open.",
+			"provider", "model"),
+		Fallbacks: f.counter("llm_fallback_total", "Requests served by a fallback target.",
+			"from", "to"),
+		UpstreamKeyCooldowns: f.counter("llm_upstream_key_cooldowns_total", "Upstream API keys put into cooldown.",
+			"provider", "reason"),
+		Inflight: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "gateway_inflight_requests", Help: "Requests currently being served.",
+		})).(prometheus.Gauge),
+	}
+}
+
+// Handler 暴露 /metrics。
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{Registry: m.registry})
+}
+
+// Registry 供测试读取指标值。
+func (m *Metrics) Registry() *prometheus.Registry { return m.registry }
+
+// TrackInflight 统计进行中的请求数（流式请求在整个流结束前都计入）。
+func (m *Metrics) TrackInflight(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		m.Inflight.Inc()
+		defer m.Inflight.Dec()
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ChatRecord 是一次 chat completion 请求的结果摘要，handler 在请求结束时上报一次。
+type ChatRecord struct {
+	Model    string // 逻辑别名；未解析出来时为 UnknownLabel
+	Provider string // 实际服务的 provider；未选出时为 UnknownLabel
+	Stream   bool
+	// Status 是请求的最终结果：通常就是 HTTP 状态码；客户端提前断开记为 499；
+	// 流已开始后上游失败时，HTTP 层已经是 200，这里记录 error 事件对应的状态码，
+	// 这样错误率才能反映真实的失败。
+	Status           int
+	CacheHit         string // "" 表示未命中，否则为 exact | semantic
+	Duration         time.Duration
+	TTFT             time.Duration // 仅流式且至少写出一个 chunk 时 > 0
+	PromptTokens     int
+	CompletionTokens int
+}
+
+func (m *Metrics) ObserveChat(rec ChatRecord) {
+	cache := rec.CacheHit
+	if cache == "" {
+		cache = "miss"
+	}
+	m.Requests.WithLabelValues(rec.Model, rec.Provider, strconv.Itoa(rec.Status), cache).Inc()
+	m.RequestDuration.WithLabelValues(rec.Model, rec.Provider, strconv.FormatBool(rec.Stream)).Observe(rec.Duration.Seconds())
+	if rec.TTFT > 0 {
+		m.TTFT.WithLabelValues(rec.Model, rec.Provider).Observe(rec.TTFT.Seconds())
+	}
+	if rec.PromptTokens > 0 {
+		m.Tokens.WithLabelValues(rec.Model, rec.Provider, "prompt").Add(float64(rec.PromptTokens))
+	}
+	if rec.CompletionTokens > 0 {
+		m.Tokens.WithLabelValues(rec.Model, rec.Provider, "completion").Add(float64(rec.CompletionTokens))
+	}
+}
+
+type factory struct{ reg *prometheus.Registry }
+
+func (f factory) register(c prometheus.Collector) prometheus.Collector {
+	f.reg.MustRegister(c)
+	return c
+}
+
+func (f factory) counter(name, help string, labels ...string) *prometheus.CounterVec {
+	return f.register(prometheus.NewCounterVec(prometheus.CounterOpts{Name: name, Help: help}, labels)).(*prometheus.CounterVec)
+}
+
+func (f factory) gauge(name, help string, labels ...string) *prometheus.GaugeVec {
+	return f.register(prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: name, Help: help}, labels)).(*prometheus.GaugeVec)
+}
+
+func (f factory) histogram(name, help string, buckets []float64, labels ...string) *prometheus.HistogramVec {
+	return f.register(prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: name, Help: help, Buckets: buckets}, labels)).(*prometheus.HistogramVec)
+}

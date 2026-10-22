@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: llm-gateway
+    folder: LLM Gateway
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false    # 配置即代码：改 dashboard 请改 deploy/grafana/dashboards/*.json
+    options:
+      path: /var/lib/grafana/dashboards

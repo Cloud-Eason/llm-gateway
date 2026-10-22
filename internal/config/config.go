@@ -1,0 +1,218 @@
+// Package config 加载网关配置：YAML 文件 + 环境变量覆盖。
+//
+// 两种环境变量机制：
+//  1. YAML 中的 ${VAR} / ${VAR:-default} 占位符：用于密钥（API Key 不进代码库、不进镜像）
+//     以及列表元素这类无法用路径覆盖的字段。
+//  2. GATEWAY_ 前缀的路径覆盖：GATEWAY_SERVER__ADDR=:9090 覆盖 server.addr
+//     （双下划线表示层级，单下划线保留给字段名本身，如 read_header_timeout）。
+package config
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/env"
+	"github.com/knadh/koanf/providers/rawbytes"
+	"github.com/knadh/koanf/v2"
+)
+
+const (
+	EnvPrefix                    = "GATEWAY_"
+	ProviderTypeOpenAICompatible = "openai_compatible"
+)
+
+type Config struct {
+	Server    ServerConfig     `koanf:"server"`
+	Log       LogConfig        `koanf:"log"`
+	Providers []ProviderConfig `koanf:"providers"`
+	Models    []ModelConfig    `koanf:"models"`
+}
+
+type ServerConfig struct {
+	Addr              string        `koanf:"addr"`
+	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout"`
+	// BodyReadTimeout 只约束读取请求体的时间（防慢速攻击），不影响后续的长时间流式响应。
+	BodyReadTimeout time.Duration `koanf:"body_read_timeout"`
+	// StreamWriteTimeout 是单次写出（一个 chunk）的超时，防止慢客户端长期占住连接。
+	StreamWriteTimeout time.Duration `koanf:"stream_write_timeout"`
+	IdleTimeout        time.Duration `koanf:"idle_timeout"`
+	ShutdownTimeout    time.Duration `koanf:"shutdown_timeout"`
+	// DrainDelay：收到 SIGTERM 后先把 /readyz 置为 503 并等待这段时间，
+	// 让负载均衡器摘掉本实例，再停止监听。docker-compose 下可为 0，K8s 下建议 5s 左右。
+	DrainDelay   time.Duration `koanf:"drain_delay"`
+	MaxBodyBytes int64         `koanf:"max_body_bytes"`
+}
+
+type LogConfig struct {
+	Level  string `koanf:"level"`
+	Format string `koanf:"format"`
+}
+
+type ProviderConfig struct {
+	Name                string            `koanf:"name"`
+	Type                string            `koanf:"type"`
+	BaseURL             string            `koanf:"base_url"`
+	APIKeys             []string          `koanf:"api_keys"`
+	Headers             map[string]string `koanf:"headers"`
+	Timeouts            TimeoutConfig     `koanf:"timeouts"`
+	MaxIdleConnsPerHost int               `koanf:"max_idle_conns_per_host"`
+}
+
+type TimeoutConfig struct {
+	Connect time.Duration `koanf:"connect"`
+	TTFT    time.Duration `koanf:"ttft"`
+	// Idle 是流式响应中相邻两个 chunk 之间的最长间隔：上游卡住但不断开连接时，
+	// 只有它能在总超时之前发现问题。
+	Idle  time.Duration `koanf:"idle"`
+	Total time.Duration `koanf:"total"`
+}
+
+type ModelConfig struct {
+	Name    string         `koanf:"name"`
+	Targets []TargetConfig `koanf:"targets"`
+}
+
+type TargetConfig struct {
+	Provider string `koanf:"provider"`
+	Model    string `koanf:"model"`
+}
+
+// UsableKeys 返回非空的 API Key（未设置的 ${VAR} 会展开成空字符串）。
+func (p ProviderConfig) UsableKeys() []string {
+	var out []string
+	for _, k := range p.APIKeys {
+		if k = strings.TrimSpace(k); k != "" {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// Load 读取并校验配置。
+func Load(path string) (*Config, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	k := koanf.New(".")
+	if err := k.Load(rawbytes.Provider([]byte(ExpandEnv(string(raw)))), yaml.Parser()); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if err := k.Load(env.Provider(EnvPrefix, ".", envKey), nil); err != nil {
+		return nil, fmt.Errorf("load env overrides: %w", err)
+	}
+	var cfg Config
+	if err := k.Unmarshal("", &cfg); err != nil {
+		return nil, fmt.Errorf("decode config: %w", err)
+	}
+	cfg.applyDefaults()
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid config: %w", err)
+	}
+	return &cfg, nil
+}
+
+// envKey: GATEWAY_SERVER__READ_HEADER_TIMEOUT -> server.read_header_timeout
+func envKey(s string) string {
+	return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s, EnvPrefix)), "__", ".")
+}
+
+// ExpandEnv 展开 ${VAR} 和 ${VAR:-default}。注意：YAML 中不能再出现字面量 "$"。
+func ExpandEnv(s string) string {
+	return os.Expand(s, func(key string) string {
+		name, def, hasDefault := strings.Cut(key, ":-")
+		if v, ok := os.LookupEnv(name); ok && v != "" {
+			return v
+		}
+		if hasDefault {
+			return def
+		}
+		return ""
+	})
+}
+
+func (c *Config) applyDefaults() {
+	s := &c.Server
+	setDefault(&s.Addr, ":8080")
+	setDefault(&s.ReadHeaderTimeout, 5*time.Second)
+	setDefault(&s.BodyReadTimeout, 30*time.Second)
+	setDefault(&s.StreamWriteTimeout, 30*time.Second)
+	setDefault(&s.IdleTimeout, 120*time.Second)
+	setDefault(&s.ShutdownTimeout, 30*time.Second)
+	setDefault(&s.MaxBodyBytes, int64(10<<20))
+	setDefault(&c.Log.Level, "info")
+	setDefault(&c.Log.Format, "json")
+	for i := range c.Providers {
+		p := &c.Providers[i]
+		setDefault(&p.Type, ProviderTypeOpenAICompatible)
+		setDefault(&p.Timeouts.Connect, 5*time.Second)
+		setDefault(&p.Timeouts.TTFT, 30*time.Second)
+		setDefault(&p.Timeouts.Total, 300*time.Second)
+		setDefault(&p.Timeouts.Idle, min(30*time.Second, p.Timeouts.Total))
+		setDefault(&p.MaxIdleConnsPerHost, 256)
+	}
+}
+
+func setDefault[T comparable](field *T, def T) {
+	var zero T
+	if *field == zero {
+		*field = def
+	}
+}
+
+// Validate 只做结构性校验。"某个 provider 没配 Key"不算错误：启动时禁用它并告警，
+// 这样只配置了 mock 也能直接跑起来。
+func (c *Config) Validate() error {
+	var errs []error
+	providers := make(map[string]bool, len(c.Providers))
+	for i, p := range c.Providers {
+		switch {
+		case p.Name == "":
+			errs = append(errs, fmt.Errorf("providers[%d]: name is required", i))
+		case providers[p.Name]:
+			errs = append(errs, fmt.Errorf("providers[%d]: duplicate name %q", i, p.Name))
+		}
+		providers[p.Name] = true
+		if p.Type != ProviderTypeOpenAICompatible {
+			errs = append(errs, fmt.Errorf("provider %q: unsupported type %q", p.Name, p.Type))
+		}
+		if p.BaseURL == "" {
+			errs = append(errs, fmt.Errorf("provider %q: base_url is required", p.Name))
+		}
+		if p.Timeouts.TTFT > p.Timeouts.Total {
+			errs = append(errs, fmt.Errorf("provider %q: timeouts.ttft must not exceed timeouts.total", p.Name))
+		}
+		if p.Timeouts.Idle > p.Timeouts.Total {
+			errs = append(errs, fmt.Errorf("provider %q: timeouts.idle must not exceed timeouts.total", p.Name))
+		}
+	}
+	aliases := make(map[string]bool, len(c.Models))
+	for i, m := range c.Models {
+		switch {
+		case m.Name == "":
+			errs = append(errs, fmt.Errorf("models[%d]: name is required", i))
+		case aliases[m.Name]:
+			errs = append(errs, fmt.Errorf("models[%d]: duplicate name %q", i, m.Name))
+		}
+		aliases[m.Name] = true
+		if len(m.Targets) == 0 {
+			errs = append(errs, fmt.Errorf("model %q: at least one target is required", m.Name))
+		}
+		for j, t := range m.Targets {
+			if !providers[t.Provider] {
+				errs = append(errs, fmt.Errorf("model %q targets[%d]: unknown provider %q", m.Name, j, t.Provider))
+			}
+			if t.Model == "" {
+				errs = append(errs, fmt.Errorf("model %q targets[%d]: model is required", m.Name, j))
+			}
+		}
+	}
+	if len(c.Models) == 0 {
+		errs = append(errs, errors.New("at least one model alias is required"))
+	}
+	return errors.Join(errs...)
+}

@@ -1,0 +1,47 @@
+# 网关配置。密钥一律通过 ${ENV} 注入，不要写进这个文件。
+# 任意标量字段都可以用 GATEWAY_ 前缀的环境变量覆盖，例如 GATEWAY_LOG__LEVEL=debug。
+
+server:
+  addr: ":8080"
+  read_header_timeout: 5s
+  body_read_timeout: 30s     # 只约束读取请求体
+  stream_write_timeout: 30s  # 单个 chunk 写出的超时
+  idle_timeout: 120s
+  shutdown_timeout: 30s      # docker-compose 的 stop_grace_period 要大于 drain_delay + 它
+  drain_delay: 0s            # K8s 下建议 5s
+  max_body_bytes: 10485760
+
+log:
+  level: info
+  format: json               # 本地调试可用 text
+
+providers:
+  - name: mock
+    type: openai_compatible
+    base_url: ${MOCK_BASE_URL:-http://localhost:9000/v1}
+    api_keys: ["mock-key"]
+    timeouts: { connect: 2s, ttft: 10s, idle: 10s, total: 120s }
+
+  # 模型名与 base_url 以各家官方文档为准。
+  - name: deepseek
+    type: openai_compatible
+    base_url: https://api.deepseek.com/v1
+    api_keys: ["${DEEPSEEK_API_KEY:-}"]
+    timeouts: { connect: 3s, ttft: 30s, idle: 30s, total: 300s }
+
+  - name: openai
+    type: openai_compatible
+    base_url: https://api.openai.com/v1
+    api_keys: ["${OPENAI_API_KEY:-}"]
+    timeouts: { connect: 3s, ttft: 30s, idle: 30s, total: 300s }
+
+# 对外暴露的逻辑模型名 -> 有序的上游目标（第一个是主目标，其余是 fallback 链，Phase 4 启用）。
+models:
+  - name: mock-chat
+    targets:
+      - { provider: mock, model: mock-1 }
+
+  - name: chat-default
+    targets:
+      - { provider: deepseek, model: deepseek-chat }
+      - { provider: openai, model: gpt-4o-mini }

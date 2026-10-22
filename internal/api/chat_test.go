@@ -1,0 +1,404 @@
+package api_test
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/Cloud-Eason/llm-gateway/internal/api"
+	"github.com/Cloud-Eason/llm-gateway/internal/observability"
+	"github.com/Cloud-Eason/llm-gateway/internal/openai"
+	"github.com/Cloud-Eason/llm-gateway/internal/provider"
+	"github.com/Cloud-Eason/llm-gateway/internal/provider/openaicompat"
+	"github.com/Cloud-Eason/llm-gateway/internal/provider/providertest"
+	"github.com/Cloud-Eason/llm-gateway/internal/router"
+)
+
+const (
+	unaryBody  = `{"model":"test-model","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f"}}]}`
+	streamBody = `{"model":"test-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+)
+
+func newHandler(t *testing.T, p provider.Provider, to router.Timeouts) http.Handler {
+	t.Helper()
+	return newHandlerWithMetrics(t, p, to, nil)
+}
+
+func newHandlerWithMetrics(t *testing.T, p provider.Provider, to router.Timeouts, m *observability.Metrics) http.Handler {
+	t.Helper()
+	reg, err := provider.NewRegistry(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := router.New([]router.Route{{
+		Alias:   "test-model",
+		Targets: []router.Target{{Provider: p.Name(), Model: "up-model", Timeouts: to}},
+	}}, reg.Has)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api.NewHandler(api.Options{Router: rt, Providers: reg, StreamWriteTimeout: 5 * time.Second, Metrics: m})
+}
+
+func do(h http.Handler, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)))
+	return rec
+}
+
+func decodeError(t *testing.T, rec *httptest.ResponseRecorder) openai.APIError {
+	t.Helper()
+	var er openai.ErrorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &er); err != nil {
+		t.Fatalf("body is not an OpenAI error: %q", rec.Body.String())
+	}
+	return er.Error
+}
+
+// sseData 把 SSE 响应体拆成各个事件的 data 内容。
+func sseData(t *testing.T, body string) []string {
+	t.Helper()
+	var out []string
+	for _, ev := range strings.Split(body, "\n\n") {
+		if ev = strings.TrimSpace(ev); ev == "" {
+			continue
+		}
+		if !strings.HasPrefix(ev, "data: ") {
+			t.Fatalf("unexpected SSE frame %q", ev)
+		}
+		out = append(out, strings.TrimPrefix(ev, "data: "))
+	}
+	return out
+}
+
+func TestUnaryPassesThroughRawBodyAndRewritesModel(t *testing.T) {
+	raw := `{"id":"x","object":"chat.completion","model":"up-model","choices":[],"provider_specific":"kept"}`
+	var got *openai.ChatCompletionRequest
+	fake := &providertest.Fake{ProviderName: "fake", ChatFunc: func(_ context.Context, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error) {
+		got = req
+		return &openai.ChatCompletionResponse{Raw: json.RawMessage(raw)}, nil
+	}}
+	rec := do(newHandler(t, fake, router.Timeouts{}), unaryBody)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != raw {
+		t.Fatalf("got %d %q, want raw upstream body", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get(api.HeaderProvider) != "fake" || rec.Header().Get(api.HeaderUpstreamModel) != "up-model" {
+		t.Errorf("missing gateway debug headers: %v", rec.Header())
+	}
+	if got.Model != "up-model" {
+		t.Errorf("upstream model = %q, alias was not mapped", got.Model)
+	}
+	if _, ok := got.Extra["tools"]; !ok {
+		t.Errorf("unknown field tools must be forwarded upstream")
+	}
+}
+
+func TestRequestValidation(t *testing.T) {
+	fake := &providertest.Fake{ProviderName: "fake"}
+	h := newHandler(t, fake, router.Timeouts{})
+	cases := []struct {
+		body   string
+		status int
+		code   string
+	}{
+		{`{not json`, 400, "invalid_json"},
+		{`{"model":"test-model","messages":[]}`, 400, "invalid_value"},
+		{`{"model":"unknown","messages":[{"role":"user","content":"hi"}]}`, 404, "model_not_found"},
+	}
+	for _, tc := range cases {
+		rec := do(h, tc.body)
+		if rec.Code != tc.status || decodeError(t, rec).Code != tc.code {
+			t.Errorf("body %s: got %d %s, want %d %s", tc.body, rec.Code, rec.Body.String(), tc.status, tc.code)
+		}
+	}
+}
+
+func TestUpstreamErrorMapping(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		status     int
+		retryAfter string
+	}{
+		{"bad request passes through", &provider.UpstreamError{Kind: provider.KindBadRequest, StatusCode: 422, Message: "bad temperature"}, 422, ""},
+		{"upstream 429 becomes 503", &provider.UpstreamError{Kind: provider.KindRateLimited, StatusCode: 429, RetryAfter: 2 * time.Second}, 503, "2"},
+		{"upstream auth hidden as 502", &provider.UpstreamError{Kind: provider.KindAuth, StatusCode: 401}, 502, ""},
+		{"upstream 5xx becomes 502", &provider.UpstreamError{Kind: provider.KindServer, StatusCode: 500}, 502, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &providertest.Fake{ProviderName: "fake", ChatFunc: func(context.Context, *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error) {
+				return nil, tc.err
+			}}
+			rec := do(newHandler(t, fake, router.Timeouts{}), unaryBody)
+			if rec.Code != tc.status || rec.Header().Get("Retry-After") != tc.retryAfter {
+				t.Fatalf("got %d Retry-After=%q, want %d %q", rec.Code, rec.Header().Get("Retry-After"), tc.status, tc.retryAfter)
+			}
+			decodeError(t, rec)
+		})
+	}
+}
+
+func streamFake(steps ...providertest.Step) *providertest.Fake {
+	return &providertest.Fake{ProviderName: "fake", StreamFunc: func(ctx context.Context, _ *openai.ChatCompletionRequest) (provider.Stream, error) {
+		return providertest.NewScriptedStream(ctx, steps...), nil
+	}}
+}
+
+func TestStreamHidesUsageUnlessRequested(t *testing.T) {
+	fake := streamFake(
+		providertest.Step{Chunk: providertest.ContentChunk("Hello")},
+		providertest.Step{Chunk: providertest.ContentChunk(" world")},
+		providertest.Step{Chunk: providertest.UsageChunk(5, 2)},
+	)
+	h := newHandler(t, fake, router.Timeouts{TTFT: time.Second, Total: 5 * time.Second})
+
+	rec := do(h, streamBody)
+	if ct := rec.Header().Get("Content-Type"); rec.Code != 200 || ct != "text/event-stream" {
+		t.Fatalf("got %d %q", rec.Code, ct)
+	}
+	data := sseData(t, rec.Body.String())
+	if len(data) != 3 || data[2] != "[DONE]" {
+		t.Fatalf("want 2 content chunks + [DONE] (usage hidden), got %q", data)
+	}
+
+	withUsage := strings.Replace(streamBody, `"stream":true`, `"stream":true,"stream_options":{"include_usage":true}`, 1)
+	data = sseData(t, do(h, withUsage).Body.String())
+	if len(data) != 4 || !strings.Contains(data[2], `"usage"`) {
+		t.Fatalf("usage chunk should be forwarded when requested, got %q", data)
+	}
+}
+
+func TestStreamErrorBeforeFirstChunkIsHTTPError(t *testing.T) {
+	fake := &providertest.Fake{ProviderName: "fake", StreamFunc: func(context.Context, *openai.ChatCompletionRequest) (provider.Stream, error) {
+		return nil, &provider.UpstreamError{Kind: provider.KindServer, StatusCode: 500}
+	}}
+	rec := do(newHandler(t, fake, router.Timeouts{}), streamBody)
+	if rec.Code != http.StatusBadGateway || rec.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("got %d %q, want JSON 502", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestStreamErrorAfterFirstChunkIsSSEErrorEvent(t *testing.T) {
+	fake := streamFake(
+		providertest.Step{Chunk: providertest.ContentChunk("partial")},
+		providertest.Step{Err: &provider.UpstreamError{Kind: provider.KindConnection, Message: "reset"}},
+	)
+	rec := do(newHandler(t, fake, router.Timeouts{}), streamBody)
+	data := sseData(t, rec.Body.String())
+	if rec.Code != 200 || len(data) != 2 || !strings.Contains(data[1], `"error"`) {
+		t.Fatalf("want 200 + content + error event, got %d %q", rec.Code, data)
+	}
+	for _, d := range data {
+		if d == "[DONE]" {
+			t.Fatal("must not send [DONE] after a mid-stream failure")
+		}
+	}
+}
+
+func TestStreamTTFTTimeout(t *testing.T) {
+	fake := streamFake(providertest.Step{Delay: time.Second, Chunk: providertest.ContentChunk("too late")})
+	rec := do(newHandler(t, fake, router.Timeouts{TTFT: 50 * time.Millisecond, Total: 5 * time.Second}), streamBody)
+	if rec.Code != http.StatusGatewayTimeout || decodeError(t, rec).Code != "upstream_ttft_timeout" {
+		t.Fatalf("got %d %s, want 504 upstream_ttft_timeout", rec.Code, rec.Body.String())
+	}
+}
+
+// 上游发出首个 chunk 后卡住但不断开：空闲超时应在总超时之前结束流，并取消上游。
+func TestStreamIdleTimeoutEndsStreamWithErrorEvent(t *testing.T) {
+	var upstreamCtx context.Context
+	fake := &providertest.Fake{ProviderName: "fake", StreamFunc: func(ctx context.Context, _ *openai.ChatCompletionRequest) (provider.Stream, error) {
+		upstreamCtx = ctx
+		return providertest.NewScriptedStream(ctx,
+			providertest.Step{Chunk: providertest.ContentChunk("first")},
+			providertest.Step{Delay: 5 * time.Second, Chunk: providertest.ContentChunk("never")},
+		), nil
+	}}
+	h := newHandler(t, fake, router.Timeouts{TTFT: time.Second, Idle: 100 * time.Millisecond, Total: 10 * time.Second})
+
+	begin := time.Now()
+	rec := do(h, streamBody)
+	if elapsed := time.Since(begin); elapsed > 2*time.Second {
+		t.Fatalf("stream took %s, idle timeout did not fire", elapsed)
+	}
+	data := sseData(t, rec.Body.String())
+	if rec.Code != 200 || len(data) != 2 || !strings.Contains(data[1], "upstream_idle_timeout") {
+		t.Fatalf("want 200 + first chunk + idle timeout error event, got %d %q", rec.Code, data)
+	}
+	if upstreamCtx.Err() == nil {
+		t.Error("upstream context must be canceled after the idle timeout")
+	}
+}
+
+// keepAliveUpstream 是一个真实的 SSE 上游：先发 firstChunks 个 chunk，之后只发 ": keep-alive" 注释，
+// 直到连接被网关断开。返回的 channel 在上游观察到断开时关闭。
+func keepAliveUpstream(t *testing.T, firstChunks int) (*openaicompat.Client, <-chan struct{}) {
+	t.Helper()
+	disconnected := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		for i := 0; i < firstChunks; i++ {
+			_, _ = io.WriteString(w, `data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"hi"}}]}`+"\n\n")
+		}
+		_ = rc.Flush()
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				close(disconnected)
+				return
+			case <-tick.C:
+				if _, err := io.WriteString(w, ": keep-alive\n\n"); err != nil || rc.Flush() != nil {
+					close(disconnected)
+					return
+				}
+			}
+		}
+	}))
+	t.Cleanup(ts.Close)
+	c, err := openaicompat.New(openaicompat.Config{Name: "keepalive", BaseURL: ts.URL + "/v1", APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, disconnected
+}
+
+// DeepSeek 在负载高时会持续发送 ": keep-alive" 注释。注释不是数据：只发心跳不发 chunk 的上游
+// 仍然算"卡住"，空闲计时器不能被心跳重置。
+func TestStreamKeepAliveCommentsDoNotResetIdleTimeout(t *testing.T) {
+	up, disconnected := keepAliveUpstream(t, 1)
+	h := newHandler(t, up, router.Timeouts{TTFT: time.Second, Idle: 150 * time.Millisecond, Total: 10 * time.Second})
+
+	begin := time.Now()
+	rec := do(h, streamBody)
+	if elapsed := time.Since(begin); elapsed > 2*time.Second {
+		t.Fatalf("stream took %s, keep-alive comments kept resetting the idle timer", elapsed)
+	}
+	data := sseData(t, rec.Body.String())
+	if len(data) != 2 || !strings.Contains(data[1], "upstream_idle_timeout") {
+		t.Fatalf("want first chunk + idle timeout error event, got %q", data)
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream connection was not closed after the idle timeout")
+	}
+}
+
+// 首个 chunk 之前只有心跳：由 TTFT 超时负责（空闲计时器从第一个 chunk 之后才开始），返回正常的 504。
+func TestStreamKeepAliveOnlyBeforeFirstChunkHitsTTFT(t *testing.T) {
+	up, disconnected := keepAliveUpstream(t, 0)
+	h := newHandler(t, up, router.Timeouts{TTFT: 150 * time.Millisecond, Idle: 150 * time.Millisecond, Total: 10 * time.Second})
+
+	rec := do(h, streamBody)
+	if rec.Code != http.StatusGatewayTimeout || decodeError(t, rec).Code != "upstream_ttft_timeout" {
+		t.Fatalf("got %d %s, want 504 upstream_ttft_timeout", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-disconnected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream connection was not closed after the TTFT timeout")
+	}
+}
+
+// 空闲超时约束的是相邻 chunk 的间隔而不是总时长：整个流超过 Idle 也不应被中断。
+func TestStreamIdleTimeoutResetsOnEveryChunk(t *testing.T) {
+	steps := []providertest.Step{{Chunk: providertest.ContentChunk("a")}}
+	for i := 0; i < 6; i++ {
+		steps = append(steps, providertest.Step{Delay: 40 * time.Millisecond, Chunk: providertest.ContentChunk("b")})
+	}
+	rec := do(newHandler(t, streamFake(steps...), router.Timeouts{Idle: 100 * time.Millisecond, Total: 5 * time.Second}), streamBody)
+	data := sseData(t, rec.Body.String())
+	if len(data) != 8 || data[7] != "[DONE]" {
+		t.Fatalf("want 7 chunks + [DONE], got %q", data)
+	}
+}
+
+func TestMetricsRecordOutcome(t *testing.T) {
+	m := observability.NewMetrics()
+	fake := streamFake(
+		providertest.Step{Chunk: providertest.ContentChunk("Hello")},
+		providertest.Step{Chunk: providertest.UsageChunk(5, 2)},
+	)
+	h := newHandlerWithMetrics(t, fake, router.Timeouts{Total: 5 * time.Second}, m)
+
+	if rec := do(h, streamBody); rec.Code != 200 {
+		t.Fatalf("stream failed: %d", rec.Code)
+	}
+	do(h, `{"model":"attacker-controlled-name","messages":[{"role":"user","content":"hi"}]}`)
+
+	if got := testutil.ToFloat64(m.Requests.WithLabelValues("test-model", "fake", "200", "miss")); got != 1 {
+		t.Errorf("successful requests = %v, want 1", got)
+	}
+	if got := testutil.ToFloat64(m.Requests.WithLabelValues(observability.UnknownLabel, observability.UnknownLabel, "404", "miss")); got != 1 {
+		t.Errorf("unknown model must be recorded under the %q label, got %v", observability.UnknownLabel, got)
+	}
+	if got := testutil.ToFloat64(m.Tokens.WithLabelValues("test-model", "fake", "completion")); got != 2 {
+		t.Errorf("completion tokens = %v, want 2 (usage is counted even when hidden from the client)", got)
+	}
+	if n := testutil.CollectAndCount(m.TTFT); n != 1 {
+		t.Errorf("TTFT series = %d, want 1", n)
+	}
+	if got := testutil.ToFloat64(m.Inflight); got != 0 {
+		t.Errorf("inflight = %v after all requests finished, want 0", got)
+	}
+}
+
+// 核心场景：客户端中途断开，上游请求必须被立即取消。
+func TestStreamClientDisconnectCancelsUpstream(t *testing.T) {
+	upstreamCanceled := make(chan struct{})
+	fake := &providertest.Fake{ProviderName: "fake", StreamFunc: func(ctx context.Context, _ *openai.ChatCompletionRequest) (provider.Stream, error) {
+		go func() { <-ctx.Done(); close(upstreamCanceled) }()
+		steps := []providertest.Step{{Chunk: providertest.ContentChunk("first")}}
+		for i := 0; i < 200; i++ {
+			steps = append(steps, providertest.Step{Delay: 50 * time.Millisecond, Chunk: providertest.ContentChunk("x")})
+		}
+		return providertest.NewScriptedStream(ctx, steps...), nil
+	}}
+	ts := httptest.NewServer(newHandler(t, fake, router.Timeouts{Total: time.Minute}))
+	defer ts.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/v1/chat/completions", strings.NewReader(streamBody))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(resp.Body).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "data: ") {
+		t.Fatalf("expected first data line, got %q (%v)", line, err)
+	}
+	cancel()
+	resp.Body.Close()
+
+	select {
+	case <-upstreamCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("upstream context was not canceled after the client disconnected")
+	}
+}
+
+func TestModelsList(t *testing.T) {
+	h := newHandler(t, &providertest.Fake{ProviderName: "fake"}, router.Timeouts{})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
+	var list openai.ModelList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Data) != 1 || list.Data[0].ID != "test-model" {
+		t.Fatalf("unexpected models: %+v", list)
+	}
+}
