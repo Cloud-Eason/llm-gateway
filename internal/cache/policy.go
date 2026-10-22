@@ -7,17 +7,17 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 )
 
-// HeaderCache 既是请求头（客户端声明缓存意愿），也是响应头（HIT-EXACT / HIT-SEMANTIC / MISS / BYPASS / COALESCED）。
+// HeaderCache is both a request header (the client's caching intent) and a response header (HIT-EXACT / HIT-SEMANTIC / MISS / BYPASS / COALESCED).
 const HeaderCache = "X-Gateway-Cache"
 
-// Mode 是客户端通过 X-Gateway-Cache 请求头声明的缓存意愿（DESIGN.md §16.5）。
+// Mode is the caching intent the client declares via the X-Gateway-Cache request header (DESIGN.md §16.5).
 type Mode int
 
 const (
-	ModeDefault Mode = iota // 未声明：只有 temperature 显式为 0 才使用缓存
-	ModeAllow               // 显式允许：不论 temperature
-	ModeBypass              // 不读也不写
-	ModeRefresh             // 不读但写入（强制刷新）
+	ModeDefault Mode = iota // not declared: use the cache only when temperature is explicitly 0
+	ModeAllow               // explicitly allowed: regardless of temperature
+	ModeBypass              // neither read nor write
+	ModeRefresh             // don't read, but write (force refresh)
 )
 
 func ParseMode(v string) Mode {
@@ -33,12 +33,12 @@ func ParseMode(v string) Mode {
 	}
 }
 
-// SemanticMode 是别名的语义缓存开关（DESIGN.md §16.9）。
+// SemanticMode is the alias's semantic cache switch (DESIGN.md §16.9).
 type SemanticMode int
 
 const (
 	SemanticOff   SemanticMode = iota
-	SemanticOptIn              // 只对开启了语义缓存的租户生效
+	SemanticOptIn              // only applies to tenants that have opted into the semantic cache
 	SemanticOn
 )
 
@@ -53,23 +53,23 @@ func ParseSemanticMode(v string) SemanticMode {
 	}
 }
 
-// Policy 是一个别名的缓存配置。
+// Policy is an alias's cache configuration.
 type Policy struct {
 	Enabled                 bool
 	TTL                     time.Duration
-	ImplicitTemperatureZero bool // 未声明意愿时，temperature 显式为 0 的请求使用缓存
+	ImplicitTemperatureZero bool // when no intent is declared, requests with temperature explicitly 0 use the cache
 	Semantic                SemanticMode
 	SemanticThreshold       float64
 }
 
-// Decision 是一个请求对缓存的读写资格。
+// Decision is a request's read/write eligibility for the cache.
 type Decision struct {
 	Read, Write bool
-	Semantic    bool // 允许查询和写入语义缓存（在 Read/Write 的基础上）
+	Semantic    bool // may query and write the semantic cache (on top of Read/Write)
 }
 
-// Decide 判断资格。temperature = 0 的输出也不完全确定，缓存会让它变成确定的：
-// 因此只有客户端显式允许，或者 temperature 显式为 0（并且别名没有关闭这条规则）时才使用缓存。
+// Decide determines eligibility. Output at temperature = 0 isn't fully deterministic either, and caching would make it deterministic:
+// so the cache is used only when the client explicitly allows it, or temperature is explicitly 0 (and the alias hasn't disabled that rule).
 func Decide(p Policy, mode Mode, req *openai.ChatCompletionRequest, tenantSemantic bool) Decision {
 	if !p.Enabled || mode == ModeBypass {
 		return Decision{}

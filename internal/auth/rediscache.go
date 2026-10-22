@@ -11,29 +11,29 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Invalidation 是通过 Pub/Sub 广播的缓存失效消息。
-// TenantID 非空时，还要删除 L1 中属于该租户的全部条目（覆盖与停用并发创建的 key）。
+// Invalidation is a cache invalidation message broadcast over Pub/Sub.
+// When TenantID is set, all L1 entries belonging to that tenant are removed as well (covering keys created concurrently with a deactivation).
 type Invalidation struct {
 	Hashes   []string `json:"hashes,omitempty"`
 	TenantID string   `json:"tenant_id,omitempty"`
 }
 
-// SharedCache 是跨实例共享的 L2 缓存及失效通道。生产实现是 RedisCache，单元测试注入 fake。
+// SharedCache is the cross-instance L2 cache plus the invalidation channel. Production uses RedisCache; unit tests inject a fake.
 type SharedCache interface {
-	// Get 返回 (快照, 是否负缓存, 错误)；未命中时三者都是零值。
+	// Get returns (snapshot, negative-cache flag, error); on a miss all three are zero values.
 	Get(ctx context.Context, hash string) (*Principal, bool, error)
-	// Set 写入快照；p 为 nil 时写入负缓存。
+	// Set writes a snapshot; a nil p writes a negative cache entry.
 	Set(ctx context.Context, hash string, p *Principal, ttl time.Duration) error
 	Delete(ctx context.Context, hashes ...string) error
 	Publish(ctx context.Context, inv Invalidation) error
-	// Subscribe 阻塞直到 ctx 结束。每次（重新）订阅成功调用 onSubscribed，每条消息调用 onMessage。
+	// Subscribe blocks until ctx is done. It calls onSubscribed after each successful (re)subscription and onMessage for each message.
 	Subscribe(ctx context.Context, onSubscribed func(), onMessage func(Invalidation)) error
 }
 
-// negativeMarker 是负缓存的值。合法快照是 JSON 对象，不会与它冲突。
+// negativeMarker is the negative cache value. Valid snapshots are JSON objects, so they never collide with it.
 const negativeMarker = "-"
 
-// RedisCache 用 Redis 实现 SharedCache。所有 key 和频道名都带 prefix。
+// RedisCache implements SharedCache on Redis. All keys and channel names carry the prefix.
 type RedisCache struct {
 	rdb       redis.UniversalClient
 	prefix    string
@@ -47,7 +47,7 @@ func NewRedisCache(rdb redis.UniversalClient, prefix string, opTimeout time.Dura
 
 func (c *RedisCache) key(hash string) string { return c.prefix + "auth:" + hash }
 
-// Channel 是失效消息的 Pub/Sub 频道。必须带前缀：Pub/Sub 对整个 Redis 实例广播，不按 DB 隔离。
+// Channel is the Pub/Sub channel for invalidation messages. It must be prefixed: Pub/Sub broadcasts across the whole Redis instance and is not isolated per DB.
 func (c *RedisCache) Channel() string { return c.prefix + "auth:invalidate" }
 
 func (c *RedisCache) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -89,7 +89,7 @@ func (c *RedisCache) Set(ctx context.Context, hash string, p *Principal, ttl tim
 	return c.rdb.Set(ctx, c.key(hash), val, ttl).Err()
 }
 
-// Delete 用 pipeline 逐个 DEL 而不是一条多 key 的 DEL：切换到 Redis Cluster 时不会因为跨 slot 而失败。
+// Delete issues pipelined individual DELs rather than one multi-key DEL, so it does not fail on cross-slot keys after moving to Redis Cluster.
 func (c *RedisCache) Delete(ctx context.Context, hashes ...string) error {
 	if len(hashes) == 0 {
 		return nil
@@ -115,8 +115,8 @@ func (c *RedisCache) Publish(ctx context.Context, inv Invalidation) error {
 	return c.rdb.Publish(ctx, c.Channel(), b).Err()
 }
 
-// Subscribe 使用 ChannelWithSubscriptions：go-redis 断线重连后会自动重新订阅，并投递一条
-// *redis.Subscription 消息——这就是“重连”的信号，调用方据此清空 L1，弥补断线期间丢失的失效消息。
+// Subscribe uses ChannelWithSubscriptions: after a disconnect go-redis automatically resubscribes and delivers a
+// *redis.Subscription message; that is the "reconnected" signal, on which the caller flushes L1 to make up for invalidations lost while disconnected.
 func (c *RedisCache) Subscribe(ctx context.Context, onSubscribed func(), onMessage func(Invalidation)) error {
 	ps := c.rdb.Subscribe(ctx, c.Channel())
 	defer ps.Close()

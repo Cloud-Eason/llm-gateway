@@ -1,9 +1,9 @@
-// Package openaicompat 实现兼容 OpenAI Chat Completions 协议的上游适配器。
+// Package openaicompat implements an upstream adapter for the OpenAI Chat Completions protocol.
 //
-// DeepSeek、OpenAI 以及本项目的 mockllm 都使用同一套协议，区别只在 base_url、
-// API Key 和少量响应字段（如 DeepSeek 的 reasoning_content、排队时的 ": keep-alive" 注释），
-// 因此用一个适配器 + 不同配置覆盖它们，避免复制粘贴三份几乎一样的代码。
-// 如果以后接入协议不同的厂商（如 Anthropic、Gemini），再新增独立适配器实现 provider.Provider。
+// DeepSeek, OpenAI and this project's mockllm all speak the same protocol and differ only in base_url,
+// API key and a few response fields (e.g. DeepSeek's reasoning_content and the ": keep-alive" comments it sends while queuing),
+// so one adapter plus different configs covers them all, instead of three near-identical copies.
+// Vendors with a different protocol (e.g. Anthropic, Gemini) would get their own adapter implementing provider.Provider.
 package openaicompat
 
 import (
@@ -25,21 +25,21 @@ import (
 )
 
 const (
-	maxResponseBytes  = 32 << 20 // 非流式响应体上限
+	maxResponseBytes  = 32 << 20 // cap on non-streaming response bodies
 	maxErrorBodyBytes = 64 << 10
 )
 
-// Config 是单个 provider 实例的配置。
+// Config is the configuration of a single provider instance.
 type Config struct {
 	Name           string
-	BaseURL        string // 例如 https://api.deepseek.com/v1，不含 /chat/completions
+	BaseURL        string // e.g. https://api.deepseek.com/v1, without /chat/completions
 	ConnectTimeout time.Duration
 	Headers        map[string]string
-	// MaxIdleConnsPerHost 默认值只有 2，高并发下会导致大量连接反复建立/TIME_WAIT，必须调大。
+	// MaxIdleConnsPerHost defaults to only 2, which causes heavy connection churn/TIME_WAIT under high concurrency; it must be raised.
 	MaxIdleConnsPerHost int
 }
 
-// Client 实现 provider.Provider。
+// Client implements provider.Provider.
 type Client struct {
 	name     string
 	endpoint string
@@ -73,15 +73,15 @@ func New(cfg Config) (*Client, error) {
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   cfg.ConnectTimeout,
 		ExpectContinueTimeout: time.Second,
-		// 关闭透明 gzip：SSE 被压缩后，解压器可能攒够一个块才吐数据，增加首 token 延迟。
+		// Disable transparent gzip: with compressed SSE, the decompressor may wait for a full block before emitting data, adding first-token latency.
 		DisableCompression: true,
 	}
 	return &Client{
 		name:     cfg.Name,
 		endpoint: strings.TrimRight(cfg.BaseURL, "/") + "/chat/completions",
 		headers:  cfg.Headers,
-		// 刻意不设置 http.Client.Timeout：它会把整个响应体读取也算进去，直接掐断长流。
-		// 超时统一由调用方通过 ctx 控制（总超时、TTFT 超时）。
+		// http.Client.Timeout is deliberately unset: it also covers reading the whole response body and would cut long streams.
+		// Timeouts are controlled by the caller via ctx (total timeout, TTFT timeout).
 		http: &http.Client{Transport: transport},
 	}, nil
 }
@@ -121,8 +121,8 @@ func (c *Client) ChatCompletion(ctx context.Context, apiKey string, req *openai.
 func (c *Client) ChatCompletionStream(ctx context.Context, apiKey string, req *openai.ChatCompletionRequest) (provider.Stream, error) {
 	up := *req
 	up.Stream = true
-	// 总是向上游要用量：TPM 对账、计费都需要真实 usage。
-	// 客户端没要的话，handler 会把这个尾部 chunk 吞掉，不改变客户端看到的协议。
+	// Always request usage from the upstream: TPM settlement and billing need the real usage.
+	// If the client did not ask for it, the handler swallows this trailing chunk, so the protocol the client sees is unchanged.
 	up.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
 
 	httpReq, err := c.newRequest(ctx, apiKey, &up)

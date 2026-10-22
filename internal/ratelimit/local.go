@@ -8,8 +8,8 @@ import (
 	"github.com/hashicorp/golang-lru/v2/expirable"
 )
 
-// localBuckets 是 Redis 不可用时的进程内令牌桶，语义与 Lua 脚本一致，只是不跨实例共享。
-// 调用方负责把速率和容量按 1/N 缩小（DESIGN.md §5.1 的偏差分析）。不实现配额：配额的降级策略单独配置。
+// localBuckets are in-process token buckets used when Redis is unavailable, with the same semantics as the Lua scripts but not shared across instances.
+// Callers scale rates and capacities down by 1/N (see the deviation analysis in DESIGN.md §5.1). Quotas are not implemented: quota degradation is configured separately.
 type localBuckets struct {
 	mu      sync.Mutex
 	buckets *expirable.LRU[string, *localBucket]
@@ -21,11 +21,11 @@ type localBucket struct {
 }
 
 func newLocalBuckets() *localBuckets {
-	// 闲置 10 分钟的桶早已补满，淘汰后重新创建（满桶）与原状态等价。
+	// A bucket idle for 10 minutes is long since full; evicting it and recreating it (full) is equivalent to the original state.
 	return &localBuckets{buckets: expirable.NewLRU[string, *localBucket](100_000, nil, 10*time.Minute)}
 }
 
-// load 返回补充后的桶。调用方必须持有 mu。
+// load returns the refilled bucket. The caller must hold mu.
 func (l *localBuckets) load(s bucketSpec, now time.Time) *localBucket {
 	b, ok := l.buckets.Get(s.key)
 	if !ok {
@@ -41,9 +41,9 @@ func (l *localBuckets) load(s bucketSpec, now time.Time) *localBucket {
 	return b
 }
 
-// reserve 与 reserve.lua 相同的全过或全不过语义（不含配额）。
-// globalTPMCap 用于判断 request_too_large：本地容量是全局的 1/N，一个全局可以通过的大请求
-// 不应该因为降级而永远被拒——本地桶满时允许它通过并进入欠账。
+// reserve has the same all-or-nothing semantics as reserve.lua (without quotas).
+// globalTPMCap is used to decide request_too_large: local capacity is 1/N of the global one, and a large request that would pass globally
+// should not be rejected forever because of degradation; when the local bucket is full it is let through and goes into debt.
 func (l *localBuckets) reserve(rpm, tpm bucketSpec, cost int64, globalTPMCap float64, now time.Time) rawDecision {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -76,7 +76,7 @@ func (l *localBuckets) reserve(rpm, tpm bucketSpec, cost int64, globalTPMCap flo
 	return d
 }
 
-// adjust 对账：余额减去 delta，限制在 [-maxDebt, cap]。
+// adjust settles: subtracts delta from the balance, clamped to [-maxDebt, cap].
 func (l *localBuckets) adjust(s bucketSpec, delta int64, maxDebt float64, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

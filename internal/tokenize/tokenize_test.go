@@ -22,7 +22,7 @@ func TestPromptEstimate(t *testing.T) {
 		{Role: "system", Content: []byte(`"You are helpful."`)},
 		{Role: "user", Content: []byte(`[{"type":"text","text":"hello world"},{"type":"image_url","image_url":{"url":"x"}}]`)},
 	}
-	// 3（回复引导）+ 2×3（每条消息）+ system(1) + "You are helpful."(4) + user(1) + "hello world"(2)
+	// 3 (reply priming) + 2×3 (per message) + system(1) + "You are helpful."(4) + user(1) + "hello world"(2)
 	if got := e.Prompt(msgs); got != 3+6+1+4+1+2 {
 		t.Errorf("Prompt = %d, want %d", got, 3+6+1+4+1+2)
 	}

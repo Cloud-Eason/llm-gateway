@@ -94,7 +94,7 @@ func TestRateLimitRejections(t *testing.T) {
 		})
 	}
 
-	// 响应头使用 OpenAI 的命名与格式
+	// response headers use OpenAI's naming and format
 	fl := &fakeLimiter{decide: func(int64) ratelimit.Decision { return cases[0].decision }}
 	rec := do(newLimitedHandler(t, fake, limitedSetup{limiter: fl, acquire: allowUpstream}), unaryBody)
 	for h, want := range map[string]string{
@@ -132,7 +132,7 @@ func TestReservationUsesOutputCap(t *testing.T) {
 	}
 }
 
-// 对账覆盖所有路径（DESIGN.md §11.4）。
+// Settlement covers every path (DESIGN.md §11.4).
 func TestSettlementOnEveryPath(t *testing.T) {
 	const maxTokens = 100
 	prompt := promptEstimate(t, "hi")
@@ -189,7 +189,7 @@ func TestSettlementOnEveryPath(t *testing.T) {
 	}
 }
 
-// 客户端断开时请求 context 已取消，对账仍然必须执行。
+// When the client disconnects the request context is already cancelled; settlement must still run.
 func TestSettlementOnClientDisconnect(t *testing.T) {
 	prompt := promptEstimate(t, "hi")
 	cases := []struct {
@@ -225,7 +225,7 @@ func TestSettlementOnClientDisconnect(t *testing.T) {
 			if err == nil {
 				if tc.readFirst {
 					_, _ = bufio.NewReader(resp.Body).ReadString('\n')
-					time.Sleep(60 * time.Millisecond) // 再多转发几个 chunk
+					time.Sleep(60 * time.Millisecond) // forward a few more chunks
 					cancel()
 				}
 				resp.Body.Close()

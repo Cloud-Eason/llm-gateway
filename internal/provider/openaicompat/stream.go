@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	// 读缓冲刻意设得很小（4KB）：大量并发流时每个连接的固定内存开销决定了能撑多少连接。
-	// 超长行通过 readLine 拼接处理，不需要大缓冲。
+	// The read buffer is deliberately small (4KB): with many concurrent streams, the fixed per-connection memory cost determines how many connections fit.
+	// Overlong lines are stitched together by readLine, so a large buffer is unnecessary.
 	readBufferSize = 4 << 10
 	maxLineBytes   = 1 << 20
 )
@@ -26,8 +26,8 @@ var (
 	errLineTooLong = errors.New("SSE line exceeds limit")
 )
 
-// sseStream 解析上游 SSE 响应。遵循 SSE 规范的子集：
-// data 多行拼接、空行分派事件、":" 开头的注释（DeepSeek 排队时会发 ": keep-alive"）、event 字段。
+// sseStream parses an upstream SSE response. It follows a subset of the SSE spec:
+// multi-line data concatenation, blank line dispatches the event, comments starting with ":" (DeepSeek sends ": keep-alive" while queuing), and the event field.
 type sseStream struct {
 	ctx       context.Context
 	provider  string
@@ -71,16 +71,16 @@ func (s *sseStream) Recv() (*openai.ChatCompletionChunk, error) {
 			return nil, &provider.UpstreamError{Provider: s.provider, Kind: provider.KindProtocol, Message: "invalid SSE chunk", Err: err}
 		}
 		if chunk.ID == "" && len(chunk.Choices) == 0 && chunk.Usage == nil {
-			// 不像正常 chunk：可能是流中途的 {"error": {...}}。
-			// 只在这种情况下才做第二次解析，正常 chunk 走热路径只解析一次。
+			// Doesn't look like a normal chunk: possibly a mid-stream {"error": {...}}.
+			// Only in this case is a second parse done; normal chunks take the hot path and are parsed once.
 			var er openai.ErrorResponse
 			if json.Unmarshal(data, &er) == nil && er.Error.Message != "" {
 				s.done = true
 				return nil, s.eventError(data)
 			}
-			continue // 未知的空事件，跳过
+			continue // unknown empty event; skip
 		}
-		chunk.Raw = data // data 每次都是新分配的切片，可以安全持有
+		chunk.Raw = data // data is a freshly allocated slice each time, safe to retain
 		return &chunk, nil
 	}
 }
@@ -88,7 +88,7 @@ func (s *sseStream) Recv() (*openai.ChatCompletionChunk, error) {
 func (s *sseStream) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
-		// 在读到 EOF 之前关闭 body，HTTP/1.1 下会直接关闭 TCP 连接，上游随即停止生成。
+		// Closing the body before EOF closes the TCP connection under HTTP/1.1, so the upstream stops generating immediately.
 		err = s.body.Close()
 	})
 	return err
@@ -121,7 +121,7 @@ func (s *sseStream) eventError(data []byte) error {
 	return &provider.UpstreamError{Provider: s.provider, Kind: provider.KindServer, Message: "error event in stream: " + msg}
 }
 
-// readEvent 读取一个完整的 SSE 事件，返回 event 名称和 data 内容。
+// readEvent reads one complete SSE event and returns the event name and data.
 func (s *sseStream) readEvent() (string, []byte, error) {
 	var (
 		event   string
@@ -133,12 +133,12 @@ func (s *sseStream) readEvent() (string, []byte, error) {
 		if len(line) > 0 {
 			line = bytes.TrimRight(line, "\r\n")
 			switch {
-			case len(line) == 0: // 空行：事件结束
+			case len(line) == 0: // blank line: end of event
 				if hasData {
 					return event, data, nil
 				}
 				event = ""
-			case line[0] == ':': // 注释 / 心跳，忽略
+			case line[0] == ':': // comment / heartbeat; ignore
 			default:
 				field, value, _ := bytes.Cut(line, []byte(":"))
 				value = bytes.TrimPrefix(value, []byte(" "))
@@ -147,7 +147,7 @@ func (s *sseStream) readEvent() (string, []byte, error) {
 					if hasData {
 						data = append(data, '\n')
 					}
-					data = append(data, value...) // 拷贝：line 引用的是 bufio 内部缓冲
+					data = append(data, value...) // copy: line references bufio's internal buffer
 					hasData = true
 				case "event":
 					event = string(value)
@@ -163,8 +163,8 @@ func (s *sseStream) readEvent() (string, []byte, error) {
 	}
 }
 
-// readLine 读一行（含换行符）。超过缓冲区的长行会被拼接，总长度受 maxLineBytes 限制。
-// 注意：返回值可能引用 bufio 的内部缓冲，下次读取前必须拷贝走。
+// readLine reads one line (including the newline). Lines longer than the buffer are stitched together, with total length bounded by maxLineBytes.
+// Note: the result may reference bufio's internal buffer and must be copied before the next read.
 func (s *sseStream) readLine() ([]byte, error) {
 	line, err := s.r.ReadSlice('\n')
 	if !errors.Is(err, bufio.ErrBufferFull) {

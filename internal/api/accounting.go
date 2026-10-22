@@ -12,10 +12,10 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 )
 
-// Settler 按实际用量对账（*ratelimit.Reservation 实现它）。
+// Settler settles against actual usage (implemented by *ratelimit.Reservation).
 type Settler interface{ Settle(actual int64) }
 
-// ReserveFunc 是用户侧限流。生产环境由 LimiterReserve 适配 *ratelimit.Limiter，测试注入 fake 以观察对账金额。
+// ReserveFunc is the user-side rate limiter. In production LimiterReserve adapts *ratelimit.Limiter; tests inject a fake to observe settlement amounts.
 type ReserveFunc func(ctx context.Context, keyID string, lim ratelimit.Limits, cost int64) (ratelimit.Decision, Settler)
 
 func LimiterReserve(l *ratelimit.Limiter) ReserveFunc {
@@ -36,8 +36,8 @@ func limitsOf(p *auth.Principal) ratelimit.Limits {
 	return lim
 }
 
-// outputCap 是 TPM 预扣的输出上限（DESIGN.md §11.3）：请求带了 max_tokens 时取它（不超过模型上限），
-// 否则取 min(模型 max_output_tokens, default_max_tokens)。
+// outputCap is the output cap used for the TPM reservation (DESIGN.md §11.3): max_tokens if the request sets it (capped at the model limit),
+// otherwise min(model max_output_tokens, default_max_tokens).
 func outputCap(req *openai.ChatCompletionRequest, modelMax, defaultMax int) int {
 	want := req.MaxCompletionTokens
 	if want == nil {
@@ -55,28 +55,28 @@ func outputCap(req *openai.ChatCompletionRequest, modelMax, defaultMax int) int 
 	return defaultMax
 }
 
-// actualUsage 返回用户侧对账的实际用量（DESIGN.md §11.4）。重试与 fallback 中失败的尝试不向用户计费，
-// 只看最后一次尝试：成功用 usage，失败按它进行到的阶段。
+// actualUsage returns the actual usage for user-side settlement (DESIGN.md §11.4). Failed attempts during retries and fallback are not billed to the user;
+// only the last attempt counts: usage if it succeeded, otherwise by the stage it reached.
 func actualUsage(res result, promptEst, reserved int64) int64 {
 	if res.coalesced {
-		return 0 // 由另一个进行中的相同请求服务，没有消耗上游 token（§16.8）
+		return 0 // served by an identical in-flight request; no upstream tokens consumed (§16.8)
 	}
 	if res.usage != nil {
 		return int64(res.usage.PromptTokens + res.usage.CompletionTokens)
 	}
 	switch res.stage {
 	case router.StageAwaitingOutput:
-		return promptEst // 只退还输出上限部分
+		return promptEst // refund only the output-cap portion
 	case router.StagePartial:
-		return promptEst + int64(res.chunks) // 主流上游一个内容 chunk 约等于一个 token
+		return promptEst + int64(res.chunks) // for mainstream upstreams one content chunk ≈ one token
 	case router.StageComplete:
-		return reserved // 上游没给 usage：保守地保持预扣量
+		return reserved // upstream gave no usage: conservatively keep the reserved amount
 	default:
 		return 0
 	}
 }
 
-// rateLimitError 把被拒绝的限流决定映射为 HTTP 错误。
+// rateLimitError maps a rejected rate-limit decision to an HTTP error.
 func rateLimitError(d ratelimit.Decision, promptEst, maxOut int64) *openai.HTTPError {
 	switch d.Dimension {
 	case ratelimit.DimRequestTooLarge:

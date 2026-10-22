@@ -1,6 +1,6 @@
 package main
 
-// 面板定义（DESIGN.md §15.6）。修改后运行 make dashboards 重新生成 JSON。
+// Panel definitions (DESIGN.md §15.6). After changing them, run make dashboards to regenerate the JSON.
 
 const (
 	sel      = `model=~"$model",provider=~"$provider"`
@@ -8,7 +8,7 @@ const (
 	rate     = `[$__rate_interval]`
 )
 
-// 豁免“必须返回数据”检查的原因（检查脚本与面板描述共用）。
+// Reasons for exemption from the "must return data" check (shared by the check and the panel descriptions).
 const (
 	exemptSemantic = "No data when the semantic cache is not enabled (embedding profile and EMBEDDING_URL)."
 	exemptPhase7   = "No data until Phase 7 (usage metering writes llm_cost_usd_total)."
@@ -94,6 +94,6 @@ func dashboardSpec() []row {
 var variables = []variable{
 	{Name: "model", Query: "label_values(llm_requests_total, model)"},
 	{Name: "provider", Query: "label_values(llm_requests_total, provider)"},
-	// tenant 只出现在成本指标上（其他指标不带 tenant 标签，DESIGN.md §5.8），因此只作用于成本面板。
+	// tenant appears only on cost metrics (other metrics carry no tenant label, DESIGN.md §5.8), so it applies only to the cost panels.
 	{Name: "tenant", Query: "label_values(llm_cost_usd_total, tenant)"},
 }

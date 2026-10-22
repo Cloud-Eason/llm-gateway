@@ -1,7 +1,7 @@
-// Package provider 定义上游 LLM 提供商的抽象。
+// Package provider defines the abstraction over upstream LLM providers.
 //
-// 网关核心逻辑（路由、熔断、重试、fallback、缓存）只依赖 Provider 接口，
-// 不关心具体是 DeepSeek、OpenAI 还是 Mock。
+// The gateway core (routing, circuit breaking, retries, fallback, caching) depends only on the Provider interface
+// and does not care whether it is DeepSeek, OpenAI or the mock.
 package provider
 
 import (
@@ -14,47 +14,47 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 )
 
-// Provider 是一个上游 LLM 提供商。实现必须是并发安全的。
+// Provider is an upstream LLM provider. Implementations must be safe for concurrent use.
 type Provider interface {
-	// Name 是配置中的 provider 名称，例如 "deepseek"。
+	// Name is the provider name from the configuration, e.g. "deepseek".
 	Name() string
-	// ChatCompletion 发起非流式请求。req.Model 已经是上游真实模型名；apiKey 由 Key 池为每次调用选出。
+	// ChatCompletion makes a non-streaming request. req.Model is already the actual upstream model name; apiKey is picked by the key pool for each call.
 	ChatCompletion(ctx context.Context, apiKey string, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error)
-	// ChatCompletionStream 发起流式请求，返回时上游已经返回 200 响应头。
-	// ctx 取消时，实现必须中断上游连接。
+	// ChatCompletionStream makes a streaming request; when it returns, the upstream has already sent the 200 response headers.
+	// When ctx is canceled, implementations must abort the upstream connection.
 	ChatCompletionStream(ctx context.Context, apiKey string, req *openai.ChatCompletionRequest) (Stream, error)
 }
 
-// Stream 是一个拉取式（pull-based）的 chunk 迭代器。
+// Stream is a pull-based chunk iterator.
 //
-// 选择迭代器而不是 channel 的原因：
-//   - 天然背压：客户端写得慢，网关就读得慢，上游 TCP 窗口随之收紧，不会在内存里堆积 chunk；
-//   - 没有额外 goroutine，不存在"消费者提前退出导致生产者 goroutine 泄漏"的问题；
-//   - 错误与数据走同一个返回值，语义清晰。
+// Why an iterator rather than a channel:
+//   - Natural backpressure: a slow client makes the gateway read slowly, the upstream TCP window shrinks accordingly, and chunks never pile up in memory;
+//   - No extra goroutine, so there is no "consumer exits early and leaks the producer goroutine" problem;
+//   - Errors and data share one return value, which keeps the semantics clear.
 type Stream interface {
-	// Recv 返回下一个 chunk；流正常结束时返回 io.EOF。
+	// Recv returns the next chunk; it returns io.EOF when the stream ends normally.
 	Recv() (*openai.ChatCompletionChunk, error)
-	// Close 释放底层连接，可重复调用。
+	// Close releases the underlying connection; it may be called more than once.
 	Close() error
 }
 
-// ErrorKind 是上游错误的分类。后续阶段的决策都基于它：
-//   - 重试：只重试 Server / Timeout / Connection
-//   - Key 冷却：Auth / Quota / RateLimited
-//   - 熔断统计：Server / Timeout / Connection 计为失败，BadRequest 不计（是客户端的问题）
+// ErrorKind classifies upstream errors. Downstream decisions are all based on it:
+//   - Retry: only Server / Timeout / Connection are retried
+//   - Key cooldown: Auth / Quota / RateLimited
+//   - Circuit-breaker stats: Server / Timeout / Connection count as failures; BadRequest does not (it is the client's fault)
 type ErrorKind int
 
 const (
 	KindUnknown     ErrorKind = iota
-	KindBadRequest            // 400/404/422：请求本身有问题，不重试，原样告诉客户端
-	KindAuth                  // 401/403：上游 Key 无效
-	KindQuota                 // 402：余额不足（DeepSeek 用 402 表示 Insufficient Balance）
-	KindRateLimited           // 429：上游限流
-	KindServer                // 5xx 或流中途的 error 事件
-	KindTimeout               // 连接/读取超时、总超时
-	KindConnection            // 连接失败、连接被重置、流被意外截断
-	KindProtocol              // 响应无法解析
-	KindCanceled              // 调用方取消（客户端断开、TTFT 超时等）
+	KindBadRequest            // 400/404/422: the request itself is invalid; not retried, reported to the client as-is
+	KindAuth                  // 401/403: invalid upstream key
+	KindQuota                 // 402: insufficient balance (DeepSeek uses 402 for Insufficient Balance)
+	KindRateLimited           // 429: upstream rate limited
+	KindServer                // 5xx, or an error event mid-stream
+	KindTimeout               // connect/read timeout, total timeout
+	KindConnection            // connection failed, connection reset, stream unexpectedly truncated
+	KindProtocol              // response could not be parsed
+	KindCanceled              // canceled by the caller (client disconnect, TTFT timeout, etc.)
 )
 
 func (k ErrorKind) String() string {
@@ -82,11 +82,11 @@ func (k ErrorKind) String() string {
 	}
 }
 
-// UpstreamError 是所有 Provider 实现返回的统一错误类型。
+// UpstreamError is the unified error type returned by all Provider implementations.
 type UpstreamError struct {
 	Provider   string
 	Kind       ErrorKind
-	StatusCode int // 非 HTTP 错误时为 0
+	StatusCode int // 0 for non-HTTP errors
 	Message    string
 	RetryAfter time.Duration
 	Err        error
@@ -111,7 +111,7 @@ func (e *UpstreamError) Error() string {
 
 func (e *UpstreamError) Unwrap() error { return e.Err }
 
-// Retryable 表示换一次尝试（同一或其他 Key/provider）有可能成功。
+// Retryable reports whether another attempt (same or different key/provider) might succeed.
 func (e *UpstreamError) Retryable() bool {
 	switch e.Kind {
 	case KindServer, KindTimeout, KindConnection:
@@ -121,7 +121,7 @@ func (e *UpstreamError) Retryable() bool {
 	}
 }
 
-// ClassifyStatus 把上游 HTTP 状态码映射为错误分类。
+// ClassifyStatus maps an upstream HTTP status code to an error kind.
 func ClassifyStatus(code int) ErrorKind {
 	switch {
 	case code == 401 || code == 403:
@@ -141,8 +141,8 @@ func ClassifyStatus(code int) ErrorKind {
 	}
 }
 
-// FromContext 把 context 取消/超时包装成 UpstreamError。
-// 具体原因（客户端断开、TTFT 超时还是总超时）由调用方通过 context.Cause 判断。
+// FromContext wraps a context cancellation/timeout as an UpstreamError.
+// The specific cause (client disconnect, TTFT timeout or total timeout) is determined by the caller via context.Cause.
 func FromContext(providerName string, ctx context.Context, err error) *UpstreamError {
 	kind := KindCanceled
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -151,7 +151,7 @@ func FromContext(providerName string, ctx context.Context, err error) *UpstreamE
 	return &UpstreamError{Provider: providerName, Kind: kind, Err: err}
 }
 
-// Registry 按名称管理 Provider。构建后只读，可并发访问。
+// Registry manages Providers by name. It is read-only once built and safe for concurrent access.
 type Registry struct {
 	providers map[string]Provider
 	names     []string

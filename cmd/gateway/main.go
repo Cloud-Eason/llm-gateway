@@ -1,4 +1,4 @@
-// Command gateway 启动 LLM API 网关。
+// Command gateway starts the LLM API gateway.
 package main
 
 import (
@@ -56,7 +56,7 @@ func main() {
 	}
 }
 
-// migrate 执行数据库迁移。compose 里由一次性容器在网关启动前运行；网关自身启动时不迁移。
+// migrate runs database migrations. In compose, a one-off container runs it before the gateway starts; the gateway itself does not migrate on startup.
 func migrate(cfgPath, command string) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -104,9 +104,9 @@ func run(cfgPath string) error {
 	}
 	defer st.Close()
 
-	// Redis 在启动时不可用不算致命：认证会回源 PG，go-redis 会在后台重连。
-	// ContextTimeoutEnabled：让 context 的截止时间作用到连接读写上，redis.op_timeout（50ms）才真正生效；
-	// 否则 Redis 卡住时会一直等到默认的 3s 读超时。
+	// Redis being unavailable at startup is not fatal: auth falls back to PG, and go-redis reconnects in the background.
+	// ContextTimeoutEnabled: applies the context deadline to connection reads/writes so that redis.op_timeout (50ms) actually takes effect;
+	// otherwise a stuck Redis would block until the default 3s read timeout.
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.Redis.Addr, Password: cfg.Redis.Password, DB: cfg.Redis.DB, ContextTimeoutEnabled: true})
 	defer rdb.Close()
 	if err := rdb.Ping(ctx).Err(); err != nil {
@@ -136,7 +136,7 @@ func run(cfgPath string) error {
 	}
 	guard := ratelimit.NewUpstreamGuard(limiter, upstreamLimits, cfg.Upstream.AcquireTimeout)
 
-	// Key 池：冷却状态存 Redis，多实例共享（DESIGN.md §14.2）。
+	// Key pool: cooldown state is stored in Redis and shared across instances (DESIGN.md §14.2).
 	cooldowns := provider.NewRedisCooldownStore(rdb, cfg.Redis.KeyPrefix, cfg.Redis.OpTimeout)
 	pools := make(map[string]*provider.KeyPool, len(upstreamKeys))
 	for _, pc := range cfg.Providers {
@@ -146,7 +146,7 @@ func run(cfgPath string) error {
 			})
 		}
 	}
-	// 余额轮询：只用于告警，阈值以 gauge 导出，告警规则与它比较（DESIGN.md §15.2）。
+	// Balance polling: used only for alerting; the threshold is exported as a gauge and the alert rule compares against it (DESIGN.md §15.2).
 	for _, pc := range cfg.Providers {
 		if keys, ok := upstreamKeys[pc.Name]; ok && pc.Balance.URL != "" {
 			metrics.BalanceAlert.WithLabelValues(pc.Name).Set(pc.Balance.AlertBelow)
@@ -200,16 +200,15 @@ func run(cfgPath string) error {
 	srv := server.New(cfg.Server, app, logger, srvOpts...)
 	err = srv.Run(ctx)
 
-	// HTTP 已停止：等待失效相关的后台任务（延迟双删、重试），超时则放弃（由缓存 TTL 兜底）。
+	// HTTP has stopped: wait for invalidation-related background tasks (delayed double delete, retries); give up on timeout (cache TTLs are the backstop).
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	inv.Close(closeCtx)
 	return err
 }
 
-// buildProviders 为每个配置了 API Key 的 provider 创建适配器；没有 Key 的 provider 被禁用并告警。
-// buildProviders 为每个配置了 API Key 的 provider 创建适配器，并返回各 provider 的上游 key 列表；
-// 没有 Key 的 provider 被禁用并告警。
+// buildProviders creates an adapter for every provider configured with an API key and returns each provider's upstream key list;
+// providers without a key are disabled with a warning.
 func buildProviders(cfg *config.Config, log *slog.Logger) (*provider.Registry, map[string]router.Timeouts, map[string][]provider.Key, error) {
 	var ps []provider.Provider
 	timeouts := make(map[string]router.Timeouts)
@@ -241,7 +240,7 @@ func buildProviders(cfg *config.Config, log *slog.Logger) (*provider.Registry, m
 	return reg, timeouts, keysByProvider, err
 }
 
-// buildRouter 跳过引用已禁用 provider 的目标；一个别名的目标全部不可用时禁用该别名。
+// buildRouter skips targets that reference disabled providers; an alias is disabled when none of its targets are available.
 func buildRouter(cfg *config.Config, reg *provider.Registry, timeouts map[string]router.Timeouts, log *slog.Logger) (*router.Router, error) {
 	var routes []router.Route
 	for _, mc := range cfg.Models {
@@ -282,15 +281,15 @@ func buildRouter(cfg *config.Config, reg *provider.Registry, timeouts map[string
 	return router.New(routes, reg.Has)
 }
 
-// buildCache 创建响应缓存（DESIGN.md §16）。缓存使用独立的 Redis 实例（maxmemory + allkeys-lru）；
-// 未配置时退回主实例（只用于本地开发，Config.Warnings 会告警）。配置了 embedding 服务时启用语义缓存。
+// buildCache creates the response cache (DESIGN.md §16). The cache uses a separate Redis instance (maxmemory + allkeys-lru);
+// when not configured it falls back to the primary instance (local development only; Config.Warnings warns about it). The semantic cache is enabled when an embedding service is configured.
 func buildCache(cfg *config.Config, main *redis.Client, metrics *observability.Metrics, log *slog.Logger) (*cache.Cache, func()) {
 	cc := cfg.Cache
 	addr, password, db := cc.Redis.Addr, cc.Redis.Password, cc.Redis.DB
 	if addr == "" {
 		addr, password, db = cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB
 	}
-	// RESP2：FT.SEARCH 的结果按数组解析。ContextTimeoutEnabled：让 op_timeout 作用于连接读写（§12）。
+	// RESP2: FT.SEARCH results are parsed as arrays. ContextTimeoutEnabled: applies op_timeout to connection reads/writes (§12).
 	rdb := redis.NewClient(&redis.Options{Addr: addr, Password: password, DB: db, Protocol: 2, ContextTimeoutEnabled: true})
 	opts := cache.Options{
 		Store:     cache.NewStore(rdb, cc.Redis.KeyPrefix, cc.Redis.OpTimeout),
@@ -299,7 +298,7 @@ func buildCache(cfg *config.Config, main *redis.Client, metrics *observability.M
 	}
 	if cc.Embedding.URL != "" {
 		opts.Embedder, opts.EmbedTimeout = cache.NewTEI(cc.Embedding.URL), cc.Embedding.Timeout
-		// 向量写入与查询的超时要大于普通操作：HNSW 插入比 GET/SET 慢。
+		// Vector writes and queries need a longer timeout than ordinary operations: HNSW inserts are slower than GET/SET.
 		opts.Index = cache.NewIndex(rdb, cc.Redis.KeyPrefix, cc.Embedding.Dim, max(cc.Redis.OpTimeout, 200*time.Millisecond))
 		log.Info("semantic cache available", slog.String("embedding", cc.Embedding.URL), slog.Int("dim", cc.Embedding.Dim))
 	}

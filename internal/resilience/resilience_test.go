@@ -45,7 +45,7 @@ func TestBreakerRespectsMinRequestsAndFailureRate(t *testing.T) {
 	if b.State() != Closed {
 		t.Fatal("9 failures < min_requests (10) must not open the breaker")
 	}
-	call(t, b, Success, false) // 10 次中 9 次失败
+	call(t, b, Success, false) // 9 of 10 failed
 	if b.State() != Open {
 		t.Fatalf("90%% failures over min_requests must open, got %s", b.State())
 	}
@@ -88,7 +88,7 @@ func TestBreakerSlowCallRateAndSlidingWindow(t *testing.T) {
 	for i := 0; i < 9; i++ {
 		call(t, b2, Failure, false)
 	}
-	c.advance(11 * time.Second) // 旧的失败滑出窗口
+	c.advance(11 * time.Second) // old failures slide out of the window
 	call(t, b2, Failure, false)
 	if b2.State() != Closed {
 		t.Fatal("failures outside the sliding window must not count")
@@ -115,7 +115,7 @@ func TestBreakerHalfOpenProbes(t *testing.T) {
 	if _, err := b.Allow(); err != ErrOpen {
 		t.Fatal("only half_open_probes concurrent probes are allowed")
 	}
-	tickets[0].Done(Ignored, false) // 归还名额，但不算成功
+	tickets[0].Done(Ignored, false) // returns the slot but doesn't count as a success
 	tk, err := b.Allow()
 	if err != nil {
 		t.Fatal("an ignored probe must free its slot")
@@ -131,7 +131,7 @@ func TestBreakerHalfOpenProbes(t *testing.T) {
 		t.Fatalf("all probes succeeded, want closed, got %s", b.State())
 	}
 
-	// 任一探测失败：立即重新打开
+	// any probe failure: reopen immediately
 	for i := 0; i < 10; i++ {
 		call(t, b, Failure, false)
 	}
@@ -142,7 +142,7 @@ func TestBreakerHalfOpenProbes(t *testing.T) {
 	if b.State() != Open {
 		t.Fatal("a failed probe must re-open the breaker")
 	}
-	p2.Done(Success, false) // 旧 generation 的结果被丢弃
+	p2.Done(Success, false) // results from the old generation are discarded
 	if b.State() != Open {
 		t.Fatal("result from a previous generation must be ignored")
 	}
@@ -155,7 +155,7 @@ func TestBreakerHalfOpenProbes(t *testing.T) {
 func TestStaleTicketFromBeforeOpenIsDiscarded(t *testing.T) {
 	c := newClock()
 	b := NewBreaker(cfg, c.now, nil)
-	slow, _ := b.Allow() // 打开之前发出、很久之后才返回的调用
+	slow, _ := b.Allow() // a call issued before opening that returns much later
 	for i := 0; i < 10; i++ {
 		call(t, b, Failure, false)
 	}
@@ -172,17 +172,17 @@ func TestRecordFailureOnlyFeedsTheWindow(t *testing.T) {
 	c := newClock()
 	b := NewBreaker(cfg, c.now, nil)
 	for i := 0; i < 10; i++ {
-		call(t, b, Success, false) // 10 个流都在首个 chunk 时成功
+		call(t, b, Success, false) // all 10 streams succeed at the first chunk
 	}
 	for i := 0; i < 10; i++ {
-		b.RecordFailure() // 之后都中途失败
+		b.RecordFailure() // then all fail midway
 	}
 	if b.State() != Open {
 		t.Fatal("mid-stream failures must count toward the failure rate (10/20 = 50%)")
 	}
 	c.advance(15 * time.Second)
 	probe, _ := b.Allow()
-	b.RecordFailure() // 半开状态下的中途失败不影响探测判定
+	b.RecordFailure() // a mid-stream failure while half-open doesn't affect the probe decision
 	if b.State() != HalfOpen {
 		t.Fatal("RecordFailure must not affect half-open probing")
 	}
@@ -221,12 +221,12 @@ func TestRetryBudget(t *testing.T) {
 	if granted != 10 {
 		t.Fatalf("granted %d retries for 100 requests, want 10 (10%%)", granted)
 	}
-	c.advance(11 * time.Second) // 窗口滑过：旧请求和旧重试都不再计入
+	c.advance(11 * time.Second) // window has slid past: old requests and old retries no longer count
 	if b.TryWithdraw() {
 		t.Fatal("no requests in the window: no budget without a floor")
 	}
 
-	floor := NewRetryBudget(0.1, 1, 10*time.Second, c.now) // 保底 1 次/秒 × 10s
+	floor := NewRetryBudget(0.1, 1, 10*time.Second, c.now) // floor of 1/s × 10s
 	granted = 0
 	for i := 0; i < 20; i++ {
 		if floor.TryWithdraw() {

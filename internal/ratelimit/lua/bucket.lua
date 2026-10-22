@@ -1,7 +1,7 @@
--- 单桶扣减：缓存命中的请求只扣 RPM，不扣 TPM 和配额（DESIGN.md §11.1、§16.1）。
--- KEYS: 1 桶
+-- Single-bucket deduction: cache-hit requests deduct only RPM, not TPM or quota (DESIGN.md §11.1, §16.1).
+-- KEYS: 1 bucket
 -- ARGV: 1 now_ms(''=Redis TIME), 2 rate, 3 cap, 4 cost
--- 返回: {allowed, retry_after_ms, remaining, reset_ms}
+-- Returns: {allowed, retry_after_ms, remaining, reset_ms}
 local now = now_ms(ARGV[1])
 local rate, cap, cost = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
 local t = load_bucket(KEYS[1], rate, cap, now)

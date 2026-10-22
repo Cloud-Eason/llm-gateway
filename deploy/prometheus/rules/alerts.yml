@@ -1,4 +1,4 @@
-# 容错与依赖告警（DESIGN.md §15.4）。熔断器和 key 状态在每个网关实例本地，按实例取最大/最小值。
+# Resilience and dependency alerts (DESIGN.md §15.4). Circuit breaker and key state are local to each gateway instance, so take the max/min across instances.
 groups:
   - name: gateway-alerts
     rules:
@@ -12,7 +12,7 @@ groups:
           description: "Requests skip this target and fall back. Check the upstream's error rate and latency."
 
       - alert: UpstreamAllKeysCoolingDown
-        # gauge 只在选 key 时更新，没有流量时会一直停在 0：同时要求确实有请求因为没有可用 key 被跳过。
+        # The gauge is updated only during key selection and stays at 0 when there is no traffic: also require that requests were actually skipped for lack of an available key.
         expr: |
           max by (provider) (llm_upstream_keys_available) == 0
           and on (provider)
@@ -34,7 +34,7 @@ groups:
           description: "Limits fall back to per-instance 1/N buckets and quota enforcement is relaxed; usage accounting in PostgreSQL is unaffected."
 
       - alert: UpstreamBalanceLow
-        # 阈值来自网关配置 providers[].balance.alert_below，以 gauge 导出。
+        # The threshold comes from the gateway config providers[].balance.alert_below, exported as a gauge.
         expr: |
           llm_upstream_balance < on (provider) group_left llm_upstream_balance_alert_threshold
           or

@@ -16,25 +16,25 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 )
 
-// X-Gateway-Cache 响应头的取值。
+// Values of the X-Gateway-Cache response header.
 const (
 	cacheHitExact    = "HIT-EXACT"
 	cacheHitSemantic = "HIT-SEMANTIC"
 	cacheMiss        = "MISS"
 	cacheBypass      = "BYPASS"
-	cacheCoalesced   = "COALESCED" // 由进行中的相同请求（singleflight）服务，没有调用上游
+	cacheCoalesced   = "COALESCED" // served by an identical in-flight request (singleflight); upstream was not called
 )
 
-// cacheCtx 是一个请求的缓存上下文；不满足缓存资格时为 nil。
+// cacheCtx is a request's cache context; nil when the request is not eligible for caching.
 type cacheCtx struct {
 	lookup  cache.Lookup
 	primary router.Target
-	vec     []float32 // 语义查询时算出的 embedding，写入时复用
+	vec     []float32 // embedding computed for the semantic lookup, reused on write
 	hit     *cache.Hit
 }
 
-// lookupCache 判断缓存资格并查询（DESIGN.md §16.1、§16.5）。缓存只服务别名的首选目标，
-// cache key 基于真正发给首选目标的请求（注入目标默认参数、删除 drop_params）。
+// lookupCache checks cache eligibility and performs the lookup (DESIGN.md §16.1, §16.5). The cache only serves an alias's primary target;
+// the cache key is based on the request actually sent to the primary target (target default params injected, drop_params removed).
 func (h *ChatHandler) lookupCache(r *http.Request, w http.ResponseWriter, req *openai.ChatCompletionRequest,
 	route router.Route, p *auth.Principal) *cacheCtx {
 
@@ -65,7 +65,7 @@ func (h *ChatHandler) lookupCache(r *http.Request, w http.ResponseWriter, req *o
 	return cc
 }
 
-// serveHit 回放一次命中：只扣 RPM（没有花上游 token，不扣 TPM 和配额）。
+// serveHit replays a hit: only RPM is charged (no upstream tokens were spent, so no TPM or quota charge).
 func (h *ChatHandler) serveHit(w http.ResponseWriter, r *http.Request, req *openai.ChatCompletionRequest,
 	p *auth.Principal, cc *cacheCtx, start time.Time, rec *observability.ChatRecord) {
 
@@ -94,7 +94,7 @@ func (h *ChatHandler) serveHit(w http.ResponseWriter, r *http.Request, req *open
 	rec.Status = h.writeCachedJSON(w, log, hit.Resp)
 }
 
-// recordSaved 记录命中（或被合并）的请求节省的 token 与成本：按原始响应的 usage 与首选目标的单价。
+// recordSaved records the tokens and cost saved by a hit (or coalesced) request, using the original response's usage and the primary target's prices.
 func (h *ChatHandler) recordSaved(model string, primary router.Target, resp *openai.ChatCompletionResponse) {
 	if resp == nil || resp.Usage == nil {
 		return
@@ -113,7 +113,7 @@ func newCompletionID() string {
 	return "chatcmpl-" + hex.EncodeToString(b[:])
 }
 
-// writeCachedJSON 写出非流式的缓存响应，id 与 created 换成新的。
+// writeCachedJSON writes a non-streaming cached response with a fresh id and created.
 func (h *ChatHandler) writeCachedJSON(w http.ResponseWriter, log *slog.Logger, resp *openai.ChatCompletionResponse) int {
 	raw, err := cache.Rewrite(resp.Raw, newCompletionID(), time.Now().Unix())
 	if err != nil {
@@ -129,7 +129,7 @@ func (h *ChatHandler) writeCachedJSON(w http.ResponseWriter, log *slog.Logger, r
 	return http.StatusOK
 }
 
-// writeReplay 按 SSE 回放一个完整的响应（DESIGN.md §16.7）；usage chunk 仍按客户端是否请求决定。
+// writeReplay replays a complete response as SSE (DESIGN.md §16.7); the usage chunk is still sent only if the client asked for it.
 func (h *ChatHandler) writeReplay(w http.ResponseWriter, log *slog.Logger, resp *openai.ChatCompletionResponse, wantUsage bool, start time.Time) result {
 	var res result
 	pieces, err := cache.Replay(resp, newCompletionID(), time.Now().Unix(), wantUsage)
@@ -163,8 +163,8 @@ func (h *ChatHandler) writeReplay(w http.ResponseWriter, log *slog.Logger, resp 
 	return res
 }
 
-// storeIfReusable 处理一次上游调用的结果：首选目标的成功响应记录版本；完整、可缓存、来自首选目标的响应
-// 写入缓存（异步）并可以分发给 singleflight 的等待者。fallback 的响应不缓存（DESIGN.md §16.3）。
+// storeIfReusable handles the result of an upstream call: a successful response from the primary target records the version; a complete, cacheable response from the primary target
+// is written to the cache (asynchronously) and may be handed to singleflight waiters. Fallback responses are not cached (DESIGN.md §16.3).
 func (h *ChatHandler) storeIfReusable(ctx context.Context, cc *cacheCtx, resp *openai.ChatCompletionResponse, rep *router.Report, err error) bool {
 	if err != nil || resp == nil || rep == nil || rep.Served == nil || rep.Served.ID() != cc.primary.ID() {
 		return false
@@ -183,9 +183,9 @@ type unaryOutcome struct {
 	err  error
 }
 
-// unaryCall 执行非流式调用；有缓存上下文时经过 singleflight（DESIGN.md §16.8）：
-// leader 在脱离请求的 context 上调用上游，只有所有等待者都离开才取消；等待者复用可复用的结果，
-// 结果不可复用（错误、fallback、不可缓存）时各自调用上游。返回值 coalesced 表示结果来自另一个请求。
+// unaryCall performs a non-streaming call; with a cache context it goes through singleflight (DESIGN.md §16.8):
+// the leader calls upstream on a context detached from the request and is cancelled only once all waiters have left; waiters reuse a reusable result,
+// and when the result is not reusable (error, fallback, not cacheable) each calls upstream itself. coalesced reports that the result came from another request.
 func (h *ChatHandler) unaryCall(r *http.Request, call router.Call, cc *cacheCtx) (*openai.ChatCompletionResponse, *router.Report, error, bool) {
 	exec := h.opts.Executor
 	if cc == nil {
@@ -223,7 +223,7 @@ func (h *ChatHandler) unaryCall(r *http.Request, call router.Call, cc *cacheCtx)
 	return o.resp, o.rep, o.err, false
 }
 
-// coalescedReport 是被合并请求的编排报告：由首选目标服务，等待 leader 的时间计为上游耗时（不是网关的处理开销）。
+// coalescedReport is the executor report for a coalesced request: served by the primary target; time spent waiting for the leader counts as upstream time (not gateway processing time).
 func coalescedReport(cc *cacheCtx, waited time.Duration) *router.Report {
 	return &router.Report{Served: &cc.primary, Provider: cc.primary.Provider, UpstreamTime: waited}
 }

@@ -11,17 +11,17 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/config"
 )
 
-// DimUpstream 是上游容量不足的拒绝维度（llm_ratelimit_rejections_total 的标签）。
+// DimUpstream is the rejection dimension for insufficient upstream capacity (a label of llm_ratelimit_rejections_total).
 const DimUpstream = "upstream"
 
-// ErrUpstreamBusy 表示上游速率或并发许可在等待预算内没有空出来。对客户端返回 503 而不是 429：
-// 429 的语义是“你超过了你的限额”，而这里是网关/上游的容量不足（DESIGN.md §11.7）。
+// ErrUpstreamBusy means upstream rate or concurrency permits did not free up within the wait budget. Clients get 503 rather than 429:
+// 429 means "you exceeded your limit", whereas this is insufficient gateway/upstream capacity (DESIGN.md §11.7).
 var ErrUpstreamBusy = errors.New("upstream capacity exhausted")
 
-// UpstreamGuard 保护上游额度：速率（RPM/TPM）用 Redis 令牌桶在多实例间共享；
-// 并发用本地信号量，每实例许可数 = ⌈max_concurrency / N⌉。
-// 不做分布式信号量的原因见 DESIGN.md §11.7：热路径多两次 Redis 往返、实例崩溃时许可泄漏
-// （长流式请求还需要租约续期）、Redis 故障时与全部上游调用耦合。
+// UpstreamGuard protects upstream limits: rate (RPM/TPM) uses Redis token buckets shared across instances;
+// concurrency uses a local semaphore with ⌈max_concurrency / N⌉ permits per instance.
+// Why not a distributed semaphore (DESIGN.md §11.7): two extra Redis round trips on the hot path, permits leak when an instance crashes
+// (long streaming requests would also need lease renewal), and every upstream call becomes coupled to Redis failures.
 type UpstreamGuard struct {
 	l              *Limiter
 	limits         map[string]config.UpstreamLimits
@@ -47,7 +47,7 @@ func (g *UpstreamGuard) semaphore(id string, maxConcurrency int) *semaphore.Weig
 	return s
 }
 
-// Lease 是一次上游调用持有的速率预扣和并发许可。
+// Lease is the rate reservation and concurrency permit held by one upstream call.
 type Lease struct {
 	res    *Reservation
 	sem    *semaphore.Weighted
@@ -55,10 +55,10 @@ type Lease struct {
 	waited time.Duration
 }
 
-// Waited 是取得这个 Lease 时真正等待的时间（速率令牌的等待 + 并发许可的排队），不含没有等待时的 Redis 调用。
+// Waited is the time actually spent waiting to obtain this Lease (waiting for rate tokens + queuing for a concurrency permit), excluding Redis calls that did not wait.
 func (l *Lease) Waited() time.Duration { return l.waited }
 
-// Release 按实际用量对账上游 TPM 桶并归还并发许可；只生效一次，可以对 nil 调用。
+// Release settles the upstream TPM bucket against actual usage and returns the concurrency permit; it takes effect once and may be called on nil.
 func (l *Lease) Release(actual int64) {
 	if l == nil {
 		return
@@ -71,8 +71,8 @@ func (l *Lease) Release(actual int64) {
 	})
 }
 
-// Acquire 为一次上游调用取得速率令牌和并发许可，最多等待 acquire_timeout（且不超过 ctx 的截止时间）。
-// 超时返回 ErrUpstreamBusy；调用方 context 取消时返回 ctx.Err()。
+// Acquire obtains rate tokens and a concurrency permit for one upstream call, waiting at most acquire_timeout (and no longer than ctx's deadline).
+// Returns ErrUpstreamBusy on timeout, and ctx.Err() when the caller's context is canceled.
 func (g *UpstreamGuard) Acquire(ctx context.Context, provider, keyID string, cost int64) (*Lease, error) {
 	lim := g.limits[provider]
 	wctx, cancel := context.WithTimeout(ctx, g.acquireTimeout)
@@ -96,7 +96,7 @@ func (g *UpstreamGuard) Acquire(ctx context.Context, provider, keyID string, cos
 		for {
 			raw, kind := g.l.reserve(wctx, "upstream_reserve", q)
 			if raw.allowed {
-				// dayTTL 为 0：上游桶只对账 TPM，不累加配额。
+				// dayTTL is 0: upstream buckets only settle TPM and do not accumulate quota.
 				lease.res = &Reservation{l: g.l, kind: kind, tpm: q.tpm, reserved: cost, maxDebt: q.tpm.cap * g.l.cfg.MaxDebtRatio}
 				break
 			}
@@ -119,7 +119,7 @@ func (g *UpstreamGuard) Acquire(ctx context.Context, provider, keyID string, cos
 		if !sem.TryAcquire(1) {
 			start := time.Now()
 			if err := sem.Acquire(wctx, 1); err != nil {
-				lease.res.Settle(0) // 没调用上游：全额退还速率预扣
+				lease.res.Settle(0) // upstream not called: refund the whole rate reservation
 				return busy()
 			}
 			lease.waited += time.Since(start)

@@ -54,14 +54,14 @@ func newHandlerWithMetrics(t *testing.T, p provider.Provider, to router.Timeouts
 		Authenticate: asPrincipal(&auth.Principal{KeyID: "k1", TenantID: "t1", AllowedModels: []string{auth.AllModels}, RPMLimit: 60, TPMLimit: 100000})}))
 }
 
-// ---- 限流的 fake ----
+// ---- rate limiter fake ----
 
 var (
 	estimatorOnce sync.Once
 	estimator     *tokenize.Estimator
 )
 
-// fakeLimiter 记录每次预扣和对账；decide 为 nil 时全部放行。
+// fakeLimiter records every reservation and settlement; when decide is nil everything is allowed.
 type fakeLimiter struct {
 	mu       sync.Mutex
 	decide   func(cost int64) ratelimit.Decision
@@ -112,8 +112,8 @@ func (noopSettler) Settle(int64) {}
 
 var permissive = &fakeLimiter{}
 
-// testExecutor 为每个 provider 建一个只有一把 key 的 Key 池；熔断器的最小请求数设得很大（这些测试不关心熔断），
-// 退避很短。熔断、换 key、fallback 的行为在 internal/router 中测试。
+// testExecutor builds a single-key pool per provider; the circuit breaker's minimum request count is set very high (these tests don't care about breaking),
+// and backoff is short. Circuit breaker, key switch, and fallback behaviour is tested in internal/router.
 func testExecutor(reg *provider.Registry, acquire router.AcquireFunc) *router.Executor {
 	pools := map[string]*provider.KeyPool{}
 	for _, name := range reg.Names() {
@@ -127,7 +127,7 @@ func testExecutor(reg *provider.Registry, acquire router.AcquireFunc) *router.Ex
 	}})
 }
 
-// withLimits 补上限流与编排相关的必填依赖（全部放行）。
+// withLimits fills in the required rate-limiting and executor dependencies (allow everything).
 func withLimits(reg *provider.Registry, o api.Options) api.Options {
 	if o.Executor == nil {
 		o.Executor = testExecutor(reg, allowUpstream)
@@ -151,7 +151,7 @@ func estimatorForTests() *tokenize.Estimator {
 	return estimator
 }
 
-// asPrincipal 是测试用的认证中间件：把固定的 Principal 放进 context。
+// asPrincipal is a test auth middleware: it puts a fixed Principal into the context.
 func asPrincipal(p *auth.Principal) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -175,7 +175,7 @@ func decodeError(t *testing.T, rec *httptest.ResponseRecorder) openai.APIError {
 	return er.Error
 }
 
-// sseData 把 SSE 响应体拆成各个事件的 data 内容。
+// sseData splits an SSE response body into the data payload of each event.
 func sseData(t *testing.T, body string) []string {
 	t.Helper()
 	var out []string
@@ -325,7 +325,7 @@ func TestStreamTTFTTimeout(t *testing.T) {
 	}
 }
 
-// 上游发出首个 chunk 后卡住但不断开：空闲超时应在总超时之前结束流，并取消上游。
+// Upstream stalls after the first chunk without disconnecting: the idle timeout should end the stream before the total timeout and cancel upstream.
 func TestStreamIdleTimeoutEndsStreamWithErrorEvent(t *testing.T) {
 	var upstreamCtx context.Context
 	fake := &providertest.Fake{ProviderName: "fake", StreamFunc: func(ctx context.Context, _ *openai.ChatCompletionRequest) (provider.Stream, error) {
@@ -351,8 +351,8 @@ func TestStreamIdleTimeoutEndsStreamWithErrorEvent(t *testing.T) {
 	}
 }
 
-// keepAliveUpstream 是一个真实的 SSE 上游：先发 firstChunks 个 chunk，之后只发 ": keep-alive" 注释，
-// 直到连接被网关断开。返回的 channel 在上游观察到断开时关闭。
+// keepAliveUpstream is a real SSE upstream: it sends firstChunks chunks, then only ": keep-alive" comments
+// until the gateway closes the connection. The returned channel is closed when upstream observes the disconnect.
 func keepAliveUpstream(t *testing.T, firstChunks int) (*openaicompat.Client, <-chan struct{}) {
 	t.Helper()
 	disconnected := make(chan struct{})
@@ -387,8 +387,8 @@ func keepAliveUpstream(t *testing.T, firstChunks int) (*openaicompat.Client, <-c
 	return c, disconnected
 }
 
-// DeepSeek 在负载高时会持续发送 ": keep-alive" 注释。注释不是数据：只发心跳不发 chunk 的上游
-// 仍然算"卡住"，空闲计时器不能被心跳重置。
+// DeepSeek keeps sending ": keep-alive" comments under high load. Comments are not data: an upstream that only sends heartbeats and no chunks
+// still counts as "stalled"; heartbeats must not reset the idle timer.
 func TestStreamKeepAliveCommentsDoNotResetIdleTimeout(t *testing.T) {
 	up, disconnected := keepAliveUpstream(t, 1)
 	h := newHandler(t, up, router.Timeouts{TTFT: time.Second, Idle: 150 * time.Millisecond, Total: 10 * time.Second})
@@ -409,7 +409,7 @@ func TestStreamKeepAliveCommentsDoNotResetIdleTimeout(t *testing.T) {
 	}
 }
 
-// 首个 chunk 之前只有心跳：由 TTFT 超时负责（空闲计时器从第一个 chunk 之后才开始），返回正常的 504。
+// Only heartbeats before the first chunk: that's the TTFT timeout's job (the idle timer starts only after the first chunk), returning a normal 504.
 func TestStreamKeepAliveOnlyBeforeFirstChunkHitsTTFT(t *testing.T) {
 	up, disconnected := keepAliveUpstream(t, 0)
 	h := newHandler(t, up, router.Timeouts{TTFT: 150 * time.Millisecond, Idle: 150 * time.Millisecond, Total: 10 * time.Second})
@@ -425,7 +425,7 @@ func TestStreamKeepAliveOnlyBeforeFirstChunkHitsTTFT(t *testing.T) {
 	}
 }
 
-// 空闲超时约束的是相邻 chunk 的间隔而不是总时长：整个流超过 Idle 也不应被中断。
+// The idle timeout bounds the gap between consecutive chunks, not total duration: a stream longer than Idle overall must not be cut off.
 func TestStreamIdleTimeoutResetsOnEveryChunk(t *testing.T) {
 	steps := []providertest.Step{{Chunk: providertest.ContentChunk("a")}}
 	for i := 0; i < 6; i++ {
@@ -468,7 +468,7 @@ func TestMetricsRecordOutcome(t *testing.T) {
 	}
 }
 
-// 核心场景：客户端中途断开，上游请求必须被立即取消。
+// Core scenario: the client disconnects mid-stream; the upstream request must be cancelled immediately.
 func TestStreamClientDisconnectCancelsUpstream(t *testing.T) {
 	upstreamCanceled := make(chan struct{})
 	fake := &providertest.Fake{ProviderName: "fake", StreamFunc: func(ctx context.Context, _ *openai.ChatCompletionRequest) (provider.Stream, error) {

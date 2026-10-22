@@ -14,7 +14,7 @@ import (
 
 const token = "0123456789abcdef0123456789abcdef"
 
-// 这些用例都在访问数据库之前就被中间件拒绝，所以 Store 可以为 nil。
+// These cases are all rejected by middleware before touching the database, so Store can be nil.
 func TestAdminTokenAndActorChecks(t *testing.T) {
 	m := observability.NewMetrics()
 	h := admin.NewHandler(admin.Options{Token: token, Metrics: m})

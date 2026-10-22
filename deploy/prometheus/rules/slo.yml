@@ -1,6 +1,6 @@
-# SLO 记录规则与燃烧率告警（DESIGN.md §15.3、§15.4）。
-# 可用性 SLI：错误 = 网关 5xx；总数 = 全部 chat 请求 − 429（限流/配额拒绝）− 499（客户端断开）。
-# 它统计的是网关最终没能救回的失败（换 key、重试、fallback 都失败之后），衡量的是网关的容错能力。
+# SLO recording rules and burn-rate alerts (DESIGN.md §15.3, §15.4).
+# Availability SLI: errors = gateway 5xx; total = all chat requests − 429 (rate limit/quota rejections) − 499 (client disconnects).
+# It counts failures the gateway ultimately could not recover (after key switches, retries and fallback all failed), measuring the gateway's resilience.
 groups:
   - name: slo-availability-recording
     rules:
@@ -40,7 +40,7 @@ groups:
           /
           sum(rate(llm_requests_total{status!~"429|499"}[3d]))
 
-  # 网关处理开销 SLO：99% 的请求 < 50ms（不含上游耗时与容错等待，上游故障时不会误触发）。
+  # Gateway processing time SLO: 99% of requests < 50ms (excluding upstream time and resilience wait, so upstream failures do not trigger it).
   - name: slo-processing-recording
     rules:
       - record: slo:processing_slow:ratio_rate2h
@@ -72,7 +72,7 @@ groups:
             sum(rate(gateway_processing_seconds_count[3d]))
           )
 
-  # 流式 TTFT SLO：95% < 3s（依赖上游，只发工单级告警）。
+  # Streaming TTFT SLO: 95% < 3s (depends on the upstream; ticket-level alerts only).
   - name: slo-ttft-recording
     rules:
       - record: slo:ttft_slow:ratio_rate2h
@@ -104,12 +104,12 @@ groups:
             sum(rate(llm_time_to_first_token_seconds_count[3d]))
           )
 
-  # 多窗口、多燃烧率（Google SRE Workbook 第 5 章）。燃烧率 = 错误率 ÷ (1 − SLO)。
-  # 长窗口保证“确实消耗了足够多的预算”，短窗口保证“现在仍在发生”：两者同时超过才告警。
+  # Multi-window, multi-burn-rate (Google SRE Workbook, chapter 5). Burn rate = error rate ÷ (1 − SLO).
+  # The long window ensures "enough budget has actually been consumed", the short window ensures "it is still happening": alert only when both exceed the threshold.
   - name: slo-alerts
     rules:
       - alert: GatewayErrorBudgetBurnFast
-        # 可用性 SLO 99.5%（预算 0.005）。1h 内消耗 2% 的月度预算，或 6h 内消耗 5%。
+        # Availability SLO 99.5% (budget 0.005). 2% of the monthly budget consumed within 1h, or 5% within 6h.
         expr: |
           (
             slo:availability_errors:ratio_rate1h > (14.4 * 0.005)
@@ -130,7 +130,7 @@ groups:
           description: "The 5xx ratio is far above the SLO; at this rate the monthly budget is gone within days. Check the Resilience dashboard."
 
       - alert: GatewayErrorBudgetBurnSlow
-        # 1d 内消耗 10%，或 3d 内消耗 10%（按这个速度月底会超）。
+        # 10% consumed within 1d, or 10% within 3d (at this rate the budget will be exceeded by month end).
         expr: |
           (
             slo:availability_errors:ratio_rate1d > (3 * 0.005)
@@ -150,7 +150,7 @@ groups:
           summary: "Gateway is slowly burning its availability error budget"
 
       - alert: GatewayProcessingBudgetBurn
-        # 处理开销 SLO 99%（预算 0.01），只配工单级。
+        # Processing time SLO 99% (budget 0.01), ticket-level only.
         expr: |
           (slo:processing_slow:ratio_rate1d > (3 * 0.01) and slo:processing_slow:ratio_rate2h > (3 * 0.01))
           or
@@ -162,7 +162,7 @@ groups:
           summary: "Gateway's own processing time exceeds 50ms for more than 1% of requests"
 
       - alert: StreamTTFTBudgetBurn
-        # TTFT SLO 95%（预算 0.05），依赖上游，只配工单级。
+        # TTFT SLO 95% (budget 0.05), depends on the upstream, ticket-level only.
         expr: |
           (slo:ttft_slow:ratio_rate1d > (3 * 0.05) and slo:ttft_slow:ratio_rate2h > (3 * 0.05))
           or

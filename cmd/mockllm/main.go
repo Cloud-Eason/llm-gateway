@@ -1,4 +1,4 @@
-// Command mockllm 启动 OpenAI 兼容的模拟上游。所有参数都可用命令行或环境变量设置。
+// Command mockllm starts an OpenAI-compatible mock upstream. Every parameter can be set via command-line flags or environment variables.
 package main
 
 import (

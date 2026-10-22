@@ -11,7 +11,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 )
 
-// 缓存层，用作指标标签与 X-Gateway-Cache 的取值。
+// Cache layers, used as metric label values and X-Gateway-Cache values.
 const (
 	LayerExact    = "exact"
 	LayerSemantic = "semantic"
@@ -20,7 +20,7 @@ const (
 type Options struct {
 	Store    *Store
 	Versions *Versions
-	// Index 与 Embedder 为 nil 时不使用语义缓存。
+	// When Index and Embedder are nil, the semantic cache is not used.
 	Index        *Index
 	Embedder     Embedder
 	EmbedTimeout time.Duration
@@ -29,7 +29,7 @@ type Options struct {
 	Logger       *slog.Logger
 }
 
-// Cache 组合精确缓存、语义缓存、版本跟踪、singleflight 与异步写入。
+// Cache combines the exact cache, semantic cache, version tracking, singleflight, and asynchronous writes.
 type Cache struct {
 	store    *Store
 	versions *Versions
@@ -64,7 +64,7 @@ func New(opts Options) *Cache {
 	return c
 }
 
-// Close 处理完队列中剩余的写入后返回。
+// Close returns after draining the remaining writes in the queue.
 func (c *Cache) Close() {
 	close(c.writes)
 	c.wg.Wait()
@@ -72,10 +72,10 @@ func (c *Cache) Close() {
 
 func (c *Cache) Group() *Group { return c.group }
 
-// Semantic 报告是否配置了语义缓存。
+// Semantic reports whether the semantic cache is configured.
 func (c *Cache) Semantic() bool { return c.index != nil && c.embedder != nil }
 
-// Lookup 描述一次查询。Target 是别名首选目标的 ID（provider/model）。
+// Lookup describes one lookup. Target is the ID of the alias's primary target (provider/model).
 type Lookup struct {
 	Material  Material
 	Decision  Decision
@@ -86,7 +86,7 @@ type Lookup struct {
 	Threshold float64
 }
 
-// Hit 是一次命中。
+// Hit is a single hit.
 type Hit struct {
 	Entry      *Entry
 	Resp       *openai.ChatCompletionResponse
@@ -94,8 +94,8 @@ type Hit struct {
 	Similarity float64
 }
 
-// Get 依次查询精确缓存与语义缓存。返回的向量（语义查询时算出的 embedding）在未命中时交给 Put 复用。
-// 缓存的任何故障都按未命中处理。
+// Get queries the exact cache, then the semantic cache. On a miss, the returned vector (the embedding computed for the semantic lookup) is passed to Put for reuse.
+// Any cache failure is treated as a miss.
 func (c *Cache) Get(ctx context.Context, l Lookup) (*Hit, []float32) {
 	if !l.Decision.Read {
 		return nil, nil
@@ -129,7 +129,7 @@ func (c *Cache) Get(ctx context.Context, l Lookup) (*Hit, []float32) {
 	c.m.CacheSimilarity.WithLabelValues("hit").Observe(sim)
 	hit := c.exact(ctx, key, current, LayerSemantic)
 	if hit == nil {
-		return nil, vec // 语义文档指向的条目已被淘汰或版本不符
+		return nil, vec // the entry the semantic document points to has been evicted or its version doesn't match
 	}
 	hit.Similarity = sim
 	return hit, vec
@@ -146,7 +146,7 @@ func (c *Cache) exact(ctx context.Context, key, current, layer string) *Hit {
 		c.m.CacheLookups.WithLabelValues(layer, "miss").Inc()
 		return nil
 	case current != "" && e.Version != current:
-		// 首选目标已经升级到新版本：旧回答不再返回，顺手删除。
+		// The primary target has moved to a new version: stop returning the old answer and delete it while we're here.
 		c.m.CacheLookups.WithLabelValues(layer, "version_mismatch").Inc()
 		_ = c.store.Delete(ctx, key)
 		return nil
@@ -161,7 +161,7 @@ func (c *Cache) exact(ctx context.Context, key, current, layer string) *Hit {
 	return &Hit{Entry: e, Resp: resp, Layer: layer}
 }
 
-// embed 在短超时内计算 embedding；超时或出错返回 nil（跳过语义缓存，不影响请求）。
+// embed computes the embedding under a short timeout; on timeout or error it returns nil (skip the semantic cache without affecting the request).
 func (c *Cache) embed(ctx context.Context, text string) []float32 {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.embedTO)
 	defer cancel()
@@ -178,7 +178,7 @@ func (c *Cache) embed(ctx context.Context, text string) []float32 {
 	return vec
 }
 
-// ObserveVersion 记录首选目标一次成功响应的版本（无论是否可缓存）。
+// ObserveVersion records the version of a successful response from the primary target (cacheable or not).
 func (c *Cache) ObserveVersion(ctx context.Context, target string, resp *openai.ChatCompletionResponse) {
 	if resp != nil {
 		c.versions.Observe(ctx, target, VersionOf(resp.Model, resp.SystemFingerprint))
@@ -191,7 +191,7 @@ type writeJob struct {
 	vec    []float32
 }
 
-// Put 异步写入（有界队列，满了丢弃并计数），不增加请求延迟。调用方保证 resp 来自首选目标、完整且可缓存。
+// Put writes asynchronously (bounded queue; drops and counts when full) without adding request latency. The caller guarantees resp comes from the primary target and is complete and cacheable.
 func (c *Cache) Put(l Lookup, resp *openai.ChatCompletionResponse, provider, model string, vec []float32) {
 	if !l.Decision.Write {
 		return
@@ -218,7 +218,7 @@ func (c *Cache) writer() {
 			continue
 		}
 		vec := job.vec
-		if vec == nil { // 查询时没有算 embedding（例如 refresh 模式不读缓存）
+		if vec == nil { // no embedding computed at lookup time (e.g. refresh mode doesn't read the cache)
 			if vec = c.embed(ctx, l.Material.Query); vec == nil {
 				c.m.CacheWriteDropped.WithLabelValues(LayerSemantic).Inc()
 				continue

@@ -48,7 +48,7 @@ func (c *clock) advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// newLimiter 创建注入时间的 Limiter（Lua 脚本使用传入的 now，而不是 Redis TIME）。
+// newLimiter creates a Limiter with injected time (the Lua scripts use the given now instead of Redis TIME).
 func newLimiter(t *testing.T, cfg config.RateLimitConfig) (*ratelimit.Limiter, *clock, *redis.Client, string) {
 	t.Helper()
 	rdb, prefix := env.NewRedis(t)
@@ -67,7 +67,7 @@ func mustReserve(t *testing.T, l *ratelimit.Limiter, lim ratelimit.Limits, cost 
 
 func TestRPMRefillAndRetryAfter(t *testing.T) {
 	l, c, _, _ := newLimiter(t, defaultCfg())
-	lim := ratelimit.Limits{RPM: 60, TPM: 1_000_000} // 1 个/秒，容量 60
+	lim := ratelimit.Limits{RPM: 60, TPM: 1_000_000} // 1 per second, capacity 60
 	for i := 0; i < 60; i++ {
 		if d, _ := mustReserve(t, l, lim, 1); !d.Allowed {
 			t.Fatalf("request %d of the burst rejected", i)
@@ -93,18 +93,18 @@ func TestRPMRefillAndRetryAfter(t *testing.T) {
 
 func TestTPMSettlementDebtFloorAndRetryAfter(t *testing.T) {
 	l, c, _, _ := newLimiter(t, defaultCfg())
-	lim := ratelimit.Limits{RPM: 1000, TPM: 6000} // 100 token/秒，容量 6000，欠账下限 -6000
+	lim := ratelimit.Limits{RPM: 1000, TPM: 6000} // 100 tokens/s, capacity 6000, debt floor -6000
 
 	_, r := mustReserve(t, l, lim, 6000)
-	r.Settle(9000) // 少扣了 3000：余额 0 - 3000 = -3000
+	r.Settle(9000) // under-reserved by 3000: balance 0 - 3000 = -3000
 	d, _ := mustReserve(t, l, lim, 1000)
-	// 需要 (欠账 3000 + cost 1000) / 0.1 每毫秒 = 40s
+	// needs (debt 3000 + cost 1000) / 0.1 per ms = 40s
 	if d.Allowed || d.Dimension != ratelimit.DimTPM || d.RetryAfter != 40*time.Second {
 		t.Fatalf("got %+v, want tpm rejection with 40s retry", d)
 	}
 	c.advance(40 * time.Second)
 	_, r = mustReserve(t, l, lim, 1000)
-	r.Settle(1_000_000) // 严重低估：余额被截断在 -6000，而不是 -1,000,000
+	r.Settle(1_000_000) // severe underestimate: the balance is clamped at -6000, not -1,000,000
 	d, _ = mustReserve(t, l, lim, 1000)
 	if d.RetryAfter != 70*time.Second {
 		t.Fatalf("retry %s, want 70s ((6000 + 1000) / 100 per second)", d.RetryAfter)
@@ -112,8 +112,8 @@ func TestTPMSettlementDebtFloorAndRetryAfter(t *testing.T) {
 
 	c.advance(time.Hour)
 	_, r = mustReserve(t, l, lim, 5000)
-	r.Settle(0) // 全额退还
-	r.Settle(0) // 重复调用无效
+	r.Settle(0) // full refund
+	r.Settle(0) // repeated calls are no-ops
 	if d, _ = mustReserve(t, l, lim, 1); d.Tokens.Remaining != 5999 {
 		t.Fatalf("refund must restore exactly the reservation, capped at capacity: remaining %d, want 5999", d.Tokens.Remaining)
 	}
@@ -128,7 +128,7 @@ func TestRequestTooLargeAndAllOrNothing(t *testing.T) {
 		t.Fatalf("got %+v, want request_too_large without Retry-After", d)
 	}
 	_, r1 := mustReserve(t, l, lim, 60)
-	d, _ = mustReserve(t, l, lim, 60) // TPM 不足
+	d, _ = mustReserve(t, l, lim, 60) // insufficient TPM
 	if d.Allowed || d.Dimension != ratelimit.DimTPM {
 		t.Fatalf("got %+v, want tpm rejection", d)
 	}
@@ -136,7 +136,7 @@ func TestRequestTooLargeAndAllOrNothing(t *testing.T) {
 		t.Fatalf("TPM rejection consumed RPM: remaining %d, want 59", d.Requests.Remaining)
 	}
 
-	// 配额：先检查、事后按实际扣
+	// Quota: check first, charge actual usage afterwards
 	r1.Settle(160)
 	day := prefix + "quota:{key1}:d:20261022"
 	if v, _ := rdb.Get(context.Background(), day).Int64(); v != 160 {
@@ -154,7 +154,7 @@ func TestRequestTooLargeAndAllOrNothing(t *testing.T) {
 	}
 }
 
-// 生产路径不注入时间：脚本使用 Redis TIME。
+// The production path injects no time: the scripts use Redis TIME.
 func TestProductionPathUsesRedisTime(t *testing.T) {
 	rdb, prefix := env.NewRedis(t)
 	l := ratelimit.New(rdb, ratelimit.Options{Config: defaultCfg(), KeyPrefix: prefix, Logger: quiet})
@@ -169,16 +169,16 @@ func TestProductionPathUsesRedisTime(t *testing.T) {
 	}
 }
 
-// 多实例准确性：3 个 Limiter（独立连接）以远超限额的压力并发请求同一个 key。
+// Multi-instance accuracy: 3 Limiters (separate connections) hammer the same key concurrently at far above the limit.
 func TestMultiInstanceAccuracy(t *testing.T) {
 	rdbs := make([]*redis.Client, 3)
 	_, prefix := env.NewRedis(t)
 	cfg := defaultCfg()
-	cfg.RPMBurstRatio = 0.1 // 容量小，让补充速率在结果里占主要部分
+	cfg.RPMBurstRatio = 0.1 // small capacity so the refill rate dominates the result
 	lim := ratelimit.Limits{RPM: 1200, TPM: 100_000_000}
 	const (
 		capacity = 120.0 // 1200 × 0.1
-		rate     = 20.0  // 每秒补充
+		rate     = 20.0  // refill per second
 		window   = 3 * time.Second
 	)
 	limiters := make([]*ratelimit.Limiter, len(rdbs))
@@ -188,7 +188,7 @@ func TestMultiInstanceAccuracy(t *testing.T) {
 		limiters[i] = ratelimit.New(rdbs[i], ratelimit.Options{Config: cfg, KeyPrefix: prefix, Logger: quiet})
 	}
 
-	// 3 个独立的连接必须指向同一个 Redis 服务器（同一个 run_id），否则测的不是共享状态。
+	// The 3 separate connections must point to the same Redis server (same run_id); otherwise this is not testing shared state.
 	runIDs := map[string]bool{}
 	for _, c := range rdbs {
 		info, err := c.Info(context.Background(), "server").Result()
@@ -243,7 +243,7 @@ func TestMultiInstanceAccuracy(t *testing.T) {
 	}
 }
 
-// CLIENT PAUSE 让 Redis 暂时不响应：50ms 超时 → 连续失败 → 短路 → 本地模式 → 暂停结束后探测恢复。
+// CLIENT PAUSE makes Redis temporarily unresponsive: 50ms timeouts → consecutive failures → short circuit → local mode → probe recovers after the pause ends.
 func TestRedisStallDegradesAndRecovers(t *testing.T) {
 	rdb, prefix := env.NewRedis(t)
 	cfg := defaultCfg()
@@ -300,8 +300,8 @@ func TestUpstreamGuard(t *testing.T) {
 	cfg.Instances = 2
 	l := ratelimit.New(rdb, ratelimit.Options{Config: cfg, KeyPrefix: prefix, Logger: quiet})
 	g := ratelimit.NewUpstreamGuard(l, map[string]config.UpstreamLimits{
-		"conc": {MaxConcurrency: 4}, // 每实例 ⌈4/2⌉ = 2
-		"slow": {RPM: 6},            // 0.1 个/秒，容量 6
+		"conc": {MaxConcurrency: 4}, // ⌈4/2⌉ = 2 per instance
+		"slow": {RPM: 6},            // 0.1 per second, capacity 6
 	}, 150*time.Millisecond)
 	ctx := context.Background()
 
@@ -347,7 +347,7 @@ func TestUpstreamGuard(t *testing.T) {
 	}
 }
 
-// 缓存命中只扣 RPM：TPM 与配额不受影响，RPM 耗尽时同样被拒绝。
+// A cache hit only consumes RPM: TPM and quotas are unaffected, and it is rejected just the same when RPM is exhausted.
 func TestReserveRequestConsumesOnlyRPM(t *testing.T) {
 	l, _, _, _ := newLimiter(t, defaultCfg())
 	lim := ratelimit.Limits{RPM: 2, TPM: 1000, DailyQuota: 10}

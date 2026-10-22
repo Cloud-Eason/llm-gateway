@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 冒烟测试：需要网关（业务 :8080、Admin :8081）和 mockllm 已启动，且设置了 ADMIN_TOKEN。
+# Smoke test: requires the gateway (API :8080, Admin :8081) and mockllm to be running, with ADMIN_TOKEN set.
 #   export ADMIN_TOKEN=$(openssl rand -hex 32); make up; make smoke
 set -euo pipefail
 GW=${GW:-http://localhost:8080}
@@ -18,7 +18,7 @@ check() { # check NAME GOT WANT
   if [ "$2" = "$3" ]; then echo "OK   $1"; else echo "FAIL $1: got $2, want $3"; exit 1; fi
 }
 
-echo "== 0. 通过 Admin API 准备租户和 key"
+echo "== 0. Set up a tenant and keys via the Admin API"
 TENANT=$(admin POST /admin/tenants "{\"name\":\"smoke-$(date +%s%N)\"}" | json 'd["tenant"]["id"]')
 KEY=$(admin POST /admin/keys "{\"tenant_id\":\"$TENANT\",\"name\":\"smoke\",\"allowed_models\":[\"*\"],\"rpm_limit\":600,\"tpm_limit\":1000000}")
 KEY_ID=$(echo "$KEY" | json 'd["key"]["id"]')
@@ -28,7 +28,7 @@ echo "tenant=$TENANT key=$(echo "$KEY" | json 'd["key"]["key_prefix"]')…"
 AUTH=(-H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json')
 BODY='{"model":"mock-chat","messages":[{"role":"user","content":"hello"}]}'
 
-echo "== 1. 认证与权限"
+echo "== 1. Authentication and authorization"
 check "no key -> 401" "$(code "$GW/v1/models")" 401
 check "unknown key -> 401" "$(code -H "Authorization: Bearer sk-gw-$(printf '0%.0s' {1..43})" "$GW/v1/models")" 401
 check "limited key on mock-chat -> 403" "$(code -H "Authorization: Bearer $LIMITED" "$GW/v1/chat/completions" -d "$BODY")" 403
@@ -38,7 +38,7 @@ check "full key sees mock-chat" "$(curl -fsS "${AUTH[@]}" "$GW/v1/models" | json
 echo "== 2. non-stream"
 check "non-stream -> 200" "$(code "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BODY")" 200
 
-echo "== 3. stream（逐 chunk 输出，以 [DONE] 结束）"
+echo "== 3. stream (chunk by chunk, ending with [DONE])"
 check "stream ends with [DONE]" "$(curl -fsS -N "${AUTH[@]}" "$GW/v1/chat/completions" \
   -d '{"model":"mock-chat","stream":true,"messages":[{"role":"user","content":"hello"}]}' | grep -c '^data: \[DONE\]')" 1
 
@@ -54,13 +54,13 @@ after=$(curl -fsS "$MOCK/mock/stats" | json 'd["canceled"]')
 curl -fsS -X PUT "$MOCK/mock/config" -d '{"completion_tokens":50,"chunk_interval":"20ms"}' >/dev/null
 check "mock saw the disconnect ($before -> $after)" "$([ "$after" -gt "$before" ] && echo yes)" yes
 
-echo "== 6. 容错：fallback、换 key、全部失败"
+echo "== 6. Resilience: fallback, key switch, all upstreams failing"
 curl -fsS -X PUT "$MOCK/mock/config" -d '{"error_rate":1}' >/dev/null
 HDRS=$(curl -sS -D - -o /dev/null "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BODY" | tr -d '\r')
 check "primary 100% errors -> served by fallback" "$(echo "$HDRS" | head -1 | awk '{print $2}')" 200
 check "X-Gateway-Fallback" "$(echo "$HDRS" | grep -i '^x-gateway-fallback' | awk '{print $2}')" 1
 check "X-Gateway-Provider" "$(echo "$HDRS" | grep -i '^x-gateway-provider' | awk '{print $2}')" mock-b
-echo "     （完整的尝试记录见网关访问日志的 upstream_attempts 字段）"
+echo "     (the full attempt record is in the upstream_attempts field of the gateway access log)"
 curl -fsS -X PUT "$MOCK_B/mock/config" -d '{"error_rate":1}' >/dev/null
 check "all upstreams fail -> 502" "$(code "${AUTH[@]}" "$GW/v1/chat/completions" -d "$BODY")" 502
 curl -fsS -X PUT "$MOCK/mock/config" -d '{"error_rate":0}' >/dev/null
@@ -76,7 +76,7 @@ after=$(curl -fsS "$MOCK/mock/stats" | json 'd["by_key"].get("mock-key-0", 0)')
 check "rate-limited key tried at most once, then cooled down ($before -> $after)" "$([ $((after - before)) -le 1 ] && echo yes)" yes
 curl -fsS -X PUT "$MOCK/mock/config" -d '{"rate_limit_keys":[]}' >/dev/null
 
-echo "== 7. 限流：RPM 打满后 429，响应头与 Retry-After"
+echo "== 7. Rate limiting: 429 once RPM is exhausted, response headers and Retry-After"
 RL_KEY=$(admin POST /admin/keys "{\"tenant_id\":\"$TENANT\",\"name\":\"rl\",\"allowed_models\":[\"*\"],\"rpm_limit\":3,\"tpm_limit\":1000000}" | json 'd["api_key"]')
 RL=(-H "Authorization: Bearer $RL_KEY" -H 'Content-Type: application/json')
 for i in 1 2 3; do check "rpm request $i" "$(code "${RL[@]}" "$GW/v1/chat/completions" -d "$BODY")" 200; done
@@ -87,13 +87,13 @@ check "x-ratelimit-limit-tokens" "$(echo "$HDRS" | grep -i '^x-ratelimit-limit-t
 RA=$(echo "$HDRS" | grep -i '^retry-after' | tr -d '\r' | awk '{print $2}')
 check "Retry-After in (0, 20] (RPM 3 refills one request per 20s): got ${RA}s" "$([ "$RA" -gt 0 ] && [ "$RA" -le 20 ] && echo yes)" yes
 
-echo "== 8. 配额：先检查，事后按实际用量扣"
+echo "== 8. Quotas: checked up front, charged by actual usage afterwards"
 Q_KEY=$(admin POST /admin/keys "{\"tenant_id\":\"$TENANT\",\"name\":\"quota\",\"allowed_models\":[\"*\"],\"rpm_limit\":60,\"tpm_limit\":1000000,\"daily_token_limit\":10}" | json 'd["api_key"]')
 Q=(-H "Authorization: Bearer $Q_KEY" -H 'Content-Type: application/json')
 check "first request passes (quota not pre-charged)" "$(code "${Q[@]}" "$GW/v1/chat/completions" -d "$BODY")" 200
 check "second request -> insufficient_quota" "$(curl -sS "${Q[@]}" "$GW/v1/chat/completions" -d "$BODY" | json 'd["error"]["code"]')" insufficient_quota
 
-echo "== 9. 禁用 key 的生效时间"
+echo "== 9. Time for a key disable to take effect"
 inv=$(admin PATCH "/admin/keys/$KEY_ID" '{"status":"disabled"}' | json 'd["cache_invalidation"]')
 start=$(date +%s%N)
 while [ "$(code "${AUTH[@]}" "$GW/v1/models")" != 401 ]; do
@@ -103,24 +103,24 @@ done
 echo "OK   disabled key rejected after $(( ($(date +%s%N) - start) / 1000000 ))ms (cache_invalidation=$inv)"
 check "disabled code" "$(curl -sS "${AUTH[@]}" "$GW/v1/models" | json 'd["error"]["code"]')" api_key_disabled
 
-echo "== 10. 响应缓存"
+echo "== 10. Response cache"
 C_KEY=$(admin POST /admin/keys "{\"tenant_id\":\"$TENANT\",\"name\":\"cache\",\"allowed_models\":[\"*\"],\"rpm_limit\":600,\"tpm_limit\":1000000}" | json 'd["api_key"]')
-AUTH=(-H "Authorization: Bearer $C_KEY" -H 'Content-Type: application/json')   # 第 9 步已经禁用了原来的 key
+AUTH=(-H "Authorization: Bearer $C_KEY" -H 'Content-Type: application/json')   # step 9 already disabled the original key
 CBODY="{\"model\":\"mock-chat\",\"temperature\":0,\"messages\":[{\"role\":\"user\",\"content\":\"cache $(date +%s%N)\"}]}"
 hdr() { curl -sS -D - -o /dev/null "${AUTH[@]}" "$GW/v1/chat/completions" "$@" | tr -d '\r' | grep -i '^x-gateway-cache:' | awk '{print $2}'; }
 check "temperature 0, first request" "$(hdr -d "$CBODY")" MISS
-sleep 0.5   # 缓存写入是异步的
+sleep 0.5   # cache writes are asynchronous
 check "same request again" "$(hdr -d "$CBODY")" HIT-EXACT
 check "X-Gateway-Cache: bypass" "$(hdr -H 'X-Gateway-Cache: bypass' -d "$CBODY")" BYPASS
 check "temperature unset is not cached" "$(hdr -d "$BODY")" BYPASS
 SBODY=$(echo "$CBODY" | sed 's/"temperature":0/"temperature":0,"stream":true/')
 check "stream request replays the cached answer" "$(hdr -N -d "$SBODY")" HIT-EXACT
 check "replayed stream ends with [DONE]" "$(curl -fsS -N "${AUTH[@]}" "$GW/v1/chat/completions" -d "$SBODY" | grep -c '^data: \[DONE\]')" 1
-# singleflight：两个相同的新请求几乎同时到达，第二个由第一个的上游调用服务
+# singleflight: two identical new requests arrive almost simultaneously; the second is served by the first one's upstream call
 NBODY=$(echo "$CBODY" | sed "s/cache [0-9]*/sf $(date +%s%N)/")
 hdr -d "$NBODY" >/dev/null & sleep 0.05; second=$(hdr -d "$NBODY"); wait
 check "concurrent identical request is coalesced" "$([ "$second" = COALESCED ] || [ "$second" = HIT-EXACT ] && echo yes)" yes
 
-echo "== 11. 审计日志"
+echo "== 11. Audit log"
 check "audit actions for the key" "$(admin GET "/admin/audit?target_id=$KEY_ID" | json '",".join(e["action"] for e in d["data"])')" "key.update,key.create"
 echo "all smoke checks passed"

@@ -1,4 +1,4 @@
-# 同一个 Dockerfile 构建所有二进制：--build-arg CMD=gateway|mockllm|worker|metering
+# One Dockerfile builds every binary: --build-arg CMD=gateway|mockllm|worker|metering
 FROM golang:1.27-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./

@@ -1,7 +1,7 @@
--- 对账：按实际用量对 TPM 桶多退少补，并按实际用量累加日/月配额计数（DESIGN.md §11.4、§11.5）。
--- KEYS: 1 TPM 桶, 2 日配额计数, 3 月配额计数
--- ARGV: 1 now_ms, 2 tpm_rate, 3 tpm_cap, 4 max_debt, 5 delta（实际 - 预扣）, 6 actual,
---       7 day_ttl_ms, 8 month_ttl_ms（为 0 时不累加配额，如上游侧的桶）
+-- Settlement: refund the difference or charge the shortfall on the TPM bucket by actual usage, and add actual usage to the daily/monthly quota counters (DESIGN.md §11.4, §11.5).
+-- KEYS: 1 TPM bucket, 2 daily quota counter, 3 monthly quota counter
+-- ARGV: 1 now_ms, 2 tpm_rate, 3 tpm_cap, 4 max_debt, 5 delta (actual - reserved), 6 actual,
+--       7 day_ttl_ms, 8 month_ttl_ms (0 = do not add to quotas, e.g. for upstream-side buckets)
 local now = now_ms(ARGV[1])
 local rate, cap, max_debt = tonumber(ARGV[2]), tonumber(ARGV[3]), tonumber(ARGV[4])
 local delta, actual = tonumber(ARGV[5]), tonumber(ARGV[6])
@@ -9,7 +9,7 @@ local day_ttl, month_ttl = tonumber(ARGV[7]), tonumber(ARGV[8])
 
 if delta ~= 0 then
   local t = load_bucket(KEYS[1], rate, cap, now) - delta
-  -- 退还不超过容量；超额时欠账，但不低于下限：下限只限制限速惩罚，配额计数仍按实际完整累加。
+  -- Refunds never exceed capacity; overspending goes into debt, but not below the floor: the floor only caps the rate-limit penalty, and quota counters still accumulate the full actual usage.
   if t > cap then
     t = cap
   end

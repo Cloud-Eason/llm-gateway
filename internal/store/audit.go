@@ -9,15 +9,15 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Actor 描述一次管理操作的发起方，写入审计日志。
-// Name 来自 X-Admin-Actor 请求头，由调用方自报、未经验证（DESIGN.md §10.6）。
+// Actor describes who initiated an admin operation; written to the audit log.
+// Name comes from the X-Admin-Actor request header; it is self-reported by the caller and unverified (DESIGN.md §10.6).
 type Actor struct {
 	Name       string
 	RequestID  string
 	RemoteAddr string
 }
 
-// AuditEntry 是 audit_log 中的一条记录。
+// AuditEntry is one record in audit_log.
 type AuditEntry struct {
 	ID            int64           `json:"id"`
 	At            time.Time       `json:"at"`
@@ -32,7 +32,7 @@ type AuditEntry struct {
 	RemoteAddr    string          `json:"remote_addr,omitempty"`
 }
 
-// 审计 action 名称。
+// Audit action names.
 const (
 	ActionTenantCreate   = "tenant.create"
 	ActionTenantUpdate   = "tenant.update"
@@ -41,8 +41,8 @@ const (
 	ActionKeyQuotaUpdate = "key.quota.update"
 )
 
-// writeAudit 必须在业务修改所在的事务里调用：审计与修改同时提交或同时回滚。
-// before / after 为 nil 时写入 NULL（创建操作没有 before）。
+// writeAudit must be called inside the transaction of the business change: the audit entry and the change commit or roll back together.
+// A nil before / after is written as NULL (create operations have no before).
 func writeAudit(ctx context.Context, tx pgx.Tx, a Actor, action, targetType, targetID string, before, after any) error {
 	b, err := marshalNullable(before)
 	if err != nil {
@@ -69,7 +69,7 @@ func marshalNullable(v any) ([]byte, error) {
 	return json.Marshal(v)
 }
 
-// AuditFilter 查询条件；空字段表示不过滤。BeforeID 是游标：只返回 id < BeforeID 的记录。
+// AuditFilter holds the query conditions; empty fields mean no filter. BeforeID is a cursor: only records with id < BeforeID are returned.
 type AuditFilter struct {
 	Actor    string
 	TargetID string
@@ -78,7 +78,7 @@ type AuditFilter struct {
 	Limit    int
 }
 
-// ListAudit 按 id 倒序返回审计记录。
+// ListAudit returns audit records in descending id order.
 func (s *Store) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, at, actor, actor_verified, action, target_type, target_id, before, after, request_id, COALESCE(remote_addr, '')

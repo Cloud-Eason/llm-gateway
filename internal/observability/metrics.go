@@ -10,16 +10,16 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-// UnknownLabel 用于还不知道取值的标签（例如请求体解析失败时的 model）。
-// 标签值绝不能直接取自客户端输入：任意 model 字符串会让时间序列数量失控。
+// UnknownLabel is used for labels whose value is not yet known (e.g. model when the request body fails to parse).
+// Label values must never come straight from client input: arbitrary model strings would blow up the number of time series.
 const UnknownLabel = "unknown"
 
-// Metrics 集中定义网关的全部 Prometheus 指标。
+// Metrics defines all of the gateway's Prometheus metrics in one place.
 //
-// 所有指标在 Phase 1 一次性注册，名称和标签就此固定；各阶段只负责在对应位置埋点，
-// dashboard 和告警规则可以先于实现编写。标签基数约束：
-// model 是逻辑别名、provider 来自配置、tenant 是企业内部租户（几十到几百）——
-// 绝不使用 api_key、request_id、user 作为标签。
+// All metrics were registered at once in Phase 1, fixing names and labels; each phase only instruments the relevant code,
+// so dashboards and alert rules could be written before the implementation. Label cardinality constraints:
+// model is the logical alias, provider comes from configuration, tenant is an internal tenant (tens to hundreds);
+// api_key, request_id and user are never used as labels.
 type Metrics struct {
 	registry *prometheus.Registry
 
@@ -28,7 +28,7 @@ type Metrics struct {
 	TTFT            *prometheus.HistogramVec // llm_time_to_first_token_seconds{model, provider}
 	Tokens          *prometheus.CounterVec   // llm_tokens_total{model, provider, type}
 
-	// Phase 5（DESIGN.md §15.2）。
+	// Phase 5 (DESIGN.md §15.2).
 	FirstContent    *prometheus.HistogramVec // llm_time_to_first_content_token_seconds{model, provider}
 	Processing      *prometheus.HistogramVec // gateway_processing_seconds{model, stream}
 	ResilienceWait  *prometheus.HistogramVec // gateway_resilience_wait_seconds{model, kind}
@@ -38,7 +38,7 @@ type Metrics struct {
 	BalanceAlert    *prometheus.GaugeVec     // llm_upstream_balance_alert_threshold{provider}
 	BalancePollFail *prometheus.CounterVec   // llm_upstream_balance_poll_failures_total{provider, key_id}
 
-	// 缓存（Phase 6，DESIGN.md §16.12）。CacheHits 在上面（Phase 1 已注册）。
+	// Cache (Phase 6, DESIGN.md §16.12). CacheHits is above (registered in Phase 1).
 	CacheLookups        *prometheus.CounterVec   // llm_cache_lookups_total{layer, result}
 	CacheSavedTokens    *prometheus.CounterVec   // llm_cache_saved_tokens_total{model, type}
 	CacheSavedCost      *prometheus.CounterVec   // llm_cache_saved_cost_usd_total{model}
@@ -48,22 +48,22 @@ type Metrics struct {
 	CacheWriteDropped   *prometheus.CounterVec   // llm_cache_write_dropped_total{layer}
 	CacheVersionChanges *prometheus.CounterVec   // llm_cache_version_changes_total{target}
 
-	// 以下指标由后续阶段埋点。
-	CostUSD               *prometheus.CounterVec   // llm_cost_usd_total{model, tenant}（Phase 7）
-	CacheHits             *prometheus.CounterVec   // llm_cache_hits_total{layer}（Phase 6）
-	RateLimitRejections   *prometheus.CounterVec   // llm_ratelimit_rejections_total{dimension}（Phase 3）
-	RateLimitDegraded     prometheus.Gauge         // llm_ratelimit_degraded：1 表示 Redis 不可用、限流已降级（Phase 3）
-	RedisOpDuration       *prometheus.HistogramVec // gateway_redis_op_duration_seconds{op}（Phase 3）
-	RedisBreakerState     prometheus.Gauge         // gateway_redis_breaker_state：0=closed 1=open（Phase 3）
-	CircuitBreakerState   *prometheus.GaugeVec     // llm_circuit_breaker_state{provider, model}，0=closed 1=half_open 2=open（Phase 4）
-	Fallbacks             *prometheus.CounterVec   // llm_fallback_total{from, to}（Phase 4）
-	UpstreamKeyCooldowns  *prometheus.CounterVec   // llm_upstream_key_cooldowns_total{provider, reason}（Phase 4）
-	UpstreamKeysAvailable *prometheus.GaugeVec     // llm_upstream_keys_available{provider}（Phase 4）
-	UpstreamAttempts      *prometheus.CounterVec   // llm_upstream_attempts_total{provider, model, outcome}（Phase 4）
+	// The following metrics are instrumented in later phases.
+	CostUSD               *prometheus.CounterVec   // llm_cost_usd_total{model, tenant} (Phase 7)
+	CacheHits             *prometheus.CounterVec   // llm_cache_hits_total{layer} (Phase 6)
+	RateLimitRejections   *prometheus.CounterVec   // llm_ratelimit_rejections_total{dimension} (Phase 3)
+	RateLimitDegraded     prometheus.Gauge         // llm_ratelimit_degraded: 1 means Redis is unavailable and rate limiting is degraded (Phase 3)
+	RedisOpDuration       *prometheus.HistogramVec // gateway_redis_op_duration_seconds{op} (Phase 3)
+	RedisBreakerState     prometheus.Gauge         // gateway_redis_breaker_state: 0=closed 1=open (Phase 3)
+	CircuitBreakerState   *prometheus.GaugeVec     // llm_circuit_breaker_state{provider, model}, 0=closed 1=half_open 2=open (Phase 4)
+	Fallbacks             *prometheus.CounterVec   // llm_fallback_total{from, to} (Phase 4)
+	UpstreamKeyCooldowns  *prometheus.CounterVec   // llm_upstream_key_cooldowns_total{provider, reason} (Phase 4)
+	UpstreamKeysAvailable *prometheus.GaugeVec     // llm_upstream_keys_available{provider} (Phase 4)
+	UpstreamAttempts      *prometheus.CounterVec   // llm_upstream_attempts_total{provider, model, outcome} (Phase 4)
 
 	Inflight prometheus.Gauge // gateway_inflight_requests
 
-	// 认证与管理面（Phase 2）。
+	// Authentication and admin plane (Phase 2).
 	AuthRequests             *prometheus.CounterVec // gateway_auth_requests_total{result}
 	AuthCacheLookups         *prometheus.CounterVec // gateway_auth_cache_lookups_total{layer=l1|l2|db, result}
 	AuthInvalidations        *prometheus.CounterVec // gateway_auth_invalidations_total{source=local|pubsub|reconnect_flush}
@@ -71,28 +71,28 @@ type Metrics struct {
 	AdminAuthFailures        prometheus.Counter     // gateway_admin_auth_failures_total
 }
 
-// 桶边界针对 LLM 调用定制：默认桶（5ms~10s）对动辄几十秒的生成请求没有分辨率。
+// Bucket boundaries are tailored for LLM calls: the default buckets (5ms~10s) have no resolution for generations that take tens of seconds.
 var (
-	// 总耗时：覆盖到 10 分钟（别名超时最长 360s）。
+	// Total duration: covers up to 10 minutes (the longest alias timeout is 360s).
 	durationBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 30, 60, 120, 180, 300, 600}
-	// TTFT 与首个正文 token：实测 300~450ms 附近最密；1s、3s 是 SLO 阈值。
+	// TTFT and first content token: densest around the measured 300~450ms; 1s and 3s are SLO thresholds.
 	ttftBuckets = []float64{0.025, 0.05, 0.1, 0.2, 0.3, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 20, 30, 60}
-	// 网关处理开销：下限 0.1ms，0.1ms~5ms 加密（压测报告的“网关自身增加的延迟”）；50ms 是 SLO 阈值。
+	// Gateway processing time: floor 0.1ms, denser between 0.1ms and 5ms (the "latency added by the gateway itself" in the load test report); 50ms is the SLO threshold.
 	processingBuckets = []float64{0.0001, 0.0002, 0.0003, 0.0005, 0.00075, 0.001, 0.0015, 0.002, 0.003, 0.004,
 		0.005, 0.0075, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1}
-	// 语义相似度：阈值附近（0.80~1.00）每 0.01 一个桶。
+	// Semantic similarity: one bucket per 0.01 near the threshold (0.80~1.00).
 	similarityBuckets = []float64{0.5, 0.6, 0.7, 0.75, 0.8, 0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89,
 		0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1}
-	// 容错等待：上游名额排队最多 2s、单次退避最多 2s。
+	// Resilience wait: upstream permit queuing is at most 2s, a single backoff at most 2s.
 	waitBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5}
 )
 
-// NewMetrics 创建并注册全部指标。使用独立的 Registry 而不是全局默认的，
-// 这样测试可以各自创建实例，互不冲突。
+// NewMetrics creates and registers all metrics. It uses a dedicated Registry rather than the global default,
+// so tests can each create their own instance without conflicts.
 func NewMetrics() *Metrics {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(
-		collectors.NewGoCollector(), // goroutine 数、堆内存：流式压测场景要看
+		collectors.NewGoCollector(), // goroutine count, heap memory: needed for streaming load tests
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
 	f := factory{reg}
@@ -179,15 +179,15 @@ func NewMetrics() *Metrics {
 	}
 }
 
-// Handler 暴露 /metrics。
+// Handler exposes /metrics.
 func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{Registry: m.registry})
 }
 
-// Registry 供测试读取指标值。
+// Registry lets tests read metric values.
 func (m *Metrics) Registry() *prometheus.Registry { return m.registry }
 
-// TrackInflight 统计进行中的请求数（流式请求在整个流结束前都计入）。
+// TrackInflight counts in-flight requests (streaming requests count until the stream ends).
 func (m *Metrics) TrackInflight(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		m.Inflight.Inc()
@@ -196,26 +196,26 @@ func (m *Metrics) TrackInflight(next http.Handler) http.Handler {
 	})
 }
 
-// ChatRecord 是一次 chat completion 请求的结果摘要，handler 在请求结束时上报一次。
+// ChatRecord summarizes the outcome of one chat completion request; the handler reports it once when the request finishes.
 type ChatRecord struct {
-	Model    string // 逻辑别名；未解析出来时为 UnknownLabel
-	Provider string // 实际服务的 provider；未选出时为 UnknownLabel
+	Model    string // logical alias; UnknownLabel when not resolved
+	Provider string // provider that actually served the request; UnknownLabel when none was selected
 	Stream   bool
-	// Status 是请求的最终结果：通常就是 HTTP 状态码；客户端提前断开记为 499；
-	// 流已开始后上游失败时，HTTP 层已经是 200，这里记录 error 事件对应的状态码，
-	// 这样错误率才能反映真实的失败。
+	// Status is the final outcome of the request: usually the HTTP status code; an early client disconnect is recorded as 499;
+	// when the upstream fails after the stream has started, the HTTP layer already sent 200, so the status matching the error event is recorded here,
+	// so the error rate reflects real failures.
 	Status           int
-	CacheHit         string // "" 表示未命中，否则为 exact | semantic
+	CacheHit         string // "" means miss, otherwise exact | semantic
 	Duration         time.Duration
-	TTFT             time.Duration // 仅流式且至少写出一个 chunk 时 > 0
-	FirstContent     time.Duration // 仅流式：第一个正文 chunk 写出的时间
+	TTFT             time.Duration // > 0 only for streams with at least one chunk written
+	FirstContent     time.Duration // streaming only: when the first content chunk was written
 	PromptTokens     int
 	CompletionTokens int
-	// 用于拆分耗时：处理开销 = Duration - Upstream - QueueWait - BackoffWait。
+	// Used to break down duration: processing time = Duration - Upstream - QueueWait - BackoffWait.
 	Upstream    time.Duration
 	QueueWait   time.Duration
 	BackoffWait time.Duration
-	// Recovered 是救回请求的机制（key_switch | retry | fallback）；没有经历失败时为空。
+	// Recovered is the mechanism that recovered the request (key_switch | retry | fallback); empty when no failure occurred.
 	Recovered string
 }
 

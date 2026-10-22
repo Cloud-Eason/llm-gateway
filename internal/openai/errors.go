@@ -9,18 +9,18 @@ import (
 	"time"
 )
 
-// OpenAI error schema 中的 type 取值。
+// Values of type in the OpenAI error schema.
 const (
 	ErrTypeInvalidRequest = "invalid_request_error"
 	ErrTypeAuthentication = "authentication_error"
 	ErrTypePermission     = "permission_error"
 	ErrTypeRateLimit      = "rate_limit_error"
 	ErrTypeAPI            = "api_error"
-	// ErrTypeInsufficientQuota 与 OpenAI 一致：配额耗尽时 type 和 code 都是 insufficient_quota。
+	// ErrTypeInsufficientQuota matches OpenAI: when quota is exhausted, both type and code are insufficient_quota.
 	ErrTypeInsufficientQuota = "insufficient_quota"
 )
 
-// APIError 与 OpenAI 的 error 对象兼容。
+// APIError is compatible with OpenAI's error object.
 type APIError struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
@@ -28,13 +28,13 @@ type APIError struct {
 	Code    string `json:"code,omitempty"`
 }
 
-// ErrorResponse 是 {"error": {...}} 外层结构。
+// ErrorResponse is the outer {"error": {...}} wrapper.
 type ErrorResponse struct {
 	Error APIError `json:"error"`
 }
 
-// HTTPError 是网关内部统一的错误表示：HTTP 状态码 + OpenAI 兼容的错误体。
-// 后续的认证（401/403）、限流（429）中间件也复用它，保证全链路错误格式一致。
+// HTTPError is the gateway's unified internal error representation: HTTP status code + OpenAI-compatible error body.
+// The auth (401/403) and rate-limit (429) middlewares reuse it too, keeping the error format consistent end to end.
 type HTTPError struct {
 	Status     int
 	Type       string
@@ -42,7 +42,7 @@ type HTTPError struct {
 	Param      string
 	Message    string
 	RetryAfter time.Duration
-	Err        error // 内部原因，只记日志，不返回给客户端
+	Err        error // internal cause; logged only, never returned to the client
 }
 
 func NewHTTPError(status int, typ, code, msg string) *HTTPError {
@@ -58,12 +58,12 @@ func (e *HTTPError) Error() string {
 
 func (e *HTTPError) Unwrap() error { return e.Err }
 
-// Response 返回写给客户端的错误体。
+// Response returns the error body written to the client.
 func (e *HTTPError) Response() ErrorResponse {
 	return ErrorResponse{Error: APIError{Message: e.Message, Type: e.Type, Param: e.Param, Code: e.Code}}
 }
 
-// WriteError 以 JSON 形式写出错误，必要时带 Retry-After 头。
+// WriteError writes the error as JSON, with a Retry-After header when needed.
 func WriteError(w http.ResponseWriter, e *HTTPError) {
 	h := w.Header()
 	h.Set("Content-Type", "application/json")

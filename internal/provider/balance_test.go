@@ -56,7 +56,7 @@ func TestBalancePoller(t *testing.T) {
 		t.Errorf("k1 available = %v, want 0", got)
 	}
 
-	// 失败时保留上次的值、计数失败，且日志中不出现 secret 或响应体。
+	// On failure, keep the previous value, count the failure, and never log the secret or the response body.
 	fail.Store(true)
 	if err := p.Poll(context.Background(), keys[0]); err == nil {
 		t.Fatal("expected an error")

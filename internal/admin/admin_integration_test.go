@@ -39,7 +39,7 @@ func newFixture(t *testing.T) *fixture {
 	authn := auth.New(st, l2, auth.Options{L1TTL: time.Minute, L2TTL: 5 * time.Minute, NegativeTTL: 10 * time.Second, Logger: quiet})
 	inv := auth.NewInvalidator(l2, authn, auth.InvalidatorOptions{DoubleDeleteDelay: 50 * time.Millisecond, Logger: quiet})
 	t.Cleanup(func() { inv.Close(context.Background()) })
-	// 与生产相同的中间件链（request_id 会进审计记录）。
+	// Same middleware chain as production (request_id goes into audit records).
 	h := server.Chain(admin.NewHandler(admin.Options{Store: st, Invalidator: inv, Token: token}), server.RequestID(quiet))
 	return &fixture{t: t, h: h, authn: authn}
 }
@@ -72,7 +72,7 @@ func TestAdminKeyLifecycle(t *testing.T) {
 
 	tenantID := f.must("POST", "/admin/tenants", `{"name":"acme"}`, 201)["tenant"].(map[string]any)["id"].(string)
 	f.must("POST", "/admin/tenants", `{"name":"acme"}`, 409)
-	f.must("POST", "/admin/tenants", `{"name":"x","oops":1}`, 400) // 未知字段报错
+	f.must("POST", "/admin/tenants", `{"name":"x","oops":1}`, 400) // unknown fields are rejected
 
 	rec, out := f.do("POST", "/admin/keys", `{"tenant_id":"`+tenantID+`","name":"ci","allowed_models":["chat","chat"],"rpm_limit":60,"tpm_limit":10000,"daily_token_limit":5000}`)
 	if rec.Code != 201 || rec.Header().Get("Cache-Control") != "no-store" {
@@ -88,7 +88,7 @@ func TestAdminKeyLifecycle(t *testing.T) {
 		t.Errorf("allowed_models must be de-duplicated, got %v", models)
 	}
 
-	// 明文与哈希不会再出现在任何读接口里
+	// plaintext and hash never appear in any read endpoint again
 	listRec, _ := f.do("GET", "/admin/keys?tenant_id="+tenantID, "")
 	getRec, _ := f.do("GET", "/admin/keys/"+keyID, "")
 	for _, body := range []string{listRec.Body.String(), getRec.Body.String()} {

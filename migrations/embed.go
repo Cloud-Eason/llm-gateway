@@ -1,4 +1,4 @@
-// Package migrations 把 SQL 迁移文件打包进二进制，部署时不需要额外分发 SQL 文件。
+// Package migrations embeds the SQL migration files into the binary, so deployments need not ship SQL files separately.
 package migrations
 
 import "embed"

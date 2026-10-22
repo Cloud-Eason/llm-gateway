@@ -18,12 +18,12 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// Embedder 把文本转换为向量。
+// Embedder converts text to a vector.
 type Embedder interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
 }
 
-// TEI 调用 HuggingFace text-embeddings-inference 的 POST /embed（DESIGN.md §16.9）。
+// TEI calls HuggingFace text-embeddings-inference's POST /embed (DESIGN.md §16.9).
 type TEI struct {
 	url    string
 	client *http.Client
@@ -59,16 +59,16 @@ func (t *TEI) Embed(ctx context.Context, text string) ([]float32, error) {
 	return out[0], nil
 }
 
-// Filter 是语义查询的精确过滤条件：只在同一租户、同一别名、同一上下文（除最后一个问题外完全相同）、
-// 同一模型版本的条目之间做最近邻匹配。
+// Filter is the exact-match filter for semantic lookups: nearest-neighbour matching only among entries with the same tenant, same alias, same context (identical except for the last question),
+// and same model version.
 type Filter struct {
 	Tenant, Alias, Ctx, Version string
 }
 
-// Index 是缓存实例上的 RediSearch 向量索引（HNSW，余弦距离）。文档指向精确缓存的条目 key，
-// 不重复存储响应；精确缓存的条目被淘汰后，语义命中会因为找不到条目而按未命中处理。
+// Index is the RediSearch vector index on the cache instance (HNSW, cosine distance). Documents point to exact-cache entry keys
+// rather than storing responses again; once an exact-cache entry is evicted, a semantic hit finds no entry and is treated as a miss.
 type Index struct {
-	rdb       redis.UniversalClient // 必须使用 RESP2（Protocol: 2），FT.SEARCH 的返回按数组解析
+	rdb       redis.UniversalClient // must use RESP2 (Protocol: 2); FT.SEARCH replies are parsed as arrays
 	prefix    string
 	dim       int
 	opTimeout time.Duration
@@ -83,7 +83,7 @@ func NewIndex(rdb redis.UniversalClient, prefix string, dim int, opTimeout time.
 
 func (ix *Index) name() string { return ix.prefix + "semcache" }
 
-// Ensure 在索引不存在时创建它。索引的 DIM 来自配置，换 embedding 模型需要删除重建。
+// Ensure creates the index if it doesn't exist. The index DIM comes from config; switching embedding models requires dropping and recreating it.
 func (ix *Index) Ensure(ctx context.Context) error {
 	ix.once.Lock()
 	defer ix.once.Unlock()
@@ -100,7 +100,7 @@ func (ix *Index) Ensure(ctx context.Context) error {
 	return nil
 }
 
-// Search 返回最近邻条目的精确缓存 key 与相似度（1 − 余弦距离）。没有候选时 found = false。
+// Search returns the exact-cache key of the nearest-neighbour entry and its similarity (1 − cosine distance). found = false when there are no candidates.
 func (ix *Index) Search(ctx context.Context, vec []float32, f Filter) (entryKey string, similarity float64, found bool, err error) {
 	if err := ix.Ensure(ctx); err != nil {
 		return "", 0, false, err
@@ -114,7 +114,7 @@ func (ix *Index) Search(ctx context.Context, vec []float32, f Filter) (entryKey 
 	if err != nil {
 		return "", 0, false, err
 	}
-	// RESP2：[总数, 文档 id, [字段, 值, ...]]
+	// RESP2: [total, doc id, [field, value, ...]]
 	if len(res) < 3 {
 		return "", 0, false, nil
 	}
@@ -136,7 +136,7 @@ func (ix *Index) Search(ctx context.Context, vec []float32, f Filter) (entryKey 
 	return entryKey, 1 - dist, true, nil
 }
 
-// Add 写入一个语义文档。文档的 TTL 与精确缓存条目相同。
+// Add writes a semantic document. The document's TTL matches the exact-cache entry's.
 func (ix *Index) Add(ctx context.Context, vec []float32, f Filter, entryKey string, ttl time.Duration) error {
 	if err := ix.Ensure(ctx); err != nil {
 		return err
@@ -161,7 +161,7 @@ func vecBytes(v []float32) []byte {
 	return b
 }
 
-// tagValue 是写入 TAG 字段的值：空字符串无法在查询中表达，用占位符代替（写入与查询保持一致）。
+// tagValue is the value written to a TAG field: an empty string can't be expressed in a query, so a placeholder is used instead (consistent between writes and queries).
 func tagValue(s string) string {
 	if s == "" {
 		return "__empty__"
@@ -169,7 +169,7 @@ func tagValue(s string) string {
 	return s
 }
 
-// escapeTag 转义 TAG 查询中的特殊字符（RediSearch 中除字母数字和下划线外的标点都需要转义）。
+// escapeTag escapes special characters in TAG queries (in RediSearch, all punctuation other than alphanumerics and underscore must be escaped).
 func escapeTag(s string) string {
 	s = tagValue(s)
 	var b strings.Builder

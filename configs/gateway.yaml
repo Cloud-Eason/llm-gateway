@@ -1,18 +1,18 @@
-# 网关配置。密钥一律通过 ${ENV} 注入，不要写进这个文件。
-# 任意标量字段都可以用 GATEWAY_ 前缀的环境变量覆盖，例如 GATEWAY_LOG__LEVEL=debug。
+# Gateway configuration. Secrets are always injected via ${ENV}; never write them into this file.
+# Any scalar field can be overridden by an environment variable with the GATEWAY_ prefix, e.g. GATEWAY_LOG__LEVEL=debug.
 
 server:
   addr: ":8080"
   read_header_timeout: 5s
-  body_read_timeout: 30s     # 只约束读取请求体
-  stream_write_timeout: 30s  # 单个 chunk 写出的超时
+  body_read_timeout: 30s     # only bounds reading the request body
+  stream_write_timeout: 30s  # timeout for writing a single chunk
   idle_timeout: 120s
-  shutdown_timeout: 30s      # docker-compose 的 stop_grace_period 要大于 drain_delay + 它
-  drain_delay: 0s            # K8s 下建议 5s
+  shutdown_timeout: 30s      # docker-compose's stop_grace_period must exceed drain_delay + this
+  drain_delay: 0s            # 5s recommended on K8s
   max_body_bytes: 10485760
-  expose_attempts_header: false  # true 时响应带 X-Gateway-Attempts（暴露上游拓扑与 key 编号，仅调试用）；访问日志总是记录
+  expose_attempts_header: false  # when true, responses carry X-Gateway-Attempts (exposes upstream topology and key IDs; debugging only); the access log always records it
 
-# 管理接口：独立端口，默认只监听 loopback。ADMIN_TOKEN 为空时不启动（生成：openssl rand -hex 32）。
+# Admin API: separate port, listens on loopback only by default. Not started when ADMIN_TOKEN is empty (generate with: openssl rand -hex 32).
 admin:
   addr: 127.0.0.1:8081
   token: ${ADMIN_TOKEN:-}
@@ -23,77 +23,77 @@ postgres:
 
 redis:
   addr: ${REDIS_ADDR:-localhost:6379}
-  key_prefix: "gw:"          # 所有 key 和 Pub/Sub 频道都带这个前缀
+  key_prefix: "gw:"          # all keys and Pub/Sub channels carry this prefix
   op_timeout: 50ms
 
-# API Key 认证缓存，见 docs/DESIGN.md §10.3
+# API key auth cache, see docs/DESIGN.md §10.3
 auth:
   l1_size: 10000
-  l1_ttl: 30s                # 进程内；Pub/Sub 丢失时的最坏生效延迟
+  l1_ttl: 30s                # in-process; worst-case propagation delay when a Pub/Sub message is lost
   l2_ttl: 5m                 # Redis
-  negative_ttl: 10s          # 无效 key 的负缓存（L1 和 L2）
+  negative_ttl: 10s          # negative cache for invalid keys (L1 and L2)
 
-# 分布式限流，见 docs/DESIGN.md §11
+# Distributed rate limiting, see docs/DESIGN.md §11
 ratelimit:
-  instances: 1               # 网关实例数 N（应配置为最大实例数）：local 降级与上游并发许可按 1/N 分摊
-  rpm_burst_ratio: 1.0       # 桶容量 = 限额 × ratio
+  instances: 1               # number of gateway instances N (set to the maximum instance count): local degraded mode and upstream concurrency permits are split 1/N
+  rpm_burst_ratio: 1.0       # bucket capacity = limit × ratio
   tpm_burst_ratio: 1.0
-  max_debt_ratio: 1.0        # 欠账下限 = -桶容量 × ratio
-  default_max_tokens: 4096   # 请求没带 max_tokens 时预扣 min(模型 max_output_tokens, 此值)
+  max_debt_ratio: 1.0        # debt floor = -bucket capacity × ratio
+  default_max_tokens: 4096   # when the request has no max_tokens, reserve min(model max_output_tokens, this value)
   on_redis_error: local      # local | open | closed
   quota_on_redis_error: open # open | closed
   redis_breaker: { failures: 5, open_for: 5s }
   settle_timeout: 1s
 
 upstream:
-  acquire_timeout: 2s        # 上游限流/并发许可打满时最多等待，超时返回 503
+  acquire_timeout: 2s        # maximum wait when upstream rate/concurrency permits are exhausted; returns 503 on timeout
 
-# 响应缓存，见 docs/DESIGN.md §16。缓存使用独立的 Redis 实例（maxmemory + allkeys-lru）：
-# 内存上限与淘汰策略是实例级的，与限流共用实例会让缓存挤掉限流状态。
+# Response cache, see docs/DESIGN.md §16. The cache uses a separate Redis instance (maxmemory + allkeys-lru):
+# the memory limit and eviction policy are per instance, so sharing an instance with rate limiting would let the cache evict rate-limit state.
 cache:
   redis:
     addr: ${CACHE_REDIS_ADDR:-localhost:6380}
     op_timeout: 50ms
-  embedding:                   # 语义缓存的 embedding 服务（text-embeddings-inference）；url 为空时不启用语义缓存
+  embedding:                   # embedding service for the semantic cache (text-embeddings-inference); semantic cache is disabled when url is empty
     url: ${EMBEDDING_URL:-}
-    timeout: 150ms             # 超时就跳过语义缓存
+    timeout: 150ms             # skip the semantic cache on timeout
     dim: 512                   # BAAI/bge-small-zh-v1.5
   write_queue: 1000
 
-# 容错，见 docs/DESIGN.md §14
+# Resilience, see docs/DESIGN.md §14
 resilience:
   retry:
-    max_attempts: 2            # 每个目标最多尝试次数（含首次）；换 key 不计入
-    max_key_switches: 2        # 每个请求最多因 401/402/429 换 key 的次数
-    base: 100ms                # full jitter 退避
+    max_attempts: 2            # maximum attempts per target (including the first); key switches are not counted
+    max_key_switches: 2        # maximum key switches per request due to 401/402/429
+    base: 100ms                # full jitter backoff
     cap: 2s
-    budget_ratio: 0.1          # 重试流量 ≤ 原始流量的 10%
+    budget_ratio: 0.1          # retry traffic ≤ 10% of original traffic
     min_retries_per_sec: 5
   breaker:
     window: 10s
     buckets: 10
     min_requests: 20
     failure_rate: 0.5
-    slow_call_ttft: 10s        # 流式按 TTFT 判断慢调用
-    slow_call_unary: 0s        # 非流式默认不判断慢调用
+    slow_call_ttft: 10s        # streaming: slow calls judged by TTFT
+    slow_call_unary: 0s        # non-streaming: slow calls not judged by default
     slow_call_rate: 0.8
     open_duration: 15s
     half_open_probes: 3
 
 log:
   level: info
-  format: json               # 本地调试可用 text
+  format: json               # text is handy for local debugging
 
 providers:
-  # 两个 mock 上游：mock-chat 的主目标与 fallback，用于故障注入（PUT /mock/config）。
+  # Two mock upstreams: primary target and fallback for mock-chat, used for fault injection (PUT /mock/config).
   - name: mock
     type: openai_compatible
     base_url: ${MOCK_BASE_URL:-http://localhost:9000/v1}
-    keys:                      # 两把 key，用于演示 Key 池的换 key 与冷却
+    keys:                      # two keys, to demonstrate key pool key switching and cooldown
       - { id: m0, secret: mock-key-0 }
       - { id: m1, secret: mock-key-1 }
     timeouts: { connect: 2s, ttft: 5s, idle: 10s, total: 60s }
-    limits: { rpm: 0, tpm: 0, max_concurrency: 1000 }   # 0 = 不限
+    limits: { rpm: 0, tpm: 0, max_concurrency: 1000 }   # 0 = unlimited
 
   - name: mock-b
     type: openai_compatible
@@ -103,15 +103,15 @@ providers:
     timeouts: { connect: 2s, ttft: 5s, idle: 10s, total: 60s }
     limits: { rpm: 0, tpm: 0, max_concurrency: 1000 }
 
-  # 模型名与 base_url 以各家官方文档为准。
+  # Model names and base_url follow each vendor's official documentation.
   - name: deepseek
     type: openai_compatible
     base_url: https://api.deepseek.com
     keys:
       - { id: k0, secret: "${DEEPSEEK_API_KEY:-}" }
     timeouts: { connect: 3s, ttft: 30s, idle: 30s, total: 300s }
-    limits: { rpm: 60, tpm: 200000, max_concurrency: 10 }   # 冒烟测试用的保守值；以 DeepSeek 实际给的额度为准
-    balance:                   # 余额轮询，只用于告警（UpstreamBalanceLow）
+    limits: { rpm: 60, tpm: 200000, max_concurrency: 10 }   # conservative values for smoke tests; the quota DeepSeek actually grants is authoritative
+    balance:                   # balance polling, used only for alerting (UpstreamBalanceLow)
       url: https://api.deepseek.com/user/balance
       interval: 5m
       alert_below: 10
@@ -123,40 +123,40 @@ providers:
       - { id: k0, secret: "${OPENAI_API_KEY:-}" }
     timeouts: { connect: 3s, ttft: 30s, idle: 30s, total: 300s }
 
-# 对外暴露的逻辑模型名 -> 有序的上游目标（第一个是主目标，其余是 fallback 链，Phase 4 启用）。
+# Exposed logical model names -> ordered upstream targets (the first is the primary target, the rest form the fallback chain, enabled in Phase 4).
 models:
   - name: mock-chat
     max_output_tokens: 4096
-    timeout: 90s                 # 整个请求（重试、fallback）的预算，大于单个目标的 total
+    timeout: 90s                 # budget for the whole request (retries, fallback); larger than a single target's total
     cache:
-      exact: { ttl: 1h }         # 默认开启；temperature 显式为 0 或请求头 X-Gateway-Cache: allow 时使用
-      semantic: opt_in           # 只对开启了 semantic_cache 的租户生效
-      semantic_threshold: 0.95   # 以 §16.10 检索评测的结果为准
+      exact: { ttl: 1h }         # on by default; used when temperature is explicitly 0 or the request header X-Gateway-Cache: allow is set
+      semantic: opt_in           # applies only to tenants that enabled semantic_cache
+      semantic_threshold: 0.95   # per the retrieval evaluation results in §16.10
     targets:
       - provider: mock
         model: mock-1
-        price: { input_cache_hit: 0.1, input_cache_miss: 1.0, output: 2.0 }   # 示例单价（mock 上游，仅用于演示“节省的成本”）
+        price: { input_cache_hit: 0.1, input_cache_miss: 1.0, output: 2.0 }   # example prices (mock upstream, only to demonstrate "cost saved")
       - { provider: mock-b, model: mock-1 }
 
-  # DeepSeek 官方默认开启思考模式。chat-default 默认关闭（客户端显式传 thinking 时不覆盖），
-  # 需要推理的场景用 chat-reasoning。params 挂在目标上：thinking 是 DeepSeek 专有参数，不会被 fallback 带到 OpenAI。
-  # deepseek-flash 是官方的滚动名称（会自动升级到新版本），deepseek-v4-flash / deepseek-chat 是兼容旧名称。
+  # DeepSeek enables thinking mode by default. chat-default disables it by default (not overridden when the client passes thinking explicitly);
+  # use chat-reasoning when reasoning is needed. params are attached to the target: thinking is a DeepSeek-specific parameter and is not carried over to OpenAI on fallback.
+  # deepseek-flash is the official rolling name (auto-upgrades to new versions); deepseek-v4-flash / deepseek-chat are legacy-compatible names.
   - name: chat-default
     max_output_tokens: 8192
-    timeout: 360s                # 大于 deepseek 的 total（300s），为 fallback 留出 60s
+    timeout: 360s                # larger than deepseek's total (300s), leaving 60s for fallback
     targets:
       - provider: deepseek
         model: deepseek-flash
         params: { thinking: { type: disabled } }
         capabilities: [tools, json_mode]
-        # price: { input_cache_hit: …, input_cache_miss: …, output: … }   # 按 DeepSeek 官方价格填写（每百万 token，美元）
+        # price: { input_cache_hit: …, input_cache_miss: …, output: … }   # fill in from DeepSeek's official pricing (USD per million tokens)
       - provider: openai
         model: gpt-4o-mini
         capabilities: [tools, json_mode, json_schema, vision]
-        drop_params: [thinking]   # 客户端自带的 DeepSeek 专有参数不转发给 OpenAI
+        drop_params: [thinking]   # DeepSeek-specific parameters sent by the client are not forwarded to OpenAI
 
-  # 思考模式的输出包含推理过程，比普通回复长得多：没带 max_tokens 时按 default_max_tokens 预扣，
-  # 避免按全局 4096 预扣后严重欠账（DESIGN.md §13.1）。上限以 DeepSeek 官方文档为准。
+  # Thinking-mode output includes the reasoning and is much longer than a normal reply: without max_tokens, reserve default_max_tokens,
+  # to avoid heavy debt after reserving the global 4096 (DESIGN.md §13.1). Check DeepSeek's official docs for the limit.
   - name: chat-reasoning
     max_output_tokens: 32768
     default_max_tokens: 16384

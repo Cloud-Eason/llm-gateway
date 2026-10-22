@@ -1,22 +1,22 @@
-// Package resilience 提供与业务无关的容错原语：熔断器、退避、重试预算。
-// 编排（选目标、换 key、重试、fallback）在 internal/router，设计见 docs/DESIGN.md §14。
+// Package resilience provides business-agnostic resilience primitives: circuit breaker, backoff, retry budget.
+// Orchestration (target selection, key switch, retries, fallback) lives in internal/router; see docs/DESIGN.md §14 for the design.
 package resilience
 
 import "time"
 
-// window 是基于时间的滑动窗口：n 个等长的桶组成环形数组，O(1) 记录，读取时对未过期的桶求和。
-// 相比“周期性整体清零”的翻滚窗口，它在边界处平滑淘汰旧数据。不是并发安全的，由调用方加锁。
+// window is a time-based sliding window: a ring array of n equal-width buckets, O(1) recording, summing unexpired buckets on read.
+// Unlike a tumbling window that "periodically resets everything", it evicts old data smoothly at the boundary. Not safe for concurrent use; the caller locks.
 type window struct {
 	bucketDur time.Duration
 	buckets   []windowBucket
 }
 
 type windowBucket struct {
-	epoch  int64 // 桶对应的时间片编号（UnixNano / bucketDur）
+	epoch  int64 // time-slice number of the bucket (UnixNano / bucketDur)
 	counts [3]int
 }
 
-// 计数的种类。
+// Kinds of counts.
 const (
 	cTotal = iota
 	cFailure
@@ -44,7 +44,7 @@ func (w *window) bucket(now time.Time) *windowBucket {
 
 func (w *window) add(now time.Time, kind, n int) { w.bucket(now).counts[kind] += n }
 
-// sum 返回窗口内（最近 n 个时间片）某一种计数的总和。
+// sum returns the total of one kind of count within the window (the most recent n time slices).
 func (w *window) sum(now time.Time, kind int) int {
 	cur := now.UnixNano() / int64(w.bucketDur)
 	total := 0

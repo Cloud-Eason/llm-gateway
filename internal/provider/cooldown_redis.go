@@ -9,13 +9,13 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// streakTTL：连续 429 计数在最后一次 429 之后保留多久。超过它说明 key 已经恢复了一段时间，重新从 base 开始。
+// streakTTL: how long the consecutive-429 count is kept after the last 429. Beyond it the key has been healthy for a while, so it starts again from base.
 const streakTTL = 10 * time.Minute
 
-// RedisCooldownStore 把 key 冷却存到 Redis，多个网关实例共享。
+// RedisCooldownStore stores key cooldowns in Redis, shared by multiple gateway instances.
 //
-//	{prefix}cool:{provider:id}     值为冷却截止时间（unix 毫秒），TTL = 冷却时长
-//	{prefix}cool429:{provider:id}  连续 429 计数
+//	{prefix}cool:{provider:id}     value is the cooldown deadline (unix ms), TTL = cooldown duration
+//	{prefix}cool429:{provider:id}  consecutive 429 count
 type RedisCooldownStore struct {
 	rdb       redis.UniversalClient
 	prefix    string
@@ -38,7 +38,7 @@ func (s *RedisCooldownStore) Load(ctx context.Context, provider string, ids []st
 	ctx, cancel := s.ctx(ctx)
 	defer cancel()
 	out := map[string]time.Time{}
-	// 逐个 GET 走 pipeline 而不是一条 MGET：key 的 hash tag 各不相同，Cluster 下不在同一个 slot。
+	// Pipelined individual GETs rather than one MGET: the keys have different hash tags and are not in the same slot under Cluster.
 	cmds := make([]*redis.StringCmd, len(ids))
 	_, err := s.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
 		for i, id := range ids {

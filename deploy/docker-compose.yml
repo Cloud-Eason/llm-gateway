@@ -1,14 +1,14 @@
-# 按 profile 分组启动，避免 4 核 / 7GB 的开发机一次拉起全部组件：
+# Services are grouped by profile so a 4-core / 7GB dev machine does not have to start every component at once:
 #
-#   (无 profile)  gateway + mockllm + postgres + redis-stack + migrate（一次性）  始终启动
-#   obs           prometheus + grafana                   Phase 1 起
-#   mq            kafka(KRaft, KAFKA_HEAP_OPTS=-Xmx512m) + rabbitmq   Phase 7 加入
-#   embedding     text-embeddings-inference(bge-small-zh-v1.5)，启用语义缓存时再设置 EMBEDDING_URL=http://embedding:80
-#   tracing       jaeger                                 可选
-#   loadtest      k6（cpuset 与网关/mock 绑到不同的核）   Phase 8 加入
+#   (no profile)  gateway + mockllm + postgres + redis-stack + migrate (one-off)  always started
+#   obs           prometheus + grafana                   since Phase 1
+#   mq            kafka(KRaft, KAFKA_HEAP_OPTS=-Xmx512m) + rabbitmq   added in Phase 7
+#   embedding     text-embeddings-inference(bge-small-zh-v1.5); set EMBEDDING_URL=http://embedding:80 when enabling the semantic cache
+#   tracing       jaeger                                 optional
+#   loadtest      k6 (cpuset pinned to different cores than gateway/mock)   added in Phase 8
 #
-# 用法：make up PROFILES=obs   或   COMPOSE_PROFILES=obs docker compose -f deploy/docker-compose.yml up -d
-# Admin API 需要 ADMIN_TOKEN（export ADMIN_TOKEN=$(openssl rand -hex 32)），未设置时不启动。
+# Usage: make up PROFILES=obs   or   COMPOSE_PROFILES=obs docker compose -f deploy/docker-compose.yml up -d
+# The Admin API requires ADMIN_TOKEN (export ADMIN_TOKEN=$(openssl rand -hex 32)); it is not started when unset.
 name: llm-gateway
 
 x-go-build: &go-build
@@ -26,9 +26,9 @@ services:
       MOCK_TTFT: 200ms
       MOCK_CHUNK_INTERVAL: 20ms
       MOCK_COMPLETION_TOKENS: "50"
-    ports: ["${MOCK_HOST_PORT:-9000}:9000"]   # 宿主机端口冲突时：MOCK_HOST_PORT=19000 make up
+    ports: ["${MOCK_HOST_PORT:-9000}:9000"]   # on host port conflicts: MOCK_HOST_PORT=19000 make up
 
-  # 第二个 mock 上游：mock-chat 的 fallback 目标，用于故障注入演示与测试。
+  # Second mock upstream: fallback target for mock-chat, used for fault-injection demos and tests.
   mockllm-b:
     build: { <<: *go-build, args: { CMD: mockllm } }
     image: llm-gateway/mockllm:dev
@@ -46,7 +46,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gateway}
       POSTGRES_DB: gateway
     volumes: [postgres-data:/var/lib/postgresql/data]
-    ports: ["127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"]   # 只供本机调试（make run-gateway）
+    ports: ["127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"]   # for local debugging only (make run-gateway)
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "gateway", "-d", "gateway"]
       interval: 2s
@@ -54,7 +54,7 @@ services:
       retries: 30
     mem_limit: 512m
 
-  # 主实例：限流、配额、认证缓存、key 冷却。noeviction：这些状态绝不能被淘汰；AOF：配额计数在重启后保留。
+  # Primary instance: rate limits, quotas, auth cache, key cooldown. noeviction: this state must never be evicted; AOF: quota counters survive restarts.
   redis:
     image: redis/redis-stack-server:7.4.0-v6
     environment:
@@ -67,7 +67,7 @@ services:
       retries: 30
     mem_limit: 512m
 
-  # 缓存实例（DESIGN.md §16.2）：maxmemory + allkeys-lru，满了只淘汰旧的缓存条目；RediSearch 用于语义缓存的向量索引。
+  # Cache instance (DESIGN.md §16.2): maxmemory + allkeys-lru, so when full only old cache entries are evicted; RediSearch provides the vector index for the semantic cache.
   redis-cache:
     image: redis/redis-stack-server:7.4.0-v6
     environment:
@@ -80,7 +80,7 @@ services:
       retries: 30
     mem_limit: 512m
 
-  # 语义缓存的 embedding 服务（CPU）。首次启动会从 HuggingFace 下载模型（约 100MB），缓存在卷里。
+  # Embedding service for the semantic cache (CPU). The first start downloads the model from HuggingFace (about 100MB), cached in a volume.
   embedding:
     profiles: [embedding]
     image: ghcr.io/huggingface/text-embeddings-inference:${TEI_TAG:-cpu-1.8}
@@ -89,7 +89,7 @@ services:
     ports: ["127.0.0.1:${EMBEDDING_HOST_PORT:-8090}:80"]
     mem_limit: 1g
 
-  # 一次性迁移容器：网关启动时不自动迁移（多实例并发迁移、旧版本二进制碰新 schema）。
+  # One-off migration container: the gateway does not migrate automatically on startup (concurrent migrations from multiple instances, old binaries hitting a new schema).
   migrate:
     build: { <<: *go-build, args: { CMD: gateway } }
     image: llm-gateway/gateway:dev
@@ -114,8 +114,8 @@ services:
       CACHE_REDIS_ADDR: redis-cache:6379
       EMBEDDING_URL: ${EMBEDDING_URL:-}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
-      # 容器内必须监听所有地址，宿主机侧只映射到 127.0.0.1。
-      # 注意：compose 网络内的其他容器仍能访问 gateway:8081，端口隔离只是额外一层，真正的防线是 token。
+      # Inside the container it must listen on all addresses; on the host side it is mapped only to 127.0.0.1.
+      # Note: other containers on the compose network can still reach gateway:8081; port isolation is only an extra layer, the real defense is the token.
       GATEWAY_ADMIN__ADDR: ":8081"
     ports:
       - "${GATEWAY_HOST_PORT:-8080}:8080"
@@ -134,7 +134,7 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.retention.time=7d
-      - --web.enable-lifecycle          # 改完规则后 curl -X POST :9090/-/reload 即可生效
+      - --web.enable-lifecycle          # after changing rules, curl -X POST :9090/-/reload to apply them
     volumes:
       - ./prometheus:/etc/prometheus:ro
       - prometheus-data:/prometheus
@@ -146,7 +146,7 @@ services:
     image: grafana/grafana:12.1.0
     environment:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
-      GF_AUTH_ANONYMOUS_ENABLED: "true"   # 本地开发：匿名只读查看 dashboard
+      GF_AUTH_ANONYMOUS_ENABLED: "true"   # local development: anonymous read-only dashboard viewing
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro

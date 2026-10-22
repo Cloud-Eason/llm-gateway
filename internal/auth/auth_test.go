@@ -102,7 +102,7 @@ type fakeShared struct {
 	negative  map[string]bool
 	published []auth.Invalidation
 	deletes   int
-	failDel   atomic.Int64 // 接下来失败的 Delete 次数
+	failDel   atomic.Int64 // number of upcoming Delete calls that fail
 	getErr    error
 }
 
@@ -203,7 +203,7 @@ func TestAuthenticateStatusCodes(t *testing.T) {
 		{bearer(tenantOff), auth.ErrTenantDisabled},
 	}
 	for _, tc := range cases {
-		for round := 0; round < 2; round++ { // 第二轮走 L1 缓存，结果必须一致
+		for round := 0; round < 2; round++ { // the second round goes through the L1 cache; results must match
 			_, err := a.Authenticate(context.Background(), tc.header)
 			if err != tc.want {
 				t.Errorf("header %q round %d: got %v, want %v", tc.header, round, err, tc.want)
@@ -248,7 +248,7 @@ func TestCachesAvoidDatabase(t *testing.T) {
 		t.Fatalf("source calls = %d, want 2 (one per key; negative result must be cached too)", got)
 	}
 
-	// 另一个实例：L1 是空的，但 L2 已有正向和负向条目，不应回源。
+	// Another instance: L1 is empty but L2 already has positive and negative entries, so it must not hit the source.
 	b := newAuthenticator(src, l2, nil)
 	if _, err := b.Authenticate(context.Background(), bearer(k)); err != nil {
 		t.Fatal(err)
@@ -320,7 +320,7 @@ func TestApplyInvalidatesByHashAndTenant(t *testing.T) {
 
 	src.set(k2, func(r *store.KeyAuth) { r.TenantStatus = store.StatusDisabled })
 	src.set(other, func(r *store.KeyAuth) { r.TenantID = "t2"; r.TenantStatus = store.StatusDisabled })
-	a.Apply(auth.Invalidation{TenantID: "t1"}) // 不带哈希：只按租户清 L1
+	a.Apply(auth.Invalidation{TenantID: "t1"}) // no hashes: clear L1 by tenant only
 	if _, err := a.Authenticate(context.Background(), bearer(k2)); err != auth.ErrTenantDisabled {
 		t.Fatalf("tenant invalidation: got %v, want tenant_disabled", err)
 	}
@@ -359,7 +359,7 @@ func TestInvalidatorDoubleDeleteRepublishes(t *testing.T) {
 
 func TestInvalidatorDegradedRetriesInBackground(t *testing.T) {
 	l2 := newFakeShared()
-	l2.failDel.Store(3 + 1) // 同步 3 次 + 延迟双删 1 次都失败
+	l2.failDel.Store(3 + 1) // 3 synchronous attempts + 1 delayed double delete all fail
 	inv := auth.NewInvalidator(l2, nil, auth.InvalidatorOptions{DoubleDeleteDelay: 10 * time.Millisecond, RetryWindow: 10 * time.Second})
 	defer inv.Close(context.Background())
 

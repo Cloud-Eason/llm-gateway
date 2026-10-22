@@ -1,4 +1,4 @@
-// Package api 实现对外的 OpenAI 兼容 HTTP 接口。
+// Package api implements the public OpenAI-compatible HTTP API.
 package api
 
 import (
@@ -16,41 +16,41 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/tokenize"
 )
 
-// 调试用响应头。Phase 6 增加 X-Gateway-Cache。
+// Debug response headers. Phase 6 adds X-Gateway-Cache.
 const (
-	HeaderProvider      = "X-Gateway-Provider"       // 最终服务的 provider
-	HeaderUpstreamModel = "X-Gateway-Upstream-Model" // 最终服务的上游模型
-	HeaderFallback      = "X-Gateway-Fallback"       // 由别名的非首选目标服务时为 1
-	HeaderAttempts      = "X-Gateway-Attempts"       // 每次尝试与跳过的记录（只含 key id）
+	HeaderProvider      = "X-Gateway-Provider"       // provider that ultimately served the request
+	HeaderUpstreamModel = "X-Gateway-Upstream-Model" // upstream model that ultimately served the request
+	HeaderFallback      = "X-Gateway-Fallback"       // 1 when served by a non-primary target of the alias
+	HeaderAttempts      = "X-Gateway-Attempts"       // record of each attempt and skip (key ids only)
 )
 
-// Options 是 API 层的依赖与参数。
+// Options holds the API layer's dependencies and parameters.
 type Options struct {
-	// Authenticate 是认证中间件，必须把 *auth.Principal 放进 context。必填：
-	// 不存在“关闭认证”的模式，handler 在 context 里拿不到 Principal 时拒绝请求（fail closed）。
+	// Authenticate is the auth middleware; it must put *auth.Principal into the context. Required:
+	// there is no "auth disabled" mode; the handler rejects requests when there is no Principal in the context (fail closed).
 	Authenticate func(http.Handler) http.Handler
-	// Reserve、Estimator、Executor 同样必填（限流不存在关闭模式）。
+	// Reserve, Estimator, and Executor are required too (rate limiting has no off mode).
 	Reserve          ReserveFunc
 	Estimator        *tokenize.Estimator
 	DefaultMaxTokens int
 	Router           *router.Router
-	// Executor 编排上游调用：能力匹配、熔断、选 key、上游名额、重试、fallback。
+	// Executor orchestrates upstream calls: capability matching, circuit breaking, key selection, upstream concurrency slots, retries, fallback.
 	Executor *router.Executor
-	// Cache 为 nil 时不使用响应缓存；非 nil 时 ReserveRequest 必填（命中的请求只扣 RPM）。
+	// A nil Cache disables response caching; when non-nil, ReserveRequest is required (hit requests only charge RPM).
 	Cache              *cache.Cache
 	ReserveRequest     func(ctx context.Context, keyID string, lim ratelimit.Limits) ratelimit.Decision
 	MaxBodyBytes       int64
 	BodyReadTimeout    time.Duration
 	StreamWriteTimeout time.Duration
-	// ExposeAttempts 为 true 时在响应中返回 X-Gateway-Attempts；无论如何都会写进访问日志。
+	// When ExposeAttempts is true, X-Gateway-Attempts is returned in the response; it is always written to the access log regardless.
 	ExposeAttempts bool
-	// Metrics 为 nil 时使用一个不对外暴露的实例（方便测试）。
+	// A nil Metrics uses an instance that is not exposed externally (convenient for tests).
 	Metrics *observability.Metrics
 }
 
-// NewHandler 返回挂载了所有 /v1 路由的 handler。
-// 使用 Go 1.22 标准库 ServeMux 的 "METHOD /path/{param}" 路由，不引入 chi/gin：
-// 路由需求很简单，少一个依赖就少一个需要解释和升级的东西；中间件用普通函数组合即可。
+// NewHandler returns a handler with all /v1 routes mounted.
+// It uses Go 1.22's standard-library ServeMux "METHOD /path/{param}" routing instead of chi/gin:
+// the routing needs are simple, one less dependency is one less thing to explain and upgrade, and middleware composes fine as plain functions.
 func NewHandler(opts Options) http.Handler {
 	if opts.MaxBodyBytes <= 0 {
 		opts.MaxBodyBytes = 10 << 20
@@ -80,7 +80,7 @@ func modelsHandler(rt *router.Router) http.Handler {
 		if p == nil {
 			return
 		}
-		// 只返回当前 key 有权限、且当前可用的别名。
+		// Only return aliases the current key is authorized for and that are currently available.
 		list := openai.ModelList{Object: "list", Data: []openai.Model{}}
 		for _, name := range rt.Models() {
 			if p.CanUse(name) {
@@ -92,7 +92,7 @@ func modelsHandler(rt *router.Router) http.Handler {
 	})
 }
 
-// principalOrFail 取出认证结果；没有时说明路由没有挂认证中间件，按服务端错误拒绝。
+// principalOrFail fetches the auth result; if absent, the route wasn't wrapped in the auth middleware, so reject it as a server error.
 func principalOrFail(w http.ResponseWriter, r *http.Request) *auth.Principal {
 	p := auth.PrincipalFrom(r.Context())
 	if p == nil {

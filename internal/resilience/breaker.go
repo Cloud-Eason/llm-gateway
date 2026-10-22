@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// State 是熔断器状态，数值与 llm_circuit_breaker_state 指标一致。
+// State is the circuit breaker state; its numeric values match the llm_circuit_breaker_state metric.
 type State int
 
 const (
@@ -26,10 +26,10 @@ func (s State) String() string {
 	}
 }
 
-// ErrOpen 表示熔断器拒绝了调用（打开，或半开且探测名额已满）。
+// ErrOpen means the circuit breaker rejected the call (open, or half-open with probe slots full).
 var ErrOpen = errors.New("circuit breaker is open")
 
-// BreakerConfig 见 DESIGN.md §14.3。
+// BreakerConfig: see DESIGN.md §14.3.
 type BreakerConfig struct {
 	Window         time.Duration
 	Buckets        int
@@ -40,23 +40,23 @@ type BreakerConfig struct {
 	HalfOpenProbes int
 }
 
-// Outcome 是一次调用对熔断器而言的结果。
+// Outcome is the result of a call from the circuit breaker's point of view.
 type Outcome int
 
 const (
-	// Success：调用成功（流式：拿到首个 chunk）。
+	// Success: the call succeeded (streaming: the first chunk was received).
 	Success Outcome = iota
-	// Failure：上游不健康的信号（5xx、超时、连接错误、协议错误）。
+	// Failure: a signal that upstream is unhealthy (5xx, timeout, connection error, protocol error).
 	Failure
-	// Ignored：与上游健康无关（key 级的 401/402/429、请求本身的 400、客户端取消），不计入统计。
+	// Ignored: unrelated to upstream health (key-level 401/402/429, a 400 from the request itself, client cancellation); not counted.
 	Ignored
 )
 
-// Breaker 是三态熔断器（Closed / Open / Half-Open），统计基于时间滑动窗口的失败率与慢调用率。
+// Breaker is a three-state circuit breaker (Closed / Open / Half-Open), based on failure rate and slow-call rate over a time-based sliding window.
 //
-// 与 sony/gobreaker 的区别：gobreaker 在 Closed 状态按 Interval 周期整体清零计数（翻滚窗口），
-// 没有慢调用的概念；这里用环形桶滑动窗口，并同时看失败率和慢调用率（接近 resilience4j）。
-// generation 机制与 gobreaker 相同：状态切换后，切换前发出的调用的结果被丢弃。
+// Difference from sony/gobreaker: gobreaker resets all counts every Interval in the Closed state (tumbling window)
+// and has no notion of slow calls; this uses a ring-bucket sliding window and looks at both failure rate and slow-call rate (close to resilience4j).
+// The generation mechanism is the same as gobreaker's: after a state transition, results of calls issued before it are discarded.
 type Breaker struct {
 	mu       sync.Mutex
 	cfg      BreakerConfig
@@ -67,8 +67,8 @@ type Breaker struct {
 	generation uint64
 	win        *window
 	openedAt   time.Time
-	probes     int // 半开状态下正在进行的探测数
-	probeOK    int // 半开状态下已成功的探测数
+	probes     int // probes in flight while half-open
+	probeOK    int // probes that have succeeded while half-open
 }
 
 func NewBreaker(cfg BreakerConfig, now func() time.Time, onChange func(from, to State)) *Breaker {
@@ -81,14 +81,14 @@ func NewBreaker(cfg BreakerConfig, now func() time.Time, onChange func(from, to 
 	return &Breaker{cfg: cfg, now: now, onChange: onChange, win: newWindow(cfg.Window, cfg.Buckets)}
 }
 
-// Ticket 代表一次被允许的调用，调用结束时必须调用一次 Done。
+// Ticket represents one permitted call; Done must be called exactly once when the call finishes.
 type Ticket struct {
 	b          *Breaker
 	generation uint64
 	probe      bool
 }
 
-// Allow 判断是否允许一次调用。打开状态在 OpenDuration 之后惰性地转为半开。
+// Allow decides whether to permit a call. The open state lazily transitions to half-open after OpenDuration.
 func (b *Breaker) Allow() (*Ticket, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -110,8 +110,8 @@ func (b *Breaker) Allow() (*Ticket, error) {
 	}
 }
 
-// Done 上报调用结果。slow 表示慢调用（流式按 TTFT 判断，由调用方决定）。
-// 半开状态下：全部探测成功才关闭，任一失败立即重新打开；Ignored 只归还探测名额。
+// Done reports the call's result. slow marks a slow call (for streams judged by TTFT; decided by the caller).
+// In half-open: close only if all probes succeed, reopen immediately on any failure; Ignored only returns the probe slot.
 func (t *Ticket) Done(o Outcome, slow bool) {
 	if t == nil {
 		return
@@ -120,7 +120,7 @@ func (t *Ticket) Done(o Outcome, slow bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if t.generation != b.generation {
-		return // 状态已经切换过，这次调用的结果不再代表当前状态
+		return // the state has already transitioned; this call's result no longer reflects the current state
 	}
 	now := b.now()
 	if t.probe {
@@ -130,7 +130,7 @@ func (t *Ticket) Done(o Outcome, slow bool) {
 			b.transition(Open, now)
 		case Success:
 			if slow {
-				b.transition(Open, now) // 探测仍然是慢调用：上游没有恢复
+				b.transition(Open, now) // the probe was still a slow call: upstream hasn't recovered
 				return
 			}
 			b.probeOK++
@@ -153,8 +153,8 @@ func (t *Ticket) Done(o Outcome, slow bool) {
 	b.evaluate(now)
 }
 
-// RecordFailure 向滑动窗口追加一次失败（流式请求在首个 chunk 之后中途失败时使用）。
-// 只计入失败率统计，不参与半开状态的探测判定（探测在首个 chunk 时已经判定）。
+// RecordFailure appends one failure to the sliding window (used when a streaming request fails midway after the first chunk).
+// It only counts toward the failure rate and doesn't take part in half-open probe decisions (probes are decided at the first chunk).
 func (b *Breaker) RecordFailure() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -167,14 +167,14 @@ func (b *Breaker) RecordFailure() {
 	b.evaluate(now)
 }
 
-// State 返回当前状态（打开状态到期但还没有调用触发转换时，仍报告 Open）。
+// State returns the current state (if the open period has expired but no call has triggered the transition yet, it still reports Open).
 func (b *Breaker) State() State {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.state
 }
 
-// RetryAfter 返回距离允许探测还有多久；非打开状态返回 0。
+// RetryAfter returns how long until a probe is allowed; 0 when not open.
 func (b *Breaker) RetryAfter() time.Duration {
 	b.mu.Lock()
 	defer b.mu.Unlock()

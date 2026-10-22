@@ -125,7 +125,7 @@ func TestErrorClassification(t *testing.T) {
 	}
 }
 
-// 客户端（这里是 ctx）取消后，上游必须真的感知到断开 —— 否则会继续生成、继续计费。
+// After the client (here, ctx) cancels, the upstream must actually see the disconnect; otherwise it keeps generating and keeps billing.
 func TestStreamCancelPropagatesToUpstream(t *testing.T) {
 	m, url := newMock(t, mockllm.Config{CompletionTokens: 200, ChunkInterval: mockllm.Duration(50 * time.Millisecond)})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -140,7 +140,7 @@ func TestStreamCancelPropagatesToUpstream(t *testing.T) {
 	cancel()
 
 	var recvErr error
-	for i := 0; i < 10 && recvErr == nil; i++ { // 缓冲区里可能还有已到达的 chunk
+	for i := 0; i < 10 && recvErr == nil; i++ { // already-arrived chunks may still be in the buffer
 		_, recvErr = s.Recv()
 	}
 	if ue := asUpstream(t, recvErr); ue.Kind != provider.KindCanceled {
@@ -161,7 +161,7 @@ func TestSSEParserEdgeCases(t *testing.T) {
 	cases := []struct {
 		name     string
 		body     string
-		wantKind provider.ErrorKind // 第二次 Recv 期望的错误；KindUnknown 表示期望 io.EOF
+		wantKind provider.ErrorKind // expected error from the second Recv; KindUnknown means io.EOF is expected
 	}{
 		{"keepalive comments and CRLF", ": keep-alive\n\ndata: " + chunk + "\r\n\r\ndata: [DONE]\n\n", provider.KindUnknown},
 		{"truncated without DONE", "data: " + chunk + "\n\n", provider.KindConnection},

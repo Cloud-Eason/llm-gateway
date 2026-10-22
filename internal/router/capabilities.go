@@ -7,7 +7,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 )
 
-// RequiredCapabilities 从请求体推导需要的能力（DESIGN.md §14.5）。
+// RequiredCapabilities derives the capabilities a request needs from its body (DESIGN.md §14.5).
 func RequiredCapabilities(req *openai.ChatCompletionRequest) []string {
 	var need []string
 	for _, k := range []string{"tools", "tool_choice", "functions", "function_call"} {
@@ -55,7 +55,7 @@ func hasImage(content json.RawMessage) bool {
 	})
 }
 
-// supports 判断目标是否具备全部所需能力。没有声明能力的目标视为不限制。
+// supports reports whether a target has all required capabilities. A target that declares no capabilities is treated as unrestricted.
 func (t Target) supports(need []string) bool {
 	if len(t.Capabilities) == 0 {
 		return true
@@ -68,7 +68,7 @@ func (t Target) supports(need []string) bool {
 	return true
 }
 
-// missing 返回别名下没有任何目标支持的能力。
+// missing returns the capabilities that no target under the alias supports.
 func missing(targets []Target, need []string) []string {
 	var out []string
 	for _, n := range need {

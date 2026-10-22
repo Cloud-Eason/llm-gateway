@@ -17,7 +17,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/store"
 )
 
-// Source 是认证数据的权威来源（PostgreSQL）。
+// Source is the authoritative source of auth data (PostgreSQL).
 type Source interface {
 	LookupKeyByHash(ctx context.Context, hash []byte) (*store.KeyAuth, error)
 }
@@ -27,17 +27,17 @@ type Options struct {
 	L1TTL       time.Duration
 	L2TTL       time.Duration
 	NegativeTTL time.Duration
-	// LookupTimeout 约束一次回源（L2 + PG）的总时长。
+	// LookupTimeout bounds the total duration of one lookup (L2 + PG).
 	LookupTimeout time.Duration
 	Metrics       *observability.Metrics
 	Logger        *slog.Logger
 	Now           func() time.Time
 }
 
-// Authenticator 按 L1（进程内 LRU）→ L2（SharedCache）→ Source 的顺序查找授权快照。
+// Authenticator looks up authorization snapshots in order: L1 (in-process LRU) → L2 (SharedCache) → Source.
 type Authenticator struct {
 	src  Source
-	l2   SharedCache // 可以为 nil：只用 L1 + Source
+	l2   SharedCache // may be nil: L1 + Source only
 	pos  *expirable.LRU[string, *Principal]
 	neg  *expirable.LRU[string, struct{}]
 	sf   singleflight.Group
@@ -75,7 +75,7 @@ func New(src Source, l2 SharedCache, opts Options) *Authenticator {
 
 var errNotFound = errors.New("api key not found")
 
-// Authenticate 解析 Authorization 头并返回授权快照。返回的错误总是 *Error。
+// Authenticate parses the Authorization header and returns the authorization snapshot. The returned error is always an *Error.
 func (a *Authenticator) Authenticate(ctx context.Context, authorization string) (*Principal, *Error) {
 	raw, ok := strings.CutPrefix(authorization, "Bearer ")
 	if !ok || strings.TrimSpace(raw) == "" {
@@ -97,8 +97,8 @@ func (a *Authenticator) Authenticate(ctx context.Context, authorization string) 
 	}
 	a.m.AuthCacheLookups.WithLabelValues("l1", "miss").Inc()
 
-	// singleflight：热门 key 的 L1 同时过期时，并发请求只回源一次。
-	// 回源使用脱离请求的 context：第一个请求的客户端断开不应该让其他等待者一起失败。
+	// singleflight: when a hot key's L1 entry expires, concurrent requests hit the source only once.
+	// The lookup uses a context detached from the request: the first client disconnecting must not fail the other waiters.
 	v, err, _ := a.sf.Do(h, func() (any, error) {
 		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.opts.LookupTimeout)
 		defer cancel()
@@ -117,7 +117,7 @@ func (a *Authenticator) Authenticate(ctx context.Context, authorization string) 
 	return p, p.check(a.opts.Now())
 }
 
-// load 依次查 L2 和 Source，并回填 L2。L2 出错时直接回源：认证的权威数据在 PG，不存在 fail-open 的问题。
+// load checks L2 then Source, and backfills L2. On an L2 error it goes straight to the source: PG is authoritative, so there is no fail-open risk.
 func (a *Authenticator) load(ctx context.Context, h string, hash []byte) (*Principal, error) {
 	if a.l2 != nil {
 		p, negative, err := a.l2.Get(ctx, h)
@@ -161,7 +161,7 @@ func (a *Authenticator) setL2(ctx context.Context, h string, p *Principal, ttl t
 	}
 }
 
-// Middleware 对请求做认证，把 Principal 放进 context，并把租户信息写入日志字段。
+// Middleware authenticates the request, stores the Principal in the context and adds tenant info to the log fields.
 func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, aerr := a.Authenticate(r.Context(), r.Header.Get("Authorization"))
@@ -181,7 +181,7 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// Apply 删除本实例 L1 中受影响的条目。
+// Apply removes the affected entries from this instance's L1.
 func (a *Authenticator) Apply(inv Invalidation) {
 	for _, h := range inv.Hashes {
 		a.pos.Remove(h)
@@ -197,14 +197,14 @@ func (a *Authenticator) Apply(inv Invalidation) {
 	}
 }
 
-// Flush 清空本实例的 L1。
+// Flush clears this instance's L1.
 func (a *Authenticator) Flush() {
 	a.pos.Purge()
 	a.neg.Purge()
 }
 
-// Run 订阅失效消息，直到 ctx 结束；订阅出错时退避重试。
-// 首次订阅之后的每一次“重新订阅”都意味着曾经断线、可能丢了消息，因此清空整个 L1。
+// Run subscribes to invalidation messages until ctx is done, retrying with backoff on subscription errors.
+// Every "resubscription" after the first means the connection dropped and messages may have been lost, so the whole L1 is flushed.
 func (a *Authenticator) Run(ctx context.Context) {
 	if a.l2 == nil {
 		return

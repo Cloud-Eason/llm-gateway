@@ -1,5 +1,5 @@
 global:
-  scrape_interval: 5s       # 压测时需要较细的粒度；生产环境一般 15s~30s
+  scrape_interval: 5s       # load tests need fine granularity; production typically uses 15s~30s
   evaluation_interval: 5s
 
 rule_files:
@@ -7,10 +7,10 @@ rule_files:
 
 scrape_configs:
   - job_name: gateway
-    # 多实例（docker compose --scale gateway=3）时 DNS 返回所有副本，每个实例单独抓取。
+    # With multiple instances (docker compose --scale gateway=3) DNS returns every replica, and each instance is scraped separately.
     dns_sd_configs:
       - names: [gateway]
         type: A
         port: 8080
-        refresh_interval: 5s   # 默认 30s：网关比 Prometheus 晚启动或扩缩容时，最多 30s 才被发现
+        refresh_interval: 5s   # default is 30s: when the gateway starts after Prometheus or scales, discovery could take up to 30s
     metrics_path: /metrics

@@ -35,7 +35,7 @@ var env *testinfra.Env
 
 func TestMain(m *testing.M) { os.Exit(testinfra.Main(m, &env)) }
 
-// upstreamResp 构造一个上游的完整响应（Raw 与解析后的字段一致）。
+// upstreamResp builds a complete upstream response (Raw consistent with the parsed fields).
 func upstreamResp(content, finish, fingerprint string) *openai.ChatCompletionResponse {
 	r := &openai.ChatCompletionResponse{ID: "up-1", Object: "chat.completion", Created: 1, Model: "up-model", SystemFingerprint: fingerprint,
 		Choices: []openai.Choice{{Message: openai.Message{Role: "assistant", Content: json.RawMessage(`"` + content + `"`)}, FinishReason: finish}},
@@ -118,8 +118,8 @@ func (f *cacheFixture) do(body string, header ...string) *httptest.ResponseRecor
 	return rec
 }
 
-// waitKeys 等待异步写入完成：缓存实例中出现至少 n 个指定类型的 key（"cache:" 精确条目，"sc:" 语义文档）。
-// 不能用“重复发请求直到命中”来等待：写入完成前的探测请求本身会未命中并写入新条目，改变被测的状态。
+// waitKeys waits for async writes to finish: at least n keys of the given kind appear in the cache instance ("cache:" exact entries, "sc:" semantic documents).
+// We can't wait by "resending until it hits": a probe request sent before the write completes would itself miss and write a new entry, changing the state under test.
 func (f *cacheFixture) waitKeys(kind string, n int) {
 	f.t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -176,7 +176,7 @@ func TestExactCacheUnary(t *testing.T) {
 		t.Fatalf("saved cost = %v", got)
 	}
 
-	// bypass：不读也不写；temperature 未设置：不使用缓存
+	// bypass: neither read nor write; temperature unset: cache not used
 	if rec := f.do(zeroBody, cache.HeaderCache, "bypass"); rec.Header().Get(cache.HeaderCache) != "BYPASS" {
 		t.Fatalf("bypass header: %v", rec.Header())
 	}
@@ -197,7 +197,7 @@ func TestNotCached(t *testing.T) {
 		t.Fatal("content_filter responses must not be cached")
 	}
 
-	// fallback 的响应不缓存
+	// fallback responses are not cached
 	var bcalls atomic.Int64
 	down := &providertest.Fake{ProviderName: "primary", ChatFunc: func(context.Context, *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error) {
 		return nil, &provider.UpstreamError{Provider: "primary", Kind: provider.KindTimeout}
@@ -230,7 +230,7 @@ func TestVersionMismatchIsAMiss(t *testing.T) {
 		t.Fatal("no hit before the upgrade")
 	}
 
-	// 上游升级：另一个请求观测到新版本后，旧条目不再命中
+	// upstream upgrade: once another request observes the new version, old entries no longer hit
 	fp.Store("fp2")
 	f.do(`{"model":"test-model","temperature":0,"messages":[{"role":"user","content":"other"}]}`)
 	if rec := f.do(zeroBody); rec.Header().Get(cache.HeaderCache) != "MISS" {
@@ -301,7 +301,7 @@ func TestSingleflightCoalescesConcurrentMisses(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			body := zeroBody
-			if i == 5 { // 一个流式请求等待非流式 leader 完成后回放
+			if i == 5 { // a streaming request waits for the non-streaming leader to finish, then replays
 				body = strings.Replace(zeroBody, `"temperature":0`, `"temperature":0,"stream":true`, 1)
 			}
 			time.Sleep(time.Duration(i) * 20 * time.Millisecond)
@@ -347,7 +347,7 @@ func TestLeaderDisconnectDoesNotFailWaiters(t *testing.T) {
 	followerDone := make(chan *httptest.ResponseRecorder)
 	go func() { followerDone <- f.do(zeroBody) }()
 	time.Sleep(50 * time.Millisecond)
-	cancel() // leader 的客户端断开
+	cancel() // the leader's client disconnects
 
 	<-leaderDone
 	rec := <-followerDone
@@ -356,7 +356,7 @@ func TestLeaderDisconnectDoesNotFailWaiters(t *testing.T) {
 	}
 }
 
-// fakeEmbedder 把文本映射为固定向量：同一组的改写得到几乎相同的向量。
+// fakeEmbedder maps text to fixed vectors: paraphrases in the same group get nearly identical vectors.
 type fakeEmbedder struct {
 	vecs  map[string][]float32
 	delay time.Duration
@@ -378,8 +378,8 @@ func (e *fakeEmbedder) Embed(ctx context.Context, text string) ([]float32, error
 func TestSemanticCache(t *testing.T) {
 	emb := &fakeEmbedder{vecs: map[string][]float32{
 		"北京到上海多远":  {1, 0, 0, 0},
-		"上海离北京有多远": {0.99, 0.14, 0, 0}, // 余弦相似度约 0.99
-		"北京到广州多远":  {0.7, 0.7, 0, 0},   // 约 0.71，低于阈值
+		"上海离北京有多远": {0.99, 0.14, 0, 0}, // cosine similarity ≈ 0.99
+		"北京到广州多远":  {0.7, 0.7, 0, 0},   // ≈ 0.71, below the threshold
 	}}
 	var calls atomic.Int64
 	f := newCacheFixture(t, fixtureOpts{primary: countingUnary(&calls, func() *openai.ChatCompletionResponse { return upstreamResp("about 1200 km", "stop", "") }, 0),
@@ -403,7 +403,7 @@ func TestSemanticCache(t *testing.T) {
 		t.Fatalf("similarity series (hit, miss) = %d", n)
 	}
 
-	// 另一个租户、以及 embedding 超时：都不命中
+	// a different tenant, and an embedding timeout: neither hits
 	g := newCacheFixture(t, fixtureOpts{primary: countingUnary(&calls, func() *openai.ChatCompletionResponse { return upstreamResp("x", "stop", "") }, 0),
 		embedder: &fakeEmbedder{vecs: emb.vecs, delay: 300 * time.Millisecond}, semantic: cache.SemanticOn, tenant: "t2"})
 	if rec := g.do(q("上海离北京有多远")); rec.Header().Get(cache.HeaderCache) != "MISS" {

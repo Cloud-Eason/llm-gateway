@@ -10,11 +10,11 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/store"
 )
 
-// AllModels 出现在 allowed_models 中表示当前和将来的全部模型别名。
+// AllModels in allowed_models means all model aliases, current and future.
 const AllModels = "*"
 
-// Principal 是一个 key 的“授权快照”：认证缓存里存的就是它（JSON 序列化后放进 Redis）。
-// 状态字段原样保存，校验在取出快照之后进行，这样禁用、过期、租户停用能返回准确的错误码。
+// Principal is a key's "authorization snapshot": it is what the auth cache stores (JSON-serialized into Redis).
+// Status fields are stored as-is and checked after the snapshot is fetched, so disabled, expired and tenant-deactivated keys get accurate error codes.
 type Principal struct {
 	KeyID             string   `json:"key_id"`
 	KeyPrefix         string   `json:"key_prefix"`
@@ -27,7 +27,7 @@ type Principal struct {
 	MonthlyTokenLimit *int64   `json:"monthly_token_limit,omitempty"`
 	KeyStatus         string   `json:"key_status"`
 	TenantStatus      string   `json:"tenant_status"`
-	// SemanticCache 是所属租户的语义缓存开关（DESIGN.md §16.9）。
+	// SemanticCache is the owning tenant's semantic-cache switch (DESIGN.md §16.9).
 	SemanticCache bool       `json:"semantic_cache,omitempty"`
 	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 }
@@ -50,12 +50,12 @@ func principalFromRecord(ka *store.KeyAuth) *Principal {
 	}
 }
 
-// CanUse 判断 key 是否有权使用某个模型别名。
+// CanUse reports whether the key may use a given model alias.
 func (p *Principal) CanUse(alias string) bool {
 	return slices.Contains(p.AllowedModels, AllModels) || slices.Contains(p.AllowedModels, alias)
 }
 
-// check 校验快照中的状态。过期时间在每次请求时用当前时间判断，不受缓存 TTL 影响。
+// check validates the status in the snapshot. Expiry is evaluated against the current time on every request, independent of the cache TTL.
 func (p *Principal) check(now time.Time) *Error {
 	switch {
 	case p.TenantStatus != store.StatusActive:
@@ -68,7 +68,7 @@ func (p *Principal) check(now time.Time) *Error {
 	return nil
 }
 
-// Error 是认证失败的原因。Result 用作指标标签。
+// Error is the reason authentication failed. Result is used as a metric label.
 type Error struct {
 	Status  int
 	Code    string
@@ -86,8 +86,8 @@ func (e *Error) HTTPError() *openai.HTTPError {
 	return openai.NewHTTPError(e.Status, typ, e.Code, e.Message)
 }
 
-// 区分禁用、过期、租户停用是安全的：key 是 256 位随机串无法枚举，
-// 能看到具体原因的人本来就持有这个 key（DESIGN.md §10.4）。
+// Distinguishing disabled, expired and tenant-deactivated is safe: keys are 256-bit random strings that cannot be enumerated,
+// and anyone who sees the specific reason already holds the key (DESIGN.md §10.4).
 var (
 	ErrMissingKey     = &Error{http.StatusUnauthorized, "missing_api_key", "Missing API key. Send it as 'Authorization: Bearer sk-gw-...'", "missing"}
 	ErrInvalidKey     = &Error{http.StatusUnauthorized, "invalid_api_key", "Invalid API key", "invalid"}
@@ -99,12 +99,12 @@ var (
 
 type principalKey struct{}
 
-// WithPrincipal 把认证结果放进 context。
+// WithPrincipal stores the authentication result in the context.
 func WithPrincipal(ctx context.Context, p *Principal) context.Context {
 	return context.WithValue(ctx, principalKey{}, p)
 }
 
-// PrincipalFrom 取出认证结果；未经认证的请求返回 nil。
+// PrincipalFrom returns the authentication result; nil for unauthenticated requests.
 func PrincipalFrom(ctx context.Context) *Principal {
 	p, _ := ctx.Value(principalKey{}).(*Principal)
 	return p

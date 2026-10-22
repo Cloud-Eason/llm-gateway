@@ -1,12 +1,12 @@
-// Package openai 定义与 OpenAI Chat Completions API 兼容的请求/响应类型。
+// Package openai defines request/response types compatible with the OpenAI Chat Completions API.
 //
-// 设计要点：
-//   - 请求侧：网关只"理解"自己需要的字段（model、messages、stream、max_tokens 等），
-//     其余字段（tools、response_format、logprobs……）放进 Extra 原样透传，
-//     这样上游新增参数时网关不需要改代码。
-//   - 响应侧：保留上游原始字节 Raw，写回客户端时直接使用；解析出的结构化字段
-//     只用于网关自身（用量统计、TTFT、缓存），不会丢失 provider 特有字段
-//     （例如 DeepSeek 的 reasoning_content）。
+// Design notes:
+//   - Request side: the gateway only "understands" the fields it needs (model, messages, stream, max_tokens, etc.);
+//     all other fields (tools, response_format, logprobs, ...) go into Extra and pass through unchanged,
+//     so new upstream parameters require no gateway code changes.
+//   - Response side: the raw upstream bytes are kept in Raw and written back to the client as-is; the parsed
+//     fields are only for the gateway itself (usage accounting, TTFT, caching), so provider-specific fields
+//     (e.g. DeepSeek's reasoning_content) are never lost.
 package openai
 
 import (
@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-// Message 是一条对话消息。Content 可能是字符串、内容分片数组或 null，因此保留原始 JSON。
+// Message is a chat message. Content may be a string, an array of content parts, or null, so the raw JSON is kept.
 type Message struct {
 	Role       string          `json:"role"`
 	Content    json.RawMessage `json:"content,omitempty"`
@@ -23,7 +23,7 @@ type Message struct {
 	ToolCalls  json.RawMessage `json:"tool_calls,omitempty"`
 	ToolCallID string          `json:"tool_call_id,omitempty"`
 
-	// Extra 保存网关不认识的字段，序列化时原样写回。
+	// Extra holds fields the gateway does not recognize; they are written back unchanged on serialization.
 	Extra map[string]json.RawMessage `json:"-"`
 }
 
@@ -47,8 +47,8 @@ func (m Message) MarshalJSON() ([]byte, error) {
 	return marshalWithExtra(alias(m), m.Extra)
 }
 
-// Text 返回消息中的纯文本部分（字符串 content 或 type=text 的分片拼接）。
-// 后续阶段用于 token 估算、缓存 key 规范化和语义缓存 embedding。
+// Text returns the plain-text part of the message (a string content, or the concatenation of type=text parts).
+// Used for token estimation, cache key normalization and semantic-cache embeddings.
 func (m Message) Text() string {
 	if len(m.Content) == 0 || string(m.Content) == "null" {
 		return ""
@@ -73,13 +73,13 @@ func (m Message) Text() string {
 	return ""
 }
 
-// StreamOptions 对应 OpenAI 的 stream_options。
+// StreamOptions corresponds to OpenAI's stream_options.
 type StreamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
 
-// ChatCompletionRequest 是 POST /v1/chat/completions 的请求体。
-// 指针类型用于区分"未设置"和"零值"（temperature=0 是有意义的，后续精确缓存依赖它）。
+// ChatCompletionRequest is the request body of POST /v1/chat/completions.
+// Pointer types distinguish "unset" from "zero value" (temperature=0 is meaningful; the exact cache depends on it).
 type ChatCompletionRequest struct {
 	Model               string         `json:"model"`
 	Messages            []Message      `json:"messages"`
@@ -91,7 +91,7 @@ type ChatCompletionRequest struct {
 	TopP                *float64       `json:"top_p,omitempty"`
 	User                string         `json:"user,omitempty"`
 
-	// Extra 保存网关不认识的字段（tools、response_format 等），原样透传给上游。
+	// Extra holds fields the gateway does not recognize (tools, response_format, etc.), passed through to the upstream unchanged.
 	Extra map[string]json.RawMessage `json:"-"`
 }
 
@@ -115,20 +115,20 @@ func (r ChatCompletionRequest) MarshalJSON() ([]byte, error) {
 	return marshalWithExtra(alias(r), r.Extra)
 }
 
-// WithModel 返回一个浅拷贝，只替换 model（逻辑别名 -> 上游真实模型名）。
-// messages 与 Extra 共享底层数据，调用方必须把它们当作只读。
+// WithModel returns a shallow copy with only model replaced (logical alias -> actual upstream model name).
+// messages and Extra share underlying data; callers must treat them as read-only.
 func (r *ChatCompletionRequest) WithModel(model string) *ChatCompletionRequest {
 	c := *r
 	c.Model = model
 	return &c
 }
 
-// ReservedParams 是不允许通过默认参数注入的字段：它们由网关或客户端协议决定。
+// ReservedParams are fields that cannot be injected via default params: they are determined by the gateway or the client protocol.
 var ReservedParams = map[string]bool{"model": true, "messages": true, "stream": true, "stream_options": true}
 
-// WithDefaults 返回补上默认参数的副本：只补请求中没有出现的顶层字段，客户端显式传入的值不被覆盖。
-// 对网关不认识的字段（如 DeepSeek 的 thinking），显式传入的 null 也算“出现过”；
-// 已知的指针字段（如 temperature）传 null 与不传无法区分，按未传处理。
+// WithDefaults returns a copy with default params filled in: only top-level fields absent from the request are added; values the client sent explicitly are never overwritten.
+// For fields the gateway does not recognize (e.g. DeepSeek's thinking), an explicit null also counts as "present";
+// for known pointer fields (e.g. temperature), sending null is indistinguishable from omitting it and is treated as absent.
 func (r *ChatCompletionRequest) WithDefaults(defaults map[string]json.RawMessage) (*ChatCompletionRequest, error) {
 	if len(defaults) == 0 {
 		return r, nil
@@ -161,8 +161,8 @@ func (r *ChatCompletionRequest) WithDefaults(defaults map[string]json.RawMessage
 	return &out, nil
 }
 
-// WithoutParams 返回删掉指定未知字段（Extra）后的副本，用于 targets[].drop_params。
-// 只作用于网关不认识的字段：已知字段（temperature 等）是 OpenAI 协议的一部分，各家都支持。
+// WithoutParams returns a copy with the given unknown fields (Extra) removed; used by targets[].drop_params.
+// It only affects fields the gateway does not recognize: known fields (temperature, etc.) are part of the OpenAI protocol and supported by every vendor.
 func (r *ChatCompletionRequest) WithoutParams(names []string) *ChatCompletionRequest {
 	drop := false
 	for _, n := range names {
@@ -185,25 +185,25 @@ func (r *ChatCompletionRequest) WithoutParams(names []string) *ChatCompletionReq
 	return &c
 }
 
-// Usage 是上游返回的 token 用量。
+// Usage is the token usage returned by the upstream.
 type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
 
-	// 上游 prompt 缓存命中的输入 token：DeepSeek 用 prompt_cache_hit_tokens，OpenAI 用 prompt_tokens_details.cached_tokens。
+	// Input tokens that hit the upstream prompt cache: DeepSeek uses prompt_cache_hit_tokens, OpenAI uses prompt_tokens_details.cached_tokens.
 	PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens,omitempty"`
 	PromptCacheMissTokens int `json:"prompt_cache_miss_tokens,omitempty"`
 	PromptTokensDetails   *struct {
 		CachedTokens int `json:"cached_tokens"`
 	} `json:"prompt_tokens_details,omitempty"`
-	// 推理 token 是 completion_tokens 的一部分（明细），按输出计价。
+	// Reasoning tokens are part of completion_tokens (a breakdown) and are billed as output.
 	CompletionTokensDetails *struct {
 		ReasoningTokens int `json:"reasoning_tokens"`
 	} `json:"completion_tokens_details,omitempty"`
 }
 
-// CachedPromptTokens 返回命中上游 prompt 缓存的输入 token 数；上游没有返回明细时为 0。
+// CachedPromptTokens returns the number of input tokens that hit the upstream prompt cache; 0 when the upstream returns no breakdown.
 func (u *Usage) CachedPromptTokens() int {
 	switch {
 	case u == nil:
@@ -216,14 +216,14 @@ func (u *Usage) CachedPromptTokens() int {
 	return 0
 }
 
-// Choice 是非流式响应中的一个候选。
+// Choice is one choice in a non-streaming response.
 type Choice struct {
 	Index        int     `json:"index"`
 	Message      Message `json:"message"`
 	FinishReason string  `json:"finish_reason"`
 }
 
-// ChatCompletionResponse 是非流式响应。
+// ChatCompletionResponse is a non-streaming response.
 type ChatCompletionResponse struct {
 	ID                string   `json:"id"`
 	Object            string   `json:"object"`
@@ -233,11 +233,11 @@ type ChatCompletionResponse struct {
 	Usage             *Usage   `json:"usage,omitempty"`
 	SystemFingerprint string   `json:"system_fingerprint,omitempty"`
 
-	// Raw 是上游返回的原始 JSON，网关写回客户端时使用它。
+	// Raw is the raw JSON returned by the upstream; the gateway writes it back to the client.
 	Raw json.RawMessage `json:"-"`
 }
 
-// EnsureRaw 在 Raw 为空时（例如 mock 构造的响应）用结构化字段生成它。
+// EnsureRaw builds Raw from the structured fields when it is empty (e.g. responses constructed by the mock).
 func (c *ChatCompletionResponse) EnsureRaw() error {
 	if len(c.Raw) > 0 {
 		return nil
@@ -250,7 +250,7 @@ func (c *ChatCompletionResponse) EnsureRaw() error {
 	return nil
 }
 
-// Delta 是流式 chunk 中的增量内容。
+// Delta is the incremental content in a streaming chunk.
 type Delta struct {
 	Role             string          `json:"role,omitempty"`
 	Content          string          `json:"content,omitempty"`
@@ -258,15 +258,15 @@ type Delta struct {
 	ToolCalls        json.RawMessage `json:"tool_calls,omitempty"`
 }
 
-// ChunkChoice 是流式 chunk 中的一个候选。
+// ChunkChoice is one choice in a streaming chunk.
 type ChunkChoice struct {
 	Index        int     `json:"index"`
 	Delta        Delta   `json:"delta"`
 	FinishReason *string `json:"finish_reason"`
 }
 
-// ChatCompletionChunk 是 SSE 流中的一个事件。
-// 开启 include_usage 后，最后一个 chunk 的 choices 为空数组、usage 有值。
+// ChatCompletionChunk is one event in the SSE stream.
+// With include_usage enabled, the last chunk has an empty choices array and a non-null usage.
 type ChatCompletionChunk struct {
 	ID                string        `json:"id"`
 	Object            string        `json:"object"`
@@ -276,11 +276,11 @@ type ChatCompletionChunk struct {
 	Choices           []ChunkChoice `json:"choices"`
 	Usage             *Usage        `json:"usage,omitempty"`
 
-	// Raw 是该事件 data 字段的原始 JSON。
+	// Raw is the raw JSON of the event's data field.
 	Raw json.RawMessage `json:"-"`
 }
 
-// EnsureRaw 在 Raw 为空时用结构化字段生成它。
+// EnsureRaw builds Raw from the structured fields when it is empty.
 func (c *ChatCompletionChunk) EnsureRaw() error {
 	if len(c.Raw) > 0 {
 		return nil
@@ -293,12 +293,12 @@ func (c *ChatCompletionChunk) EnsureRaw() error {
 	return nil
 }
 
-// IsUsageOnly 表示这是 include_usage 产生的、只携带用量的尾部 chunk。
+// IsUsageOnly reports whether this is the trailing usage-only chunk produced by include_usage.
 func (c *ChatCompletionChunk) IsUsageOnly() bool {
 	return len(c.Choices) == 0 && c.Usage != nil
 }
 
-// Model / ModelList 对应 GET /v1/models。
+// Model / ModelList correspond to GET /v1/models.
 type Model struct {
 	ID      string `json:"id"`
 	Object  string `json:"object"`
@@ -311,7 +311,7 @@ type ModelList struct {
 	Data   []Model `json:"data"`
 }
 
-// ---- 未知字段透传的辅助函数 ----
+// ---- helpers for passing unknown fields through ----
 
 var (
 	messageKeys     = jsonFieldNames(reflect.TypeOf(Message{}))
@@ -346,7 +346,7 @@ func extractExtra(data []byte, known map[string]struct{}) (map[string]json.RawMe
 	return all, nil
 }
 
-// marshalWithExtra 先序列化已知字段，再合并 Extra。已知字段优先（例如被改写过的 model）。
+// marshalWithExtra serializes the known fields first, then merges Extra. Known fields take precedence (e.g. a rewritten model).
 func marshalWithExtra(v any, extra map[string]json.RawMessage) ([]byte, error) {
 	b, err := json.Marshal(v)
 	if err != nil || len(extra) == 0 {

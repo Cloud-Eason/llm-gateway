@@ -17,32 +17,32 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 )
 
-// ChatHandler 处理 POST /v1/chat/completions。
+// ChatHandler handles POST /v1/chat/completions.
 //
-// 请求链路（Phase 1）：解析 → 解析模型别名 → 选择目标 → 调用上游 → 透传响应。
-// 后续阶段会在"选择目标"前插入认证、限流、缓存，在"调用上游"处包上熔断/重试/fallback。
+// Request path (Phase 1): parse → resolve model alias → select target → call upstream → pass the response through.
+// Later phases insert auth, rate limiting, and caching before "select target", and wrap "call upstream" with circuit breaking/retries/fallback.
 type ChatHandler struct {
 	opts Options
 }
 
-// result 是一次上游调用的最终结果，用于上报指标。
+// result is the final outcome of an upstream call, used for metrics.
 type result struct {
 	status   int
 	usage    *openai.Usage
 	ttft     time.Duration
-	stage    router.Stage // 对账用：请求进行到了哪一步
-	chunks   int          // 已转发给客户端的 chunk 数
-	provider string       // 最后尝试的 provider（指标用）
+	stage    router.Stage // for settlement: how far the request got
+	chunks   int          // number of chunks forwarded to the client
+	provider string       // provider of the last attempt (for metrics)
 
-	firstContent time.Duration // 第一个正文 chunk（content / tool_calls）写出的时间
+	firstContent time.Duration // time the first content chunk (content / tool_calls) was written
 	timing       timing
-	// coalesced 表示结果来自另一个进行中的相同请求（singleflight），sharedResp 是那个结果。
+	// coalesced means the result came from an identical in-flight request (singleflight); sharedResp is that result.
 	coalesced  bool
 	sharedResp *openai.ChatCompletionResponse
-	report     *router.Report // 流式：编排报告（判断是否由首选目标服务）
+	report     *router.Report // streaming: executor report (whether the primary target served it)
 }
 
-// timing 是耗时拆分（DESIGN.md §15.2），来自编排器的 Report，流式的上游耗时在流结束时补上。
+// timing is the latency breakdown (DESIGN.md §15.2), taken from the executor's Report; for streaming, upstream time is filled in when the stream ends.
 type timing struct {
 	upstream, queueWait, backoffWait time.Duration
 	recovered                        string
@@ -92,14 +92,14 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.Status = e.Status
 		return
 	}
-	// 响应缓存（DESIGN.md §16）：命中时只扣 RPM，直接回放，不经过 TPM 预扣与编排器。
+	// Response cache (DESIGN.md §16): a hit only charges RPM and is replayed directly, bypassing the TPM reservation and the executor.
 	cc := h.lookupCache(r, w, req, route, principal)
 	if cc != nil && cc.hit != nil {
 		h.serveHit(w, r, req, principal, cc, start, &rec)
 		return
 	}
 
-	// 用户侧限流：RPM + TPM 预扣 + 配额检查，全过或全不过（DESIGN.md §11.1）。
+	// User-side rate limiting: RPM + TPM reservation + quota check, all or nothing (DESIGN.md §11.1).
 	promptEst := int64(h.opts.Estimator.Prompt(req.Messages))
 	defaultMax := h.opts.DefaultMaxTokens
 	if route.DefaultMaxTokens > 0 {
@@ -115,11 +115,11 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.Status = e.Status
 		return
 	}
-	// 从这里开始，所有返回路径都要对账；res 在下面的上游调用中被填充。
+	// From here on, every return path must settle; res is filled in by the upstream call below.
 	var res result
 	defer func() { settler.Settle(actualUsage(res, promptEst, reserved)) }()
 
-	// 能力匹配、熔断、选 key、上游名额、重试、fallback 都在编排器里（DESIGN.md §14）。
+	// Capability matching, circuit breaking, key selection, upstream slots, retries, and fallback all live in the executor (DESIGN.md §14).
 	call := router.Call{Route: route, Request: req, PromptEstimate: promptEst, Reserved: reserved}
 	log := observability.LoggerFrom(r.Context()).With(slog.String("model", req.Model), slog.Bool("stream", req.Stream))
 	if req.Stream {
@@ -129,7 +129,7 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		res = h.serveUnary(w, r, log, call, start, cc)
 	}
 	if res.coalesced {
-		// 由进行中的相同请求服务：没有花上游 token（对账为 0，§16.8），按命中统计节省。
+		// Served by an identical in-flight request: no upstream tokens spent (settles to 0, §16.8); savings are recorded as for a hit.
 		rec.CacheHit = "coalesced"
 		h.opts.Metrics.CacheCoalesced.WithLabelValues(route.Alias).Inc()
 		h.recordSaved(route.Alias, cc.primary, res.sharedResp)
@@ -147,8 +147,8 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeRouting 写出路由响应头：最终服务的目标、是否 fallback；每次尝试的记录默认只进访问日志，
-// 开启 server.expose_attempts_header 后才写进响应头（它暴露上游拓扑与 key 编号）。
+// writeRouting writes the routing response headers: the target that ultimately served the request and whether it was a fallback; the per-attempt record goes only to the access log by default,
+// and is written to a response header only with server.expose_attempts_header enabled (it exposes upstream topology and key ids).
 func (h *ChatHandler) writeRouting(w http.ResponseWriter, r *http.Request, rep *router.Report) {
 	if info := observability.RequestInfoFrom(r.Context()); info != nil && len(rep.Attempts) > 0 {
 		info.Attempts, info.Fallback = rep.AttemptsHeader(), rep.Fallback
@@ -167,8 +167,8 @@ func (h *ChatHandler) writeRouting(w http.ResponseWriter, r *http.Request, rep *
 }
 
 func (h *ChatHandler) decode(w http.ResponseWriter, r *http.Request) (*openai.ChatCompletionRequest, *openai.HTTPError) {
-	// 只给"读请求体"这一步设读超时，读完立即清除。不用 http.Server.ReadTimeout，
-	// 因为它是连接级的，可能波及请求处理期间（长时间流式响应）对客户端断开的检测。
+	// Set a read deadline only for "reading the request body", cleared right after. Not http.Server.ReadTimeout,
+	// because that is connection-level and may interfere with detecting client disconnects during request handling (long streaming responses).
 	if h.opts.BodyReadTimeout > 0 {
 		rc := http.NewResponseController(w)
 		if err := rc.SetReadDeadline(time.Now().Add(h.opts.BodyReadTimeout)); err == nil {
@@ -235,7 +235,7 @@ func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *sl
 		return res
 	}
 	log = log.With(slog.String("provider", rep.Served.Provider), slog.String("upstream_model", rep.Served.Model))
-	sse := newSSEWriter(w, h.opts.StreamWriteTimeout) // 复用其写超时管理
+	sse := newSSEWriter(w, h.opts.StreamWriteTimeout) // reuse its write-deadline management
 	defer sse.close()
 	if h.opts.StreamWriteTimeout > 0 {
 		if err := sse.rc.SetWriteDeadline(time.Now().Add(h.opts.StreamWriteTimeout)); err == nil {
@@ -244,7 +244,7 @@ func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *sl
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	// 上游已经产生了 token，即使写给客户端失败也要计入用量。
+	// Upstream has already produced tokens; count the usage even if writing to the client fails.
 	res.status, res.usage, res.stage = http.StatusOK, resp.Usage, router.StageComplete
 	if _, err := w.Write(resp.Raw); err != nil {
 		log.Info("failed to write response to client", slog.Any("err", err))
@@ -255,13 +255,13 @@ func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *sl
 	return res
 }
 
-// serveStream 转发流式响应。编排器在拿到首个 chunk（提交点）时才返回：在此之前的失败
-// 已经在编排器里重试或 fallback 过，这里只会收到最终错误，仍然可以返回正常的 HTTP 错误。
+// serveStream forwards a streaming response. The executor returns only once it has the first chunk (commit point): failures before that
+// were already retried or fell back inside the executor, so here we only see the final error and can still return a normal HTTP error.
 func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *slog.Logger, call router.Call,
 	wantUsage bool, start time.Time, cc *cacheCtx) (res result) {
 
-	// singleflight（DESIGN.md §16.8）：有进行中的相同请求时等待它完成后回放（最多等首选目标的 TTFT 超时）；
-	// 没有时自己成为 leader，边转发边拼装，结束时把结果分发给等待者并写缓存。
+	// singleflight (DESIGN.md §16.8): if an identical request is in flight, wait for it to finish and replay (waiting at most the primary target's TTFT timeout);
+	// otherwise become the leader, assemble while forwarding, and at the end hand the result to waiters and write the cache.
 	var asm *cache.Assembler
 	if cc != nil {
 		g := h.opts.Cache.Group()
@@ -281,14 +281,14 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 				res.status = statusClientClosed
 				return res
 			}
-			// 等待超时或 leader 的结果不可复用：自己调用上游（不再登记为 leader）。
+			// Wait timed out or the leader's result isn't reusable: call upstream ourselves (without registering as leader again).
 		} else {
 			asm = cache.NewAssembler()
 			var published cache.Outcome
 			defer func() { g.Publish(f, published) }()
 			defer func() {
 				if res.status != http.StatusOK || res.stage != router.StageComplete {
-					return // 错误、不完整的流不缓存、不分发（§16.6）
+					return // errors and incomplete streams are neither cached nor shared (§16.6)
 				}
 				resp, err := asm.Response()
 				if err == nil {
@@ -306,16 +306,16 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 		res.status, res.stage = h.fail(w, r, log, err), rep.Stage
 		return res
 	}
-	// 上游名额在整个流结束时才归还，并按实际用量对账；成功那次尝试的上游耗时在这里补上。
+	// The upstream slot is returned only when the whole stream ends, and settlement uses actual usage; the successful attempt's upstream time is filled in here.
 	defer func() {
 		sess.Close(actualUsage(res, call.PromptEstimate, call.Reserved))
 		res.timing.upstream += time.Since(sess.Started)
 	}()
 	log = log.With(slog.String("provider", rep.Served.Provider), slog.String("upstream_model", rep.Served.Model))
 
-	// 空闲计时器只覆盖"等待上游下一个 chunk"的时间：每次 Recv 前启动、返回后立即停表，
-	// 写客户端的耗时由 StreamWriteTimeout 单独约束，慢客户端不会被误判为上游卡住。
-	// 注意上游的 SSE 注释（": keep-alive"）在 Recv 内部被跳过，不会重置计时器。
+	// The idle timer covers only the time "waiting for upstream's next chunk": started before each Recv and stopped right after it returns.
+	// Time spent writing to the client is bounded separately by StreamWriteTimeout, so a slow client isn't mistaken for a stalled upstream.
+	// Note that upstream SSE comments (": keep-alive") are skipped inside Recv and don't reset the timer.
 	idle := rep.Served.Timeouts.Idle
 	var idleTimer *time.Timer
 	defer func() {
@@ -337,8 +337,8 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 		if asm != nil {
 			asm.Add(chunk)
 		}
-		// 网关为了计量总是向上游要 usage；客户端没要就不转发，
-		// 避免老版本 SDK 访问 choices[0] 时因空数组崩溃。
+		// The gateway always asks upstream for usage for metering; if the client didn't ask, don't forward it,
+		// so older SDKs don't crash on an empty choices array when accessing choices[0].
 		if !chunk.IsUsageOnly() || wantUsage {
 			if err := sse.writeData(chunk.Raw); err != nil {
 				log.Info("failed to write chunk, client likely gone", slog.Int("chunks_sent", res.chunks), slog.Any("err", err))
@@ -360,7 +360,7 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 		}
 		chunk, err = sess.Recv()
 		if idleTimer != nil && !idleTimer.Stop() && err == nil {
-			// 计时器已经触发（chunk 恰好卡在超时边界到达）：上游 context 已被取消，统一按空闲超时处理。
+			// The timer has already fired (the chunk arrived right at the timeout boundary): the upstream context is already cancelled, so treat it uniformly as an idle timeout.
 			chunk, err = nil, context.Cause(sess.Context())
 		}
 		if errors.Is(err, io.EOF) {
@@ -377,7 +377,7 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 				res.status = statusClientClosed
 				return res
 			}
-			// 已经向客户端写出过数据：不能再 fallback，只能以 error 事件结束；熔断器追加一次失败。
+			// Data has already been written to the client: fallback is no longer possible, so end with an error event; record one more failure on the circuit breaker.
 			sess.MidStreamFailure()
 			herr := toHTTPError(sess.Context(), err)
 			log.Warn("upstream failed mid-stream", slog.Int("chunks_sent", res.chunks), slog.String("code", herr.Code), slog.Any("err", err))
@@ -388,13 +388,13 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 	}
 }
 
-// statusClientClosed 沿用 Nginx 的 499：客户端在响应完成前断开。
+// statusClientClosed borrows Nginx's 499: the client disconnected before the response completed.
 const statusClientClosed = 499
 
-// fail 处理"尚未向客户端写出任何内容"时的错误，返回用于指标的状态码。
+// fail handles errors when "nothing has been written to the client yet", returning the status code used for metrics.
 func (h *ChatHandler) fail(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) int {
 	if r.Context().Err() != nil {
-		// 客户端已经断开，写什么都没意义；访问日志会记为 499。
+		// The client has already disconnected; writing anything is pointless. The access log records it as 499.
 		log.Info("client disconnected before response", slog.Any("err", err))
 		return statusClientClosed
 	}
@@ -419,7 +419,7 @@ func logCompletion(log *slog.Logger, usage *openai.Usage, start time.Time, ttft 
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
-// hasAnswer 判断 chunk 是否包含回答本身（正文或工具调用），而不是角色、推理过程或用量。
+// hasAnswer reports whether a chunk carries the answer itself (content or tool calls), rather than a role, reasoning, or usage.
 func hasAnswer(c *openai.ChatCompletionChunk) bool {
 	for _, ch := range c.Choices {
 		if ch.Delta.Content != "" || len(ch.Delta.ToolCalls) > 0 {

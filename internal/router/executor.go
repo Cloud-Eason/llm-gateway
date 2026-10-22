@@ -18,41 +18,41 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/resilience"
 )
 
-// 上游调用 context 的取消原因。
+// Cancel causes for the upstream call context.
 var (
 	ErrTTFTTimeout    = errors.New("time to first token exceeded")
 	ErrAttemptTimeout = errors.New("upstream total timeout exceeded")
 )
 
-// CapabilityError：别名下没有任何目标支持请求所需的能力（400）。
+// CapabilityError: no target under the alias supports the capabilities the request needs (400).
 type CapabilityError struct{ Need []string }
 
 func (e *CapabilityError) Error() string {
 	return "no target of this model supports: " + strings.Join(e.Need, ", ")
 }
 
-// UnavailableError：有能处理请求的目标，但全部暂时不可用（熔断、key 全部冷却、上游容量打满），503 + Retry-After。
+// UnavailableError: there are targets able to handle the request, but all are temporarily unavailable (circuit open, all keys cooling down, upstream capacity full); 503 + Retry-After.
 type UnavailableError struct{ RetryAfter time.Duration }
 
 func (e *UnavailableError) Error() string { return "all upstream targets are temporarily unavailable" }
 
-// Stage 记录最后一次尝试进行到了哪一步，决定用户侧对账的实际用量（DESIGN.md §11.4）。
+// Stage records how far the last attempt got, which determines the actual usage for user-side settlement (DESIGN.md §11.4).
 type Stage int
 
 const (
-	StageNotGenerated   Stage = iota // 上游生成前出错：全额退还
-	StageAwaitingOutput              // 请求已发出，拿到输出前超时或客户端断开：保留 prompt 估算
-	StagePartial                     // 流已开始后中途结束
-	StageComplete                    // 正常完成
+	StageNotGenerated   Stage = iota // error before upstream generated anything: full refund
+	StageAwaitingOutput              // request sent; timed out or client disconnected before output: keep the prompt estimate
+	StagePartial                     // stream had started, then ended midway
+	StageComplete                    // completed normally
 )
 
-// Lease 是一次上游调用持有的速率令牌与并发名额（ratelimit.UpstreamGuard）。
+// Lease is the rate tokens and concurrency slot held by one upstream call (ratelimit.UpstreamGuard).
 type Lease interface{ Settle(actual int64) }
 
-// AcquireFunc 为一次上游尝试取得 Lease，并返回其中真正排队等待的时间；名额打满时返回 ratelimit.ErrUpstreamBusy。
+// AcquireFunc obtains a Lease for one upstream attempt and returns the time actually spent queueing; returns ratelimit.ErrUpstreamBusy when slots are full.
 type AcquireFunc func(ctx context.Context, provider, keyID string, cost int64) (Lease, time.Duration, error)
 
-// GuardAcquire 把 *ratelimit.UpstreamGuard 适配为 AcquireFunc。
+// GuardAcquire adapts *ratelimit.UpstreamGuard to an AcquireFunc.
 func GuardAcquire(g *ratelimit.UpstreamGuard) AcquireFunc {
 	return func(ctx context.Context, provider, keyID string, cost int64) (Lease, time.Duration, error) {
 		l, err := g.Acquire(ctx, provider, keyID, cost)
@@ -67,10 +67,10 @@ type leaseFunc func(int64)
 
 func (f leaseFunc) Settle(actual int64) { f(actual) }
 
-// ExecConfig 见 DESIGN.md §14。
+// ExecConfig: see DESIGN.md §14.
 type ExecConfig struct {
-	MaxAttempts      int // 每个目标最多尝试次数（含首次），换 key 不计入
-	MaxKeySwitches   int // 每个请求最多换 key 的次数
+	MaxAttempts      int // max attempts per target (including the first); key switches don't count
+	MaxKeySwitches   int // max key switches per request
 	BackoffBase      time.Duration
 	BackoffCap       time.Duration
 	BudgetRatio      float64
@@ -80,8 +80,8 @@ type ExecConfig struct {
 	SlowCallUnary    time.Duration
 }
 
-// Executor 编排一次请求在上游上的执行：能力匹配 → 熔断 → 选 key → 上游名额 → 调用 → 换 key / 重试 / fallback。
-// 并发安全；熔断器与重试预算按目标在首次使用时创建，状态只在本实例内。
+// Executor orchestrates a request's execution against upstreams: capability matching → circuit breaker → key selection → upstream slot → call → key switch / retry / fallback.
+// Safe for concurrent use; circuit breakers and retry budgets are created per target on first use, with state local to this instance.
 type Executor struct {
 	providers *provider.Registry
 	pools     map[string]*provider.KeyPool
@@ -89,7 +89,7 @@ type Executor struct {
 	cfg       ExecConfig
 	m         *observability.Metrics
 	log       *slog.Logger
-	now       func() time.Time // 熔断器与重试预算的时钟（测试注入）
+	now       func() time.Time // clock for circuit breakers and retry budgets (injected in tests)
 
 	mu       sync.Mutex
 	breakers map[string]*resilience.Breaker
@@ -157,40 +157,40 @@ func (e *Executor) jitter(attempt int) time.Duration {
 	return resilience.FullJitter(attempt, e.cfg.BackoffBase, e.cfg.BackoffCap, e.rnd)
 }
 
-// Call 是一次执行的输入。
+// Call is the input to one execution.
 type Call struct {
 	Route   Route
-	Request *openai.ChatCompletionRequest // model 仍是别名，各目标的 model/params/drop_params 在执行时应用
-	// PromptEstimate 与 Reserved 用于上游侧令牌桶的预扣与每次尝试的对账。
+	Request *openai.ChatCompletionRequest // model is still the alias; each target's model/params/drop_params are applied at execution time
+	// PromptEstimate and Reserved are used for the upstream token-bucket reservation and per-attempt settlement.
 	PromptEstimate int64
 	Reserved       int64
 }
 
-// Attempt 是一次尝试或跳过的记录（X-Gateway-Attempts）。
+// Attempt is the record of one attempt or skip (X-Gateway-Attempts).
 type Attempt struct {
 	Target  string
 	KeyID   string
 	Outcome string
 }
 
-// Report 描述一次执行的过程。
+// Report describes how one execution went.
 type Report struct {
 	Attempts []Attempt
-	Served   *Target // 最终服务的目标；失败时为 nil
-	Fallback bool    // 由别名的非首选目标服务
-	Stage    Stage   // 失败时最后一次尝试的阶段（用户侧对账用）
-	Provider string  // 最后一个尝试或跳过的 provider（指标用）
+	Served   *Target // target that ultimately served the request; nil on failure
+	Fallback bool    // served by a non-primary target of the alias
+	Stage    Stage   // on failure, the stage of the last attempt (for user-side settlement)
+	Provider string  // provider of the last attempt or skip (for metrics)
 
-	// 耗时拆分（DESIGN.md §15.2）：上游耗时是已结束的尝试的墙钟时间之和（成功的流在 Close 之前未计入，
-	// 由调用方在流结束时补上）；QueueWait 是上游名额的排队等待，BackoffWait 是重试前的退避。
+	// Latency breakdown (DESIGN.md §15.2): upstream time is the sum of wall-clock time of finished attempts (a successful stream isn't counted before Close;
+	// the caller adds it when the stream ends); QueueWait is time queued for an upstream slot, BackoffWait is backoff before retries.
 	UpstreamTime time.Duration
 	QueueWait    time.Duration
 	BackoffWait  time.Duration
-	// Recovered 是成功请求被救回的机制（key_switch | retry | fallback）；没有失败过时为空。
+	// Recovered is the mechanism that recovered a successful request (key_switch | retry | fallback); empty if nothing failed.
 	Recovered string
 }
 
-// AttemptsHeader 格式化为 X-Gateway-Attempts：deepseek/deepseek-flash#k0:502,openai/gpt-4o-mini:skip(capability)
+// AttemptsHeader formats the X-Gateway-Attempts value: deepseek/deepseek-flash#k0:502,openai/gpt-4o-mini:skip(capability)
 func (r *Report) AttemptsHeader() string {
 	parts := make([]string, len(r.Attempts))
 	for i, a := range r.Attempts {
@@ -209,13 +209,13 @@ func (r *Report) add(m *observability.Metrics, t Target, keyID, outcome string) 
 	m.UpstreamAttempts.WithLabelValues(t.Provider, t.Model, metricOutcome(outcome)).Inc()
 }
 
-// Unary 执行一次非流式请求。
+// Unary executes a non-streaming request.
 func (e *Executor) Unary(ctx context.Context, c Call) (*openai.ChatCompletionResponse, *Report, error) {
 	res, rep, err := e.run(ctx, c, false)
 	return res.resp, rep, err
 }
 
-// Stream 执行一次流式请求，在拿到首个 chunk（提交点）时返回。调用方负责继续读取并在结束时 Close。
+// Stream executes a streaming request, returning once it has the first chunk (commit point). The caller keeps reading and must Close it when done.
 func (e *Executor) Stream(ctx context.Context, c Call) (*StreamSession, *Report, error) {
 	res, rep, err := e.run(ctx, c, true)
 	return res.sess, rep, err
@@ -242,7 +242,7 @@ func (e *Executor) run(ctx context.Context, c Call, stream bool) (attemptResult,
 		return attemptResult{}, rep, &CapabilityError{Need: need}
 	}
 
-	// 整个请求（所有尝试、退避、fallback）共享一个截止时间（DESIGN.md §14.4）。
+	// The whole request (all attempts, backoff, fallback) shares a single deadline (DESIGN.md §14.4).
 	budget := c.Route.Timeout
 	if budget <= 0 {
 		for _, t := range targets {
@@ -256,7 +256,7 @@ func (e *Executor) run(ctx context.Context, c Call, stream bool) (attemptResult,
 	var (
 		lastErr         error
 		lastStage       Stage
-		retryAfter      time.Duration // 不可用目标中最早的恢复时间
+		retryAfter      time.Duration // earliest recovery time among unavailable targets
 		switchesLeft    = e.cfg.MaxKeySwitches
 		reachedUpstream bool
 	)
@@ -323,7 +323,7 @@ targets:
 				}
 				rep.add(e.m, t, key.ID, "skip(capacity)")
 				noteUnavailable(time.Second)
-				continue targets // 上游容量打满：直接 fallback，不在本目标等待剩余预算
+				continue targets // upstream capacity full: fall back directly rather than spending the remaining budget waiting on this target
 			}
 
 			reachedUpstream = true
@@ -355,7 +355,7 @@ targets:
 				return res, rep, nil
 			}
 
-			// 失败的尝试：立即归还上游名额并按本次阶段对账，然后才退避或切换（DESIGN.md §14.5）。
+			// Failed attempt: release the upstream slot immediately and settle by this attempt's stage, only then back off or switch (DESIGN.md §14.5).
 			lease.Settle(attemptUsage(res.stage, c.PromptEstimate))
 			lastErr, lastStage = res.err, res.stage
 			if ctx.Err() != nil {
@@ -365,11 +365,11 @@ targets:
 			failedKeys[key.ID] = true
 			switch kind := kindOf(res.err); {
 			case kind == provider.KindBadRequest:
-				// 请求本身的问题：换哪个上游都一样，不重试也不 fallback。
+				// A problem with the request itself: every upstream would behave the same, so no retry and no fallback.
 				rep.Stage = lastStage
 				return attemptResult{}, rep, res.err
 			case isKeyLevel(kind) && switchesLeft > 0:
-				// 换 key 不是重试：不退避、不计入重试次数和重试预算；但每个请求最多换 MaxKeySwitches 次。
+				// A key switch is not a retry: no backoff, not counted against retries or the retry budget; but at most MaxKeySwitches per request.
 				switchesLeft--
 				continue
 			case kind == provider.KindServer || kind == provider.KindConnection:
@@ -379,7 +379,7 @@ targets:
 				retries++
 				wait := e.jitter(retries)
 				if !deadline.IsZero() && time.Until(deadline) < wait+t.Timeouts.TTFT {
-					continue targets // 剩余预算不够一次退避加一次尝试：直接 fallback
+					continue targets // remaining budget can't cover a backoff plus another attempt: fall back directly
 				}
 				if !sleep(ctx, wait) {
 					rep.Stage = lastStage
@@ -387,7 +387,7 @@ targets:
 				}
 				rep.BackoffWait += wait
 			default:
-				// 超时（不在同一目标上重试）、key 级错误换 key 次数用尽、协议错误：fallback。
+				// Timeout (no retry on the same target), key switches exhausted for a key-level error, protocol error: fall back.
 				continue targets
 			}
 		}
@@ -400,7 +400,7 @@ targets:
 	return attemptResult{}, rep, lastErr
 }
 
-// pickPreferring 优先选本请求还没有失败过的 key；只剩失败过的 key 时（例如只有一个 key 且是 5xx），仍然可以用它重试。
+// pickPreferring prefers keys that haven't failed for this request yet; if only failed keys remain (e.g. a single key that returned 5xx), it can still retry with one.
 func pickPreferring(ctx context.Context, pool *provider.KeyPool, failed map[string]bool) (provider.Key, error) {
 	k, err := pool.Pick(ctx, failed)
 	if err != nil && len(failed) > 0 {
@@ -412,7 +412,7 @@ func pickPreferring(ctx context.Context, pool *provider.KeyPool, failed map[stri
 	return k, err
 }
 
-// attempt 对一个目标的一个 key 发起一次调用。流式调用在拿到首个 chunk 时返回会话。
+// attempt makes one call to one key of one target. A streaming call returns the session once it has the first chunk.
 func (e *Executor) attempt(reqCtx context.Context, t Target, p provider.Provider, key provider.Key,
 	req *openai.ChatCompletionRequest, deadline time.Time, stream bool) attemptResult {
 
@@ -455,7 +455,7 @@ func (e *Executor) attempt(reqCtx context.Context, t Target, p provider.Provider
 	}
 	first, err := s.Recv()
 	if err == nil && !stopTTFT() {
-		// 计时器已经触发（首个 chunk 恰好卡在超时边界到达）：统一按 TTFT 超时处理，保证语义确定。
+		// The timer has already fired (the first chunk arrived right at the timeout boundary): treat it uniformly as a TTFT timeout so the semantics are deterministic.
 		err = context.Cause(ctx)
 	}
 	stopTTFT()
@@ -473,10 +473,10 @@ func (e *Executor) attempt(reqCtx context.Context, t Target, p provider.Provider
 	}
 }
 
-// normalize 把 context 取消转换为带原因的上游错误：TTFT 超时与尝试总超时都是 KindTimeout。
+// normalize converts a context cancellation into an upstream error carrying the cause: both TTFT timeout and attempt total timeout are KindTimeout.
 func normalize(reqCtx, ctx context.Context, providerName string, err error) error {
 	if reqCtx.Err() != nil {
-		return err // 客户端断开：保持 Canceled
+		return err // client disconnected: keep Canceled
 	}
 	if cause := context.Cause(ctx); errors.Is(cause, ErrTTFTTimeout) || errors.Is(cause, ErrAttemptTimeout) {
 		return &provider.UpstreamError{Provider: providerName, Kind: provider.KindTimeout, Err: cause}
@@ -503,7 +503,7 @@ func isKeyLevel(k provider.ErrorKind) bool {
 	return k == provider.KindRateLimited || k == provider.KindQuota || k == provider.KindAuth
 }
 
-// outcome 把一次尝试的结果映射为熔断器的输入（DESIGN.md §14.3）。流式在首个 chunk 时上报成功并按 TTFT 判断慢调用。
+// outcome maps an attempt's result to circuit breaker input (DESIGN.md §14.3). Streams report success at the first chunk and judge slow calls by TTFT.
 func (e *Executor) outcome(res attemptResult, stream bool) (resilience.Outcome, bool) {
 	if res.err == nil {
 		if stream {
@@ -515,11 +515,11 @@ func (e *Executor) outcome(res attemptResult, stream bool) (resilience.Outcome, 
 	case provider.KindServer, provider.KindTimeout, provider.KindConnection, provider.KindProtocol:
 		return resilience.Failure, false
 	default:
-		return resilience.Ignored, false // key 级错误、400、客户端取消
+		return resilience.Ignored, false // key-level errors, 400, client cancellation
 	}
 }
 
-// outcomeLabel 是 X-Gateway-Attempts 中的结果：有状态码用状态码，否则用错误种类。
+// outcomeLabel is the result shown in X-Gateway-Attempts: the status code if there is one, otherwise the error kind.
 func outcomeLabel(err error) string {
 	if err == nil {
 		return "ok"
@@ -537,7 +537,7 @@ func outcomeLabel(err error) string {
 	return "error"
 }
 
-// metricOutcome 把结果归一为有限的指标标签值（状态码按类别）。
+// metricOutcome normalizes a result to a bounded set of metric label values (status codes by class).
 func metricOutcome(label string) string {
 	if n, err := strconv.Atoi(label); err == nil {
 		switch {
@@ -563,7 +563,7 @@ func unaryUsage(resp *openai.ChatCompletionResponse, reserved int64) int64 {
 	return reserved
 }
 
-// attemptUsage 是失败尝试在上游令牌桶上的对账金额（规则同 §11.4）。
+// attemptUsage is the settlement amount for a failed attempt on the upstream token bucket (same rules as §11.4).
 func attemptUsage(s Stage, promptEstimate int64) int64 {
 	if s == StageAwaitingOutput {
 		return promptEstimate
@@ -585,10 +585,10 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// StreamSession 是已经越过提交点的流：首个 chunk 已经取出，调用方继续 Recv 并负责 Close。
+// StreamSession is a stream that has passed the commit point: the first chunk has been taken; the caller keeps calling Recv and is responsible for Close.
 type StreamSession struct {
 	First *openai.ChatCompletionChunk
-	// Started 是这次上游尝试开始的时间；流结束时用它补上成功那次尝试的上游耗时。
+	// Started is when this upstream attempt began; used at stream end to fill in the successful attempt's upstream time.
 	Started        time.Time
 	stream         provider.Stream
 	ctx            context.Context
@@ -601,16 +601,16 @@ type StreamSession struct {
 
 func (s *StreamSession) Recv() (*openai.ChatCompletionChunk, error) { return s.stream.Recv() }
 
-// Context 是这次上游调用的 context，用 context.Cause 区分空闲超时、总超时与客户端断开。
+// Context is this upstream call's context; use context.Cause to tell idle timeout, total timeout, and client disconnect apart.
 func (s *StreamSession) Context() context.Context { return s.ctx }
 
-// Cancel 以给定原因中断上游（例如 chunk 间空闲超时）。
+// Cancel aborts the upstream with the given cause (e.g. the idle timeout between chunks).
 func (s *StreamSession) Cancel(cause error) { s.cancel(cause) }
 
-// MidStreamFailure 在首个 chunk 之后上游失败时调用：向熔断器的滑动窗口追加一次失败（DESIGN.md §14.3）。
+// MidStreamFailure is called when upstream fails after the first chunk: it records one failure in the circuit breaker's sliding window (DESIGN.md §14.3).
 func (s *StreamSession) MidStreamFailure() { s.breaker.RecordFailure() }
 
-// Close 结束流并按实际用量释放上游名额；只生效一次。
+// Close ends the stream and releases the upstream slot based on actual usage; effective only once.
 func (s *StreamSession) Close(actual int64) {
 	s.once.Do(func() {
 		_ = s.stream.Close()

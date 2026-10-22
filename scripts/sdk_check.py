@@ -1,4 +1,4 @@
-"""用官方 OpenAI Python SDK 验证兼容性：只改 base_url。  pip install openai"""
+"""Verify compatibility with the official OpenAI Python SDK: only base_url changes.  pip install openai"""
 from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:8080/v1", api_key="unused-in-phase1")

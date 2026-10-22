@@ -8,7 +8,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 )
 
-// Assembler 把流式 chunk 拼装成完整的 chat.completion 响应，用于写缓存和分发给 singleflight 的等待者。
+// Assembler assembles streaming chunks into a complete chat.completion response, used for writing the cache and handing results to singleflight waiters.
 type Assembler struct {
 	id, model, fingerprint string
 	created                int64
@@ -39,7 +39,7 @@ type toolDelta struct {
 
 func NewAssembler() *Assembler { return &Assembler{choices: map[int]*asmChoice{}} }
 
-// Add 合并一个 chunk。工具调用按 index 合并：第一个片段带 id/type/name，后续片段只追加 arguments。
+// Add merges one chunk. Tool calls are merged by index: the first fragment carries id/type/name; later fragments only append arguments.
 func (a *Assembler) Add(c *openai.ChatCompletionChunk) {
 	if a.id == "" {
 		a.id, a.model, a.created = c.ID, c.Model, c.Created
@@ -87,7 +87,7 @@ func (a *Assembler) Add(c *openai.ChatCompletionChunk) {
 	}
 }
 
-// Response 返回拼装好的响应（含 Raw）。
+// Response returns the assembled response (including Raw).
 func (a *Assembler) Response() (*openai.ChatCompletionResponse, error) {
 	resp := &openai.ChatCompletionResponse{ID: a.id, Object: "chat.completion", Created: a.created, Model: a.model,
 		SystemFingerprint: a.fingerprint, Usage: a.usage}
@@ -137,11 +137,11 @@ func cmpOr(v, def string) string {
 	return v
 }
 
-// replayPiece 是回放时每个正文 chunk 的长度（字符）。
+// replayPiece is the length (in characters) of each content chunk during replay.
 const replayPiece = 32
 
-// Replay 把缓存的完整响应按 SSE chunk 回放（DESIGN.md §16.7）：角色 → 推理 → 正文分段 → 工具调用 → finish_reason，
-// 客户端请求了 include_usage 时最后再发 usage chunk。返回每个 data 字段的内容（不含 [DONE]）。
+// Replay replays a cached complete response as SSE chunks (DESIGN.md §16.7): role → reasoning → content segments → tool calls → finish_reason,
+// followed by a usage chunk if the client requested include_usage. Returns the content of each data field (excluding [DONE]).
 func Replay(resp *openai.ChatCompletionResponse, id string, created int64, includeUsage bool) ([][]byte, error) {
 	var out [][]byte
 	emit := func(choices []map[string]any, usage *openai.Usage) error {
@@ -184,7 +184,7 @@ func Replay(resp *openai.ChatCompletionResponse, id string, created int64, inclu
 				return nil, err
 			}
 			for i := range calls {
-				calls[i]["index"] = i // 流式的工具调用片段需要 index
+				calls[i]["index"] = i // streaming tool-call fragments need an index
 			}
 			if err := emit(delta(ch.Index, map[string]any{"tool_calls": calls}), nil); err != nil {
 				return nil, err
@@ -213,7 +213,7 @@ func split(s string) []string {
 	return out
 }
 
-// Rewrite 为非流式命中替换 id 和 created：避免客户端以 id 去重时把两次请求当成一次。
+// Rewrite replaces id and created for a non-streaming hit, so clients that dedupe by id don't treat two requests as one.
 func Rewrite(raw json.RawMessage, id string, created int64) (json.RawMessage, error) {
 	var m map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &m); err != nil {

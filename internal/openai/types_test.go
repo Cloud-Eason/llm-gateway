@@ -78,7 +78,7 @@ func TestWithDefaultsNeverOverridesClientValues(t *testing.T) {
 		"thinking":    json.RawMessage(`{"type":"disabled"}`),
 		"temperature": json.RawMessage(`1`),
 		"top_p":       json.RawMessage(`0.9`),
-		"stream":      json.RawMessage(`true`), // 保留字段，不允许注入
+		"stream":      json.RawMessage(`true`), // reserved field; injection not allowed
 	})
 	if err != nil {
 		t.Fatal(err)

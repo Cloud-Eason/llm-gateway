@@ -1,0 +1,93 @@
+> 中文版本。English version: [README.md](README.md)
+
+# llm-gateway
+
+高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 5 —— 指标、SLO 告警与 Grafana dashboard**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API；Phase 3：分布式限流与上游保护；Phase 4：Key 池、熔断、重试与 Fallback）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
+
+## 快速开始
+
+需要 **Go 1.26+**（`go.mod` 的 go 指令，由 prometheus/client_golang 等依赖决定）与 Docker Compose v2。
+
+```bash
+make tidy               # 拉取依赖
+make test-race          # 单元测试 + 竞态检测（不需要 Docker）
+make test-integration   # 集成测试：testcontainers 启动 PG/Redis（需要 Docker）
+
+# Docker 启动：gateway + mockllm + postgres + redis-stack，migrate 容器先执行迁移
+export ADMIN_TOKEN=$(openssl rand -hex 32)   # 不设置则不启动 Admin API
+make up                    # 后台运行；make logs 查看日志，make down 停止全部
+make up PROFILES=obs       # 再加 Prometheus(:9090) + Grafana(:3000)
+make smoke                 # 冒烟测试：通过 Admin API 建租户和 key，再验证认证、流式、故障注入等
+
+# 宿主机端口冲突时可覆盖：GATEWAY_HOST_PORT / ADMIN_HOST_PORT / MOCK_HOST_PORT / MOCK_B_HOST_PORT /
+# POSTGRES_HOST_PORT / REDIS_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT，例如：
+MOCK_HOST_PORT=19000 MOCK_B_HOST_PORT=19001 REDIS_HOST_PORT=16379 make up
+MOCK=http://localhost:19000 MOCK_B=http://localhost:19001 make smoke
+```
+
+本地直接运行（PG/Redis 用 compose 起的）：`make migrate && make run-gateway`，另一个终端 `make run-mock`。
+
+## 使用
+
+```bash
+# 1. 管理员创建租户和 key（Admin API 只监听 127.0.0.1:8081；写操作必须带 X-Admin-Actor）
+A=(-H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Admin-Actor: alice")
+curl -s "${A[@]}" localhost:8081/admin/tenants -d '{"name":"acme"}'
+curl -s "${A[@]}" localhost:8081/admin/keys -d '{"tenant_id":"<id>","name":"ci","allowed_models":["*"],"rpm_limit":60,"tpm_limit":100000}'
+#    响应中的 api_key 只出现这一次
+
+# 2. 任何 OpenAI SDK 改 base_url 即可接入
+curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer sk-gw-..." \
+  -d '{"model":"mock-chat","messages":[{"role":"user","content":"hi"}]}'
+```
+
+Admin API：`/admin/tenants`、`/admin/keys`、`/admin/keys/{id}/quota`、`/admin/usage`、`/admin/audit`，详见 DESIGN.md §10.5。
+禁用 key 后亚秒级生效；Pub/Sub 消息丢失时最坏 30s（L1 TTL），Redis 删除失败时最坏 5min（L2 TTL），见 §10.3。
+
+限流（DESIGN.md §11）：每个 key 的 RPM、TPM 与日/月 token 配额在一个 Redis Lua 脚本里原子检查，被拒绝的请求不消耗任何额度。
+每个响应都带 OpenAI 格式的 `x-ratelimit-{limit,remaining,reset}-{requests,tokens}`，429 带 `Retry-After`。
+TPM 按“prompt 估算 + 输出上限”预扣，请求结束后按上游真实 usage 多退少补；上游侧有 Redis 令牌桶（速率）和本地信号量（并发），打满时最多等 2s，之后返回 503。
+Redis 故障时（50ms 超时，连续 5 次失败后短路 5s）默认退化为进程内令牌桶（每实例 1/N 额度）。
+
+多实例准确性（集成测试）：3 个实例、3 秒内发起 32422 次请求（约为上界的 180 倍），放行 179 次，理论上界 180。
+容错（DESIGN.md §14）：每个 provider 可配置多把上游 key（平滑加权轮询，401/402/429 冷却并透明换 key）；
+每个目标一个滑动窗口熔断器（失败率 + 流式按 TTFT 的慢调用率）；5xx/连接错误在首个 chunk 之前重试一次（full jitter，重试流量 ≤ 10%），超时直接 fallback；
+fallback 按别名的目标链进行，按请求所需能力（tools / json_schema / vision）跳过不支持的目标。
+响应头 `X-Gateway-Provider`、`X-Gateway-Fallback`、`X-Gateway-Attempts`（如 `mock/mock-1#m1:500,mock-b/mock-1#b0:ok`）便于排查。
+
+prompt 估算对 DeepSeek 的实测偏差：英文 估算/实际 ≈ 1.17，中文 ≈ 1.36（DeepSeek 对中文更省 token），均为高估、对账时退还，详见 DESIGN.md §11.3。
+
+指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_auth_*`、`gateway_redis_*`、`gateway_processing_seconds`、`gateway_resilience_wait_seconds`、Go runtime 指标）。
+
+可观测性（DESIGN.md §15）：`make up PROFILES=obs` 后 Grafana（:3000）自动加载 “LLM Gateway” dashboard（总览 / 成本 / 缓存 / 容错，`model`、`provider`、`tenant` 变量）。
+dashboard 由 `tools/dashgen` 生成（`make dashboards`），`go run ./tools/dashgen -check http://localhost:9090` 检查每个面板都有数据。
+告警按多窗口、多燃烧率定义 SLO（可用性 99.5%：只统计网关最终没能救回的失败；网关处理开销 99% < 50ms；流式 TTFT 95% < 3s），规则测试 `make test-rules`。
+
+接入真实上游：`export DEEPSEEK_API_KEY=...` 后启动，模型名使用 `chat-default`。
+
+## 目录
+
+| 路径 | 说明 |
+|---|---|
+| `cmd/gateway` | 网关入口：`serve`（默认）与 `migrate up/down/status` 子命令 |
+| `cmd/mockllm` | 模拟上游（延迟、错误率、429、挂起均可配置，运行时可改） |
+| `internal/openai` | OpenAI 协议类型；未知字段透传；统一错误格式 |
+| `internal/provider` | Provider/Stream 接口、错误分类、注册表、Key 池（SWRR + Redis 共享冷却） |
+| `internal/provider/openaicompat` | DeepSeek / OpenAI / mock 共用的适配器与 SSE 解析器 |
+| `internal/router` | 模型别名 → 有序目标列表；编排器：能力匹配、熔断、选 key、重试、fallback |
+| `internal/resilience` | 滑动窗口熔断器、full jitter 退避、重试预算 |
+| `internal/api` | `/v1/chat/completions`、`/v1/models`、SSE 写出、错误映射 |
+| `internal/server` | 中间件（request_id、访问日志、panic 恢复）、健康检查、`/metrics`、优雅关闭 |
+| `internal/observability` | slog 日志、request_id、Prometheus 指标（全部指标集中定义） |
+| `deploy/` | Dockerfile、compose（按 profile 分组）、Prometheus 与 Grafana provisioning |
+| `internal/config` | YAML + 环境变量 |
+| `internal/auth` | API Key 生成与校验、L1/L2 认证缓存、Pub/Sub 失效、延迟双删 |
+| `internal/admin` | Admin API：静态 token、X-Admin-Actor、审计 |
+| `internal/store` | PostgreSQL 访问层（pgx）、事务内审计、goose 迁移 |
+| `internal/ratelimit` | 令牌桶 Lua 脚本、TPM 预扣与对账、配额、Redis 短路与降级、上游速率/并发保护 |
+| `internal/tokenize` | tiktoken（o200k_base，离线编码表）估算 prompt tokens |
+| `tools/dashgen` | 生成 Grafana dashboard JSON，并检查面板表达式与数据 |
+| `deploy/prometheus/rules`、`tests` | SLO 记录规则与告警、promtool 规则测试 |
+| `tools/tokencheck` | 对比 tiktoken 估算与上游真实 prompt_tokens（需要真实 API key） |
+| `internal/testinfra` | 集成测试用的 testcontainers（每个测试独立 schema / Redis 前缀） |
+| `migrations/` | goose SQL 迁移，embed 进二进制 |

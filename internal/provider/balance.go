@@ -13,12 +13,12 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 )
 
-// BalancePoller 定期查询上游账户余额并导出为指标（DESIGN.md §15.2）。余额只用于告警，不参与选 key（§14.2）。
-// 响应格式为 DeepSeek 的 GET /user/balance：
+// BalancePoller periodically queries upstream account balances and exports them as metrics (DESIGN.md §15.2). Balances are for alerting only and play no part in key selection (§14.2).
+// The response format is DeepSeek's GET /user/balance:
 //
 //	{"is_available": true, "balance_infos": [{"currency": "CNY", "total_balance": "110.00", ...}]}
 //
-// key 只以 key id 出现在标签和日志里，secret 只用于请求头。
+// Keys appear in labels and logs only by key id; the secret is used only in the request header.
 type BalancePoller struct {
 	provider string
 	url      string
@@ -34,7 +34,7 @@ func NewBalancePoller(provider, url string, keys []Key, interval time.Duration, 
 		client: &http.Client{Timeout: 10 * time.Second}, m: m, log: log}
 }
 
-// Run 立即查询一次，之后每个 interval 查询一次，直到 ctx 结束。
+// Run queries once immediately, then once every interval, until ctx is done.
 func (b *BalancePoller) Run(ctx context.Context) {
 	t := time.NewTicker(b.interval)
 	defer t.Stop()
@@ -53,7 +53,7 @@ func (b *BalancePoller) Run(ctx context.Context) {
 	}
 }
 
-// Poll 查询一个 key 的余额并更新指标。失败时保留上次的值。
+// Poll queries one key's balance and updates the metrics. On failure the previous value is kept.
 func (b *BalancePoller) Poll(ctx context.Context, k Key) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.url, nil)
 	if err != nil {
@@ -67,7 +67,7 @@ func (b *BalancePoller) Poll(ctx context.Context, k Key) error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		return fmt.Errorf("status %d", resp.StatusCode) // 不记录响应体：可能回显 key 的片段
+		return fmt.Errorf("status %d", resp.StatusCode) // the response body is not logged: it may echo fragments of the key
 	}
 	var body struct {
 		IsAvailable  bool `json:"is_available"`

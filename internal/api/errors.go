@@ -12,7 +12,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 )
 
-// errIdleTimeout 是 chunk 间空闲超时的取消原因（由 handler 的计时器触发）；TTFT 与总超时由编排器负责（router.Err*）。
+// errIdleTimeout is the cancel cause for the idle timeout between chunks (fired by the handler's timer); TTFT and total timeouts are owned by the executor (router.Err*).
 var errIdleTimeout = errors.New("upstream stream idle timeout exceeded")
 
 func newErr(status int, typ, code, msg string, cause error) *openai.HTTPError {
@@ -21,13 +21,13 @@ func newErr(status int, typ, code, msg string, cause error) *openai.HTTPError {
 	return e
 }
 
-// toHTTPError 把上游错误映射为对客户端的响应。原则：
-//   - 客户端自己的问题（上游 400/422）→ 原样透传 4xx，让调用方修请求；
-//   - 网关/上游的问题 → 5xx，且不泄露上游细节（尤其是上游 Key 相关信息）；
-//   - 上游 429 不直接转成 429：客户端并没有超出"它自己的"配额，429 留给 Phase 3 的用户侧限流，
-//     这里返回 503 + Retry-After，语义是"服务暂时不可用"。
+// toHTTPError maps an upstream error to the response sent to the client. Principles:
+//   - client's own problem (upstream 400/422) → pass the 4xx through unchanged so the caller fixes the request;
+//   - gateway/upstream problem → 5xx, without leaking upstream details (especially anything about upstream keys);
+//   - upstream 429 is not passed through as 429: the client has not exceeded "its own" quota; 429 is reserved for Phase 3 user-side rate limiting,
+//     so this returns 503 + Retry-After, meaning "service temporarily unavailable".
 //
-// ctx 是流式会话的上游 context（流中途出错时），用 context.Cause 区分空闲超时与总超时；其余情况传 nil。
+// ctx is the streaming session's upstream context (for mid-stream errors), used with context.Cause to tell idle timeout from total timeout; nil otherwise.
 func toHTTPError(ctx context.Context, err error) *openai.HTTPError {
 	var cause error
 	if ctx != nil {

@@ -26,7 +26,7 @@ func TestMain(m *testing.M) { os.Exit(testinfra.Main(m, &env)) }
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-// countingSource 统计回源 PG 的次数。
+// countingSource counts lookups against PG.
 type countingSource struct {
 	*store.Store
 	calls atomic.Int64
@@ -37,7 +37,7 @@ func (c *countingSource) LookupKeyByHash(ctx context.Context, hash []byte) (*sto
 	return c.Store.LookupKeyByHash(ctx, hash)
 }
 
-// cluster 模拟同一套 PG + Redis 上的多个网关实例。
+// cluster simulates multiple gateway instances on the same PG + Redis.
 type cluster struct {
 	t      *testing.T
 	st     *store.Store
@@ -59,7 +59,7 @@ type instance struct {
 	m     *observability.Metrics
 }
 
-// newInstance 创建一个“网关实例”。subscribe=false 模拟收不到 Pub/Sub 消息的实例。
+// newInstance creates a "gateway instance". subscribe=false simulates an instance that misses Pub/Sub messages.
 func (c *cluster) newInstance(l1TTL time.Duration, subscribe bool) *instance {
 	c.t.Helper()
 	m := observability.NewMetrics()
@@ -73,7 +73,7 @@ func (c *cluster) newInstance(l1TTL time.Duration, subscribe bool) *instance {
 	})
 	if subscribe {
 		go a.Run(ctx)
-		// 等到订阅真正建立，否则测试发出的第一条消息可能先于订阅到达。
+		// Wait until the subscription is actually established; otherwise the test's first message may arrive before it.
 		waitFor(c.t, func() bool {
 			n, _ := c.rdb.PubSubNumSub(context.Background(), l2.Channel()).Result()
 			return n[l2.Channel()] > 0
@@ -111,7 +111,7 @@ func (c *cluster) disableKey(k *store.Key) {
 	}
 }
 
-// 实例 A 禁用 key，实例 B 通过 Pub/Sub 立即失效，远早于 L1 TTL。
+// Instance A disables a key; instance B is invalidated immediately via Pub/Sub, long before the L1 TTL.
 func TestDisableKeyPropagatesViaPubSub(t *testing.T) {
 	c := newCluster(t)
 	tn := c.tenant()
@@ -139,7 +139,7 @@ func TestDisableKeyPropagatesViaPubSub(t *testing.T) {
 	}
 }
 
-// Pub/Sub 不保证送达：收不到消息的实例最多在 L1 TTL 之后失效（Redis 已经删除，回源拿到新状态）。
+// Pub/Sub delivery is not guaranteed: an instance that misses the message is invalidated at most after the L1 TTL (Redis was already cleared, so the lookup gets the new state).
 func TestMissedPubSubFallsBackToL1TTL(t *testing.T) {
 	c := newCluster(t)
 	tn := c.tenant()
@@ -162,7 +162,7 @@ func TestMissedPubSubFallsBackToL1TTL(t *testing.T) {
 	}
 }
 
-// 订阅连接断开重连后清空 L1，弥补断线期间可能丢失的消息。
+// After the subscription connection drops and reconnects, L1 is flushed to make up for messages possibly lost while disconnected.
 func TestResubscribeFlushesL1(t *testing.T) {
 	c := newCluster(t)
 	tn := c.tenant()
@@ -212,7 +212,7 @@ func TestDisableTenantInvalidatesAllKeys(t *testing.T) {
 	}
 }
 
-// 负缓存：同一个无效 key 反复请求，PG 只查一次；另一个实例也命中 Redis 中的负缓存。
+// Negative cache: repeated requests with the same invalid key query PG only once; another instance also hits the negative cache in Redis.
 func TestNegativeCacheShieldsDatabase(t *testing.T) {
 	c := newCluster(t)
 	a := c.newInstance(time.Minute, false)

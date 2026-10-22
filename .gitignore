@@ -2,3 +2,6 @@
 *.out
 .env
 .build/
+__pycache__/
+# Public evaluation datasets are fetched at evaluation time, never committed (see tools/semeval/fetch).
+tools/semeval/data/public/

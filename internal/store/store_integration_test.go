@@ -38,7 +38,7 @@ func newKey(t *testing.T, st *store.Store, tenantID, seed string) *store.Key {
 }
 
 func TestMigrateUpDownUp(t *testing.T) {
-	st := env.NewStore(t) // 已执行 up
+	st := env.NewStore(t) // already migrated up
 	ctx := context.Background()
 	for _, cmd := range []string{"down", "up", "status"} {
 		if err := store.Migrate(ctx, st.Pool(), cmd, io.Discard); err != nil {
@@ -85,7 +85,7 @@ func TestKeyUpdateAuditBeforeAfter(t *testing.T) {
 	if err != nil || !res.Changed || res.Key.RPMLimit != 120 {
 		t.Fatalf("update: %+v %v", res, err)
 	}
-	// 没有实际变化：不写审计
+	// no actual change: no audit entry
 	res, err = st.UpdateKey(ctx, actor, store.ActionKeyUpdate, k.ID, func(k *store.Key) error { k.RPMLimit = 120; return nil })
 	if err != nil || res.Changed {
 		t.Fatalf("no-op update must report Changed=false: %+v %v", res, err)
@@ -123,7 +123,7 @@ func TestAuditRollsBackWithBusinessChange(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Fatalf("got %v, want the mutate error", err)
 	}
-	// 违反 CHECK 约束：UPDATE 失败，审计也不能留下
+	// violates a CHECK constraint: the UPDATE fails and no audit entry may remain
 	_, err = st.UpdateKey(ctx, actor, store.ActionKeyUpdate, k.ID, func(k *store.Key) error { k.Status = "bogus"; return nil })
 	if err == nil {
 		t.Fatal("expected a check constraint violation")
@@ -142,7 +142,7 @@ func TestAuditRollsBackWithBusinessChange(t *testing.T) {
 	}
 }
 
-// 并发修改同一个 key：FOR UPDATE 让每条审计的 before 恰好是上一条的 after，历史首尾相连。
+// Concurrent updates to the same key: FOR UPDATE makes each audit entry's before exactly the previous entry's after, so the history chains end to end.
 func TestConcurrentUpdatesProduceChainedAudit(t *testing.T) {
 	st := env.NewStore(t)
 	ctx := context.Background()
@@ -168,7 +168,7 @@ func TestConcurrentUpdatesProduceChainedAudit(t *testing.T) {
 	}
 	entries, _ := st.ListAudit(ctx, store.AuditFilter{Action: store.ActionKeyUpdate, Limit: 50})
 	prev := 60
-	for i := len(entries) - 1; i >= 0; i-- { // 按时间正序
+	for i := len(entries) - 1; i >= 0; i-- { // in chronological order
 		var before, after store.Key
 		_ = json.Unmarshal(entries[i].Before, &before)
 		_ = json.Unmarshal(entries[i].After, &after)

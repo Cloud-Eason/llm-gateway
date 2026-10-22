@@ -17,7 +17,7 @@ func TestGracefulShutdownWaitsForInflightRequests(t *testing.T) {
 	started := make(chan struct{})
 	app := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		close(started)
-		time.Sleep(300 * time.Millisecond) // 模拟一个进行中的请求
+		time.Sleep(300 * time.Millisecond) // simulate an in-flight request
 		_, _ = w.Write([]byte("done"))
 	})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -49,7 +49,7 @@ func TestGracefulShutdownWaitsForInflightRequests(t *testing.T) {
 	}()
 
 	<-started
-	cancel() // 模拟 SIGTERM
+	cancel() // simulate SIGTERM
 
 	res := <-resCh
 	if res.err != nil || res.body != "done" {

@@ -11,45 +11,45 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 )
 
-// Key 是一个上游 API Key。ID 出现在日志、指标、Redis key 和响应头里；Secret 只用于调用上游。
+// Key is an upstream API key. ID appears in logs, metrics, Redis keys and response headers; Secret is used only to call the upstream.
 type Key struct {
 	ID     string
 	Secret string
 	Weight int
 }
 
-// CooldownConfig 见 DESIGN.md §14.2。
+// CooldownConfig: see DESIGN.md §14.2.
 type CooldownConfig struct {
-	RateLimitedBase time.Duration // 429 的首次冷却（上游没给 Retry-After 时）
-	RateLimitedMax  time.Duration // 连续 429 指数增加的上限
-	Quota           time.Duration // 402：余额耗尽
-	Auth            time.Duration // 401/403：key 无效
+	RateLimitedBase time.Duration // initial cooldown for 429 (when the upstream gives no Retry-After)
+	RateLimitedMax  time.Duration // cap for the exponential growth on consecutive 429s
+	Quota           time.Duration // 402: balance exhausted
+	Auth            time.Duration // 401/403: invalid key
 }
 
-// CooldownStore 在多个网关实例间共享冷却状态（生产实现为 Redis）。
+// CooldownStore shares cooldown state across gateway instances (Redis in production).
 type CooldownStore interface {
-	// Load 返回各 key 的冷却截止时间；没有冷却的 key 不出现在结果中。
+	// Load returns each key's cooldown deadline; keys not in cooldown are absent from the result.
 	Load(ctx context.Context, provider string, ids []string) (map[string]time.Time, error)
 	Set(ctx context.Context, provider, id string, until time.Time) error
-	// IncrStreak 增加连续 429 计数并返回新值；ResetStreak 在成功后清零。
+	// IncrStreak increments the consecutive-429 count and returns the new value; ResetStreak clears it after a success.
 	IncrStreak(ctx context.Context, provider, id string) (int64, error)
 	ResetStreak(ctx context.Context, provider, id string) error
 }
 
-// NoKeyError 表示没有可用的 key：全部在冷却，或者都已在本请求中失败过。
+// NoKeyError means no key is available: all are in cooldown, or all have already failed in this request.
 type NoKeyError struct {
 	Provider   string
-	RetryAfter time.Duration // 最早结束的冷却；0 表示没有处于冷却的 key（都被本请求排除）
+	RetryAfter time.Duration // earliest cooldown expiry; 0 means no key is in cooldown (all were excluded by this request)
 }
 
 func (e *NoKeyError) Error() string {
 	return fmt.Sprintf("provider %s: no upstream key available (retry after %s)", e.Provider, e.RetryAfter)
 }
 
-// KeyPool 用平滑加权轮询（SWRR，Nginx 的算法）在一个 provider 的多个 key 之间选择，跳过冷却中的 key。
+// KeyPool picks among a provider's keys with smooth weighted round-robin (SWRR, Nginx's algorithm), skipping keys in cooldown.
 //
-// 不按“剩余额度”加权：DeepSeek 不返回任何限流头，OpenAI 的剩余额度头只在调用之后才有且多实例间会震荡；
-// 额度不足由上游令牌桶（调用前）和冷却（上游返回 429 后）两层覆盖（DESIGN.md §14.2）。
+// It does not weight by "remaining quota": DeepSeek returns no rate-limit headers, and OpenAI's remaining-quota headers arrive only after a call and oscillate across instances;
+// insufficient quota is covered by two layers: the upstream token bucket (before the call) and cooldown (after the upstream returns 429) (DESIGN.md §14.2).
 type KeyPool struct {
 	provider string
 	keys     []Key
@@ -60,20 +60,20 @@ type KeyPool struct {
 	log      *slog.Logger
 
 	mu          sync.Mutex
-	current     []int                // SWRR 当前权重
-	until       map[string]time.Time // 冷却截止时间的本地视图
-	streak      map[string]bool      // 本实例记录到连续 429 的 key：成功时才需要去 Redis 清零
+	current     []int                // SWRR current weights
+	until       map[string]time.Time // local view of cooldown deadlines
+	streak      map[string]bool      // keys this instance has seen consecutive 429s for: only these need a Redis reset on success
 	refreshedAt time.Time
 	refreshing  bool
 }
 
-// refreshEvery：本地视图最多这么久从共享存储同步一次。Pick 因此不需要每次访问 Redis，
-// 代价是其他实例设置的冷却最多晚这么久生效（期间最多多打几个 429，上游会再次拒绝）。
+// refreshEvery: the local view is synced from the shared store at most this often. Pick therefore does not hit Redis every time,
+// at the cost of cooldowns set by other instances taking effect up to this much later (a few extra 429s at most; the upstream rejects them again).
 const refreshEvery = time.Second
 
 type KeyPoolOptions struct {
 	Cooldown CooldownConfig
-	Store    CooldownStore // nil 时只用本地冷却
+	Store    CooldownStore // nil means local cooldowns only
 	Now      func() time.Time
 	Metrics  *observability.Metrics
 	Logger   *slog.Logger
@@ -99,7 +99,7 @@ func NewKeyPool(provider string, keys []Key, opts KeyPoolOptions) *KeyPool {
 	}
 }
 
-// Pick 选出一个没有冷却、也不在 exclude 中的 key。
+// Pick selects a key that is neither in cooldown nor in exclude.
 func (p *KeyPool) Pick(ctx context.Context, exclude map[string]bool) (Key, error) {
 	p.refresh(ctx)
 	p.mu.Lock()
@@ -132,7 +132,7 @@ func (p *KeyPool) Pick(ctx context.Context, exclude map[string]bool) (Key, error
 	return p.keys[best], nil
 }
 
-// Report 根据一次调用的结果更新 key 的状态：成功清零连续 429 计数；key 级错误设置冷却。
+// Report updates key state from a call's outcome: success clears the consecutive-429 count; key-level errors set a cooldown.
 func (p *KeyPool) Report(ctx context.Context, k Key, err error) {
 	if err == nil {
 		p.mu.Lock()
@@ -177,7 +177,7 @@ func (p *KeyPool) Report(ctx context.Context, k Key, err error) {
 	}
 }
 
-// rateLimitedCooldown：连续 429 时冷却指数增加（base, 2·base, 4·base … ≤ max）；上游给了 Retry-After 时不短于它。
+// rateLimitedCooldown: on consecutive 429s the cooldown grows exponentially (base, 2·base, 4·base … ≤ max); never shorter than the upstream's Retry-After when given.
 func (p *KeyPool) rateLimitedCooldown(ctx context.Context, k Key, retryAfter time.Duration) time.Duration {
 	var n int64 = 1
 	p.mu.Lock()
@@ -195,7 +195,7 @@ func (p *KeyPool) rateLimitedCooldown(ctx context.Context, k Key, retryAfter tim
 	return max(d, retryAfter)
 }
 
-// refresh 从共享存储同步冷却视图（最多每 refreshEvery 一次，IO 不持有锁）。
+// refresh syncs the cooldown view from the shared store (at most once per refreshEvery; no lock held during IO).
 func (p *KeyPool) refresh(ctx context.Context) {
 	if p.store == nil {
 		return
@@ -219,7 +219,7 @@ func (p *KeyPool) refresh(ctx context.Context) {
 	p.refreshing = false
 	p.refreshedAt = p.now()
 	if err != nil {
-		return // 共享存储不可用：继续使用本地视图
+		return // shared store unavailable: keep using the local view
 	}
 	for id, u := range remote {
 		if u.After(p.until[id]) {

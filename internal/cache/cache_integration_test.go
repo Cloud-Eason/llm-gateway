@@ -20,7 +20,7 @@ var env *testinfra.Env
 
 func TestMain(m *testing.M) { os.Exit(testinfra.Main(m, &env)) }
 
-// 缓存实例满了只淘汰缓存条目；被淘汰的语义文档同时从向量索引中消失，索引与实际存在的 key 保持一致。
+// When the cache instance is full only cache entries are evicted; evicted semantic documents also disappear from the vector index, keeping the index consistent with the keys that actually exist.
 func TestEvictionKeepsIndexConsistent(t *testing.T) {
 	ctx := context.Background()
 	rdb := redis.NewClient(&redis.Options{Addr: env.RedisAddr, Protocol: 2})
@@ -36,7 +36,7 @@ func TestEvictionKeepsIndexConsistent(t *testing.T) {
 			fmt.Sscan(v, &usedBytes)
 		}
 	}
-	// 上限设为当前用量 + 2MB，写入约 6MB 的条目，必然触发淘汰。
+	// set the limit to current usage + 2MB and write ~6MB of entries, which must trigger eviction.
 	if err := rdb.ConfigSet(ctx, "maxmemory", fmt.Sprint(usedBytes+2<<20)).Err(); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestEvictionKeepsIndexConsistent(t *testing.T) {
 	if numDocs != int64(len(docs)) {
 		t.Fatalf("index has %d docs but %d semantic keys exist: evicted keys must leave the index", numDocs, len(docs))
 	}
-	// 最近邻查询只会返回仍然存在的文档；它指向的条目若已被淘汰，Store.Get 返回未命中。
+	// A nearest-neighbour query only returns documents that still exist; if the entry it points to has been evicted, Store.Get returns a miss.
 	key, _, found, err := ix.Search(ctx, []float32{1, 0, 0, 0}, cache.Filter{Tenant: "t", Alias: "a", Ctx: "c", Version: "v"})
 	if err != nil || !found {
 		t.Fatalf("search: %v %v", found, err)

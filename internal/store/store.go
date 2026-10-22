@@ -1,4 +1,4 @@
-// Package store 是 PostgreSQL 的数据访问层。所有 SQL 集中在这里，其他包只看到 Go 类型。
+// Package store is the PostgreSQL data access layer. All SQL lives here; other packages see only Go types.
 package store
 
 import (
@@ -23,12 +23,12 @@ var (
 	ErrConflict = errors.New("conflict")
 )
 
-// Store 持有 pgx 连接池，并发安全。
+// Store holds the pgx connection pool and is safe for concurrent use.
 type Store struct {
 	pool *pgxpool.Pool
 }
 
-// Open 创建连接池并验证连通性。
+// Open creates the connection pool and verifies connectivity.
 func Open(ctx context.Context, cfg config.PostgresConfig) (*Store, error) {
 	pcfg, err := pgxpool.ParseConfig(cfg.DSN)
 	if err != nil {
@@ -48,15 +48,15 @@ func Open(ctx context.Context, cfg config.PostgresConfig) (*Store, error) {
 	return &Store{pool: pool}, nil
 }
 
-// New 用已有的连接池构造 Store（测试用：每个测试一个指定 search_path 的连接池）。
+// New builds a Store from an existing pool (for tests: one pool per test with a specific search_path).
 func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
 
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
 func (s *Store) Close() { s.pool.Close() }
 
-// Migrate 执行 goose 迁移：up | down | status。
-// 使用 Postgres advisory lock，多个进程同时执行时只有一个会真正迁移，其余等待后发现已是最新版本。
+// Migrate runs goose migrations: up | down | status.
+// It uses a Postgres advisory lock: when several processes run it at once only one actually migrates; the others wait and then find the schema up to date.
 func Migrate(ctx context.Context, pool *pgxpool.Pool, command string, out io.Writer) error {
 	db := stdlib.OpenDBFromPool(pool)
 	defer db.Close()
@@ -95,7 +95,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, command string, out io.Wri
 	}
 }
 
-// mapErr 把常见的 PG 错误转换成包内的哨兵错误。
+// mapErr converts common PG errors into the package's sentinel errors.
 func mapErr(err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
@@ -105,7 +105,7 @@ func mapErr(err error) error {
 		switch pgErr.Code {
 		case "23505": // unique_violation
 			return fmt.Errorf("%w: %s", ErrConflict, pgErr.Detail)
-		case "23503", "22P02": // foreign_key_violation、非法 UUID 文本：都表示引用的对象不存在
+		case "23503", "22P02": // foreign_key_violation, invalid UUID text: both mean the referenced object does not exist
 			return ErrNotFound
 		}
 	}

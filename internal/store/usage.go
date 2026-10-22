@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// UsageRow 是 usage_daily 的一行（Phase 7 由 metering consumer 写入）。
+// UsageRow is one row of usage_daily (written by the metering consumer in Phase 7).
 type UsageRow struct {
 	Day              time.Time `json:"day"`
 	TenantID         string    `json:"tenant_id"`
@@ -21,10 +21,10 @@ type UsageRow struct {
 	FallbackCount    int64     `json:"fallback_count"`
 	PromptTokens     int64     `json:"prompt_tokens"`
 	CompletionTokens int64     `json:"completion_tokens"`
-	CostUSD          string    `json:"cost_usd"` // NUMERIC 按字符串返回，不经过 float 损失精度
+	CostUSD          string    `json:"cost_usd"` // NUMERIC is returned as a string to avoid float precision loss
 }
 
-// UsageFilter 的日期范围是闭区间 [From, To]。
+// UsageFilter's date range is the closed interval [From, To].
 type UsageFilter struct {
 	TenantID string
 	KeyID    string

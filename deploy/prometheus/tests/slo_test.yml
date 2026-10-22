@@ -4,7 +4,7 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # 每分钟 100 个成功请求；第 60~80 分钟每分钟额外 50 个 502（错误率 33%，燃烧率约 67）。
+  # 100 successful requests per minute; during minutes 60~80, an extra 50 502s per minute (error rate 33%, burn rate about 67).
   - name: fast burn pages, and clears once the short windows have passed
     interval: 1m
     input_series:
@@ -22,7 +22,7 @@ tests:
             exp_annotations:
               summary: "Gateway is burning its availability error budget fast"
               description: "The 5xx ratio is far above the SLO; at this rate the monthly budget is gone within days. Check the Resilience dashboard."
-      # 故障在第 80 分钟结束：5m 窗口已经干净，但 30m 窗口仍覆盖故障期，6h/30m 这一组仍在告警
+      # The outage ends at minute 80: the 5m window is already clean, but the 30m window still covers the outage, so the 6h/30m pair is still alerting
       - eval_time: 100m
         alertname: GatewayErrorBudgetBurnFast
         exp_alerts:
@@ -32,12 +32,12 @@ tests:
             exp_annotations:
               summary: "Gateway is burning its availability error budget fast"
               description: "The 5xx ratio is far above the SLO; at this rate the monthly budget is gone within days. Check the Resilience dashboard."
-      # 30m 窗口滑过故障期之后告警消失
+      # The alert clears once the 30m window slides past the outage
       - eval_time: 115m
         alertname: GatewayErrorBudgetBurnFast
         exp_alerts: []
 
-  # 3 分钟的抖动：短窗口超过阈值，但长窗口没有，不告警。
+  # A 3-minute blip: the short window exceeds the threshold but the long window does not, so no alert.
   - name: a short blip does not page
     interval: 1m
     input_series:
@@ -53,7 +53,7 @@ tests:
         alertname: GatewayErrorBudgetBurnFast
         exp_alerts: []
 
-  # 错误率 1%（燃烧率约 2）持续一天：只开工单，不呼人。
+  # 1% error rate (burn rate about 2) for a whole day: ticket only, no page.
   - name: slow burn opens a ticket but does not page
     interval: 1m
     input_series:
@@ -74,7 +74,7 @@ tests:
         alertname: GatewayErrorBudgetBurnFast
         exp_alerts: []
 
-  # 大量 429：不进分母，否则会把 10% 的错误率稀释到 1% 以下而不告警。
+  # Lots of 429s: excluded from the denominator, otherwise they would dilute a 10% error rate below 1% and suppress the alert.
   - name: 429 and 499 are excluded from the SLI
     interval: 1m
     input_series:

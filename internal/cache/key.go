@@ -1,4 +1,4 @@
-// Package cache 实现响应缓存：精确缓存、进程内 singleflight、语义缓存（DESIGN.md §16）。
+// Package cache implements response caching: exact cache, in-process singleflight, semantic cache (DESIGN.md §16).
 package cache
 
 import (
@@ -10,27 +10,27 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 )
 
-// schemaVersion 进入每个 cache key：缓存格式或规范化规则变化时改它，旧条目全部失效。
+// schemaVersion is part of every cache key: bump it when the cache format or normalization rules change, invalidating all old entries.
 const schemaVersion = "v1"
 
-// excludedFields 不影响输出，不参与 cache key。其余字段（包括网关不认识的）全部参与：宁可少命中，不能错命中。
+// excludedFields don't affect output and are left out of the cache key. All other fields (including ones the gateway doesn't recognize) are included: better to miss than to hit wrongly.
 var excludedFields = []string{"stream", "stream_options", "user"}
 
-// Material 是一个请求在缓存层面的身份。
+// Material is a request's identity at the cache layer.
 type Material struct {
-	Key string // 精确缓存的 key（hex）
-	// CtxHash 是除最后一条用户消息之外全部内容（system prompt、历史、参数）的哈希：语义缓存只在
-	// “除了最后一个问题，其他都完全相同”的请求之间匹配。
+	Key string // exact-cache key (hex)
+	// CtxHash hashes everything except the last user message (system prompt, history, params): the semantic cache only matches
+	// between requests that are "identical except for the last question".
 	CtxHash string
-	// Query 是最后一条用户消息的文本，语义缓存对它做 embedding；最后一条不是纯文本的用户消息时为空。
+	// Query is the text of the last user message, which the semantic cache embeds; empty when the last user message isn't plain text.
 	Query string
 }
 
-// Compute 计算请求的缓存身份。effective 是真正发给首选目标的请求（已注入目标默认参数、删除 drop_params）。
+// Compute computes a request's cache identity. effective is the request actually sent to the primary target (target default params injected, drop_params removed).
 //
-// 规范化的原则：上游解析后看到的内容不同，就不共用缓存（DESIGN.md §16.5）。因此只做 JSON 层面
-// 没有语义的规范化——对象键排序、去掉无意义的空白；数字保留原文，不做 Unicode 规范化，
-// 不折叠单文本片段，不去首尾空白。
+// Normalization principle: if upstream would see different content after parsing, don't share a cache entry (DESIGN.md §16.5). So we only apply
+// semantics-free normalization at the JSON level — sort object keys, drop insignificant whitespace; numbers keep their original text, no Unicode normalization,
+// no collapsing of single text parts, no trimming of leading/trailing whitespace.
 func Compute(tenantID, alias, targetID string, effective *openai.ChatCompletionRequest) (Material, error) {
 	raw, err := json.Marshal(effective)
 	if err != nil {
@@ -38,7 +38,7 @@ func Compute(tenantID, alias, targetID string, effective *openai.ChatCompletionR
 	}
 	var body map[string]any
 	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber() // 数字保留原文：0.7 与 0.70 发给上游的文本不同
+	dec.UseNumber() // numbers keep their original text: 0.7 and 0.70 send different text upstream
 	if err := dec.Decode(&body); err != nil {
 		return Material{}, err
 	}
@@ -72,7 +72,7 @@ func Compute(tenantID, alias, targetID string, effective *openai.ChatCompletionR
 	return m, nil
 }
 
-// canonical 序列化为规范形式：encoding/json 对 map 的键按字典序输出，json.Number 保持原文。
+// canonical serializes to canonical form: encoding/json emits map keys in sorted order, and json.Number keeps its original text.
 func canonical(v any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)

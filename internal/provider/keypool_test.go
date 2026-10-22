@@ -22,7 +22,7 @@ func (c *clock) advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// memStore 是 CooldownStore 的内存实现，模拟多个实例共享的 Redis。
+// memStore is an in-memory CooldownStore, simulating the Redis shared by multiple instances.
 type memStore struct {
 	mu     sync.Mutex
 	until  map[string]time.Time
@@ -93,7 +93,7 @@ func TestSmoothWeightedRoundRobin(t *testing.T) {
 	if counts["a"] != 200 || counts["b"] != 100 {
 		t.Fatalf("counts = %v, want a:200 b:100", counts)
 	}
-	if seq != "abaaba" { // SWRR 把 b 均匀地插在 a 之间，而不是 aab aab
+	if seq != "abaaba" { // SWRR spreads b evenly between the a's, rather than aab aab
 		t.Fatalf("sequence %q, want smooth interleaving abaaba", seq)
 	}
 }
@@ -109,7 +109,7 @@ func TestCooldowns(t *testing.T) {
 	ctx := context.Background()
 	a := provider.Key{ID: "a"}
 
-	// 连续 429：1s → 2s → 4s
+	// consecutive 429s: 1s → 2s → 4s
 	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
 		p.Report(ctx, a, rl(0))
 		if got := pickID(t, p, nil); got != "b" {
@@ -121,14 +121,14 @@ func TestCooldowns(t *testing.T) {
 		}
 		c.advance(time.Millisecond)
 	}
-	// 上游给的 Retry-After 更长时，以它为准
+	// when the upstream's Retry-After is longer, it wins
 	p.Report(ctx, a, rl(30*time.Second))
 	c.advance(29 * time.Second)
 	if _, err := p.Pick(ctx, map[string]bool{"b": true}); err == nil {
 		t.Fatal("Retry-After 30s must be honored")
 	}
 	c.advance(time.Second)
-	// 成功后连续计数清零，下一次 429 回到 base
+	// a success resets the consecutive count; the next 429 goes back to base
 	p.Report(ctx, a, nil)
 	p.Report(ctx, a, rl(0))
 	c.advance(time.Second)
@@ -143,7 +143,7 @@ func TestCooldowns(t *testing.T) {
 	}
 	c.advance(time.Minute)
 	p.Report(ctx, a, &provider.UpstreamError{Kind: provider.KindAuth, StatusCode: 401})
-	p.Report(ctx, provider.Key{ID: "b"}, &provider.UpstreamError{Kind: provider.KindServer, StatusCode: 500}) // 5xx 不冷却
+	p.Report(ctx, provider.Key{ID: "b"}, &provider.UpstreamError{Kind: provider.KindServer, StatusCode: 500}) // 5xx does not trigger cooldown
 	_, err := p.Pick(ctx, map[string]bool{"b": true})
 	var nk *provider.NoKeyError
 	if !errors.As(err, &nk) || nk.RetryAfter != time.Hour {
@@ -160,9 +160,9 @@ func TestCooldownIsSharedAcrossInstances(t *testing.T) {
 	keys := []provider.Key{{ID: "a"}, {ID: "b"}}
 	p1 := newPool(c, store, append([]provider.Key(nil), keys...)...)
 	p2 := newPool(c, store, append([]provider.Key(nil), keys...)...)
-	pickID(t, p2, nil) // p2 已同步过一次
+	pickID(t, p2, nil) // p2 has already synced once
 	p1.Report(context.Background(), provider.Key{ID: "a"}, rl(time.Minute))
-	c.advance(time.Second) // 超过本地视图的刷新间隔
+	c.advance(time.Second) // past the local view's refresh interval
 	for i := 0; i < 4; i++ {
 		if got := pickID(t, p2, nil); got != "b" {
 			t.Fatalf("instance 2 picked %s; the cooldown set by instance 1 must be shared", got)

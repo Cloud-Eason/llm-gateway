@@ -30,7 +30,7 @@ func (c *clock) advance(d time.Duration) {
 	c.t = c.t.Add(d)
 }
 
-// upstream 是一个运行在 httptest 上的 mockllm，作为一个 provider。
+// upstream is a mockllm running on httptest, acting as one provider.
 type upstream struct {
 	name string
 	mock *mockllm.Server
@@ -76,7 +76,7 @@ func (u *upstream) set(t *testing.T, mutate func(*mockllm.Config)) {
 
 func (u *upstream) requests() int64 { return u.mock.Stats().Requests }
 
-// leaseLog 记录上游名额的获取与归还顺序。
+// leaseLog records the order in which upstream slots are acquired and released.
 type leaseLog struct {
 	mu       sync.Mutex
 	events   []string
@@ -157,12 +157,12 @@ func unary(e *router.Executor, route router.Route) (*router.Report, error) {
 	return rep, err
 }
 
-// 1. 主上游 50% 错误：重试 + fallback 后最终成功率 ≥ 99%，且重试受预算限制。
+// 1. Primary upstream at 50% errors: with retries + fallback the final success rate is ≥ 99%, and retries are bounded by the budget.
 func TestFaultInjection50PercentErrors(t *testing.T) {
 	a, b := newUpstream(t, "a50"), newUpstream(t, "b50")
 	a.set(t, func(c *mockllm.Config) { c.ErrorRate = 0.5 })
 	br := defaultBreaker()
-	br.FailureRate = 0.9 // 本用例只观察重试与 fallback，不让熔断器介入
+	br.FailureRate = 0.9 // this case only observes retries and fallback; keep the circuit breaker out of it
 	s := &setup{ups: []*upstream{a, b}, clk: &clock{t: time.Now()}, breaker: br}
 	e, route := s.build(t)
 
@@ -184,13 +184,13 @@ func TestFaultInjection50PercentErrors(t *testing.T) {
 	if fallbacks == 0 {
 		t.Fatal("expected some requests to be served by the fallback")
 	}
-	// 重试预算 10%：主上游收到的请求 ≤ 原始请求 × 1.1（加 1 的取整余量）
+	// retry budget 10%: requests reaching the primary upstream ≤ original requests × 1.1 (plus 1 for rounding)
 	if got := a.requests(); got > n*11/10+1 {
 		t.Fatalf("primary received %d requests for %d originals: retry budget not enforced", got, n)
 	}
 }
 
-// 2. 主上游 100% 错误：熔断打开后不再到达主上游；半开只放一个探测；恢复后关闭。
+// 2. Primary upstream at 100% errors: once the breaker opens, nothing reaches the primary; half-open lets exactly one probe through; closes after recovery.
 func TestCircuitBreakerStopsTrafficAndRecovers(t *testing.T) {
 	a, b := newUpstream(t, "a100"), newUpstream(t, "b100")
 	a.set(t, func(c *mockllm.Config) { c.ErrorRate = 1 })
@@ -214,7 +214,7 @@ func TestCircuitBreakerStopsTrafficAndRecovers(t *testing.T) {
 		t.Fatalf("primary received %d requests while the breaker was open", a.requests()-opened)
 	}
 
-	clk.advance(15 * time.Second) // 半开：只放一个探测，探测失败 → 重新打开
+	clk.advance(15 * time.Second) // half-open: only one probe passes; probe fails → reopen
 	for i := 0; i < 5; i++ {
 		_, _ = unary(e, route)
 	}
@@ -237,7 +237,7 @@ func TestCircuitBreakerStopsTrafficAndRecovers(t *testing.T) {
 	}
 }
 
-// 3. 主上游 50% 挂起：TTFT 超时后不在主上游重试、直接 fallback，在总预算内完成。
+// 3. Primary upstream hangs 50% of the time: after the TTFT timeout, don't retry on the primary; fall back directly and finish within the total budget.
 func TestTimeoutFallsBackWithoutRetry(t *testing.T) {
 	a, b := newUpstream(t, "ahang"), newUpstream(t, "bhang")
 	a.set(t, func(c *mockllm.Config) { c.HangRate = 0.5 })
@@ -264,12 +264,12 @@ func TestTimeoutFallsBackWithoutRetry(t *testing.T) {
 	}
 }
 
-// 4. 429：冷却该 key 并透明换 key，不消耗重试预算；全部 key 429 时每个请求最多 1 + 2 次上游请求。
+// 4. 429: cool down that key and switch keys transparently without consuming retry budget; when all keys return 429, each request makes at most 1 + 2 upstream requests.
 func TestRateLimitedKeySwitching(t *testing.T) {
 	a, b := newUpstream(t, "a429", "k0", "k1"), newUpstream(t, "b429")
 	a.set(t, func(c *mockllm.Config) { c.RateLimitKeys = []string{"a429-k0"} })
 	s := &setup{ups: []*upstream{a, b}, clk: &clock{t: time.Now()}, breaker: defaultBreaker(),
-		retry: func(c *router.ExecConfig) { c.BudgetRatio, c.MinRetriesPerSec = 0, 0 }} // 没有任何重试预算
+		retry: func(c *router.ExecConfig) { c.BudgetRatio, c.MinRetriesPerSec = 0, 0 }} // no retry budget at all
 	e, route := s.build(t)
 
 	for i := 0; i < 20; i++ {
@@ -295,7 +295,7 @@ func TestRateLimitedKeySwitching(t *testing.T) {
 	}
 }
 
-// 4b. 401 冷却到期后的探测失败：透明换到其他 key，用户请求成功。
+// 4b. Probe fails after a 401 cooldown expires: switch transparently to another key; the user request succeeds.
 func TestAuthProbeFailureIsTransparent(t *testing.T) {
 	a, b := newUpstream(t, "a401", "k0", "k1"), newUpstream(t, "b401")
 	a.set(t, func(c *mockllm.Config) { c.AuthFailKeys = []string{"a401-k0"} })
@@ -310,14 +310,14 @@ func TestAuthProbeFailureIsTransparent(t *testing.T) {
 				t.Fatalf("round %d request %d: %v %s", round, i, err, rep.AttemptsHeader())
 			}
 		}
-		clk.advance(time.Hour) // 冷却到期，下一轮的第一个请求会探测 k0
+		clk.advance(time.Hour) // cooldown expired; the first request of the next round probes k0
 	}
 	if got := a.mock.Stats().ByKey["a401-k0"]; got != 2 {
 		t.Fatalf("invalid key was tried %d times, want 2 (initial + one probe after the cooldown)", got)
 	}
 }
 
-// 4c. 能力：没有任何目标支持 → CapabilityError；唯一支持的目标熔断打开 → UnavailableError。
+// 4c. Capabilities: no target supports it → CapabilityError; the only supporting target's breaker is open → UnavailableError.
 func TestCapabilities(t *testing.T) {
 	a, b := newUpstream(t, "acap"), newUpstream(t, "bcap")
 	a.set(t, func(c *mockllm.Config) { c.ErrorRate = 1 })
@@ -334,7 +334,7 @@ func TestCapabilities(t *testing.T) {
 		t.Fatalf("got %v, want CapabilityError(json_schema)", err)
 	}
 	vision := `,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]`
-	for i := 0; i < 10; i++ { // 只有 a 支持 vision，打开它的熔断器
+	for i := 0; i < 10; i++ { // only a supports vision; open its circuit breaker
 		_, _ = call(vision)
 	}
 	rep, err := call(vision)
@@ -347,7 +347,7 @@ func TestCapabilities(t *testing.T) {
 	}
 }
 
-// 6. 每次尝试结束后立即归还上游名额（退避期间不占名额），成功的流式请求在 Close 时归还。
+// 6. The upstream slot is released right after each attempt (no slot held during backoff); a successful streaming request releases it on Close.
 func TestLeasesReleasedPerAttempt(t *testing.T) {
 	a, b := newUpstream(t, "alease"), newUpstream(t, "blease")
 	a.set(t, func(c *mockllm.Config) { c.ErrorRate = 1 })

@@ -25,7 +25,7 @@ func TestCost(t *testing.T) {
 		raw  string
 		want float64
 	}{
-		// DeepSeek：命中 600、未命中 400、输出 1000（其中推理 700，按输出计价）
+		// DeepSeek: 600 hit, 400 miss, 1000 output (700 of it reasoning, priced as output)
 		{"deepseek", `{"prompt_tokens":1000,"completion_tokens":1000,"prompt_cache_hit_tokens":600,"prompt_cache_miss_tokens":400,"completion_tokens_details":{"reasoning_tokens":700}}`,
 			(600*0.1 + 400*1 + 1000*2) / 1e6},
 		{"openai", `{"prompt_tokens":1000,"completion_tokens":10,"prompt_tokens_details":{"cached_tokens":1000}}`, (1000*0.1 + 10*2) / 1e6},

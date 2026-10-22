@@ -5,12 +5,12 @@ import (
 	"time"
 )
 
-// breaker 是 Redis 短路器：连续失败 threshold 次后短路 openFor，这段时间内不再访问 Redis，
-// 请求直接走降级逻辑，避免每个请求都白等一次超时。冷却结束后只放行一个探测请求，
-// 其余请求在探测返回前继续降级；探测成功则恢复，失败则再短路一轮（DESIGN.md §11.6）。
+// breaker is the Redis short-circuit breaker: after threshold consecutive failures it short-circuits for openFor, during which Redis is not accessed
+// and requests go straight to the degradation logic instead of each waiting out a timeout. When the cooldown ends, only one probe request is let through;
+// other requests stay degraded until the probe returns. If the probe succeeds it recovers, otherwise it short-circuits for another round (DESIGN.md §11.6).
 //
-// 它只看“连续失败”而不是滑动窗口失败率：Redis 的故障通常是全有或全无，连续失败足以判断；
-// Phase 4 针对上游的熔断器才需要失败率和慢调用比例。
+// It looks only at "consecutive failures" rather than a sliding-window failure rate: Redis failures are usually all-or-nothing, so consecutive failures suffice;
+// only the Phase 4 upstream circuit breaker needs failure rates and slow-call ratios.
 type breaker struct {
 	mu        sync.Mutex
 	threshold int
@@ -28,7 +28,7 @@ func newBreaker(threshold int, openFor time.Duration, now func() time.Time, onCh
 	return &breaker{threshold: threshold, openFor: openFor, now: now, onChange: onChange}
 }
 
-// allow 返回是否可以访问 Redis；probe 为 true 表示这是冷却结束后的探测请求，调用方必须用 record 报告结果。
+// allow reports whether Redis may be accessed; probe = true means this is the probe after the cooldown, and the caller must report the result via record.
 func (b *breaker) allow() (ok, probe bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -42,14 +42,14 @@ func (b *breaker) allow() (ok, probe bool) {
 	return true, true
 }
 
-// closed 报告当前是否允许普通（非探测）访问。对账等不适合做探测的调用用它判断。
+// closed reports whether ordinary (non-probe) access is currently allowed. Calls unsuitable as probes, such as settlement, use it.
 func (b *breaker) closed() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return !b.open
 }
 
-// record 报告一次 Redis 调用的结果。超时也是失败（调用方传入的 err 包含 context.DeadlineExceeded）。
+// record reports the result of one Redis call. Timeouts are failures too (the caller's err includes context.DeadlineExceeded).
 func (b *breaker) record(probe bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

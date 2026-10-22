@@ -43,14 +43,14 @@ func TestBreakerOpensAfterConsecutiveFailuresAndProbesOnce(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		b.record(false, errBoom)
 	}
-	b.record(false, nil) // 成功会清零连续失败计数
+	b.record(false, nil) // a success resets the consecutive-failure count
 	for i := 0; i < 2; i++ {
 		b.record(false, errBoom)
 	}
 	if ok, _ := b.allow(); !ok {
 		t.Fatal("2 consecutive failures must not open a threshold-3 breaker")
 	}
-	b.record(false, context.DeadlineExceeded) // 超时同样计为失败
+	b.record(false, context.DeadlineExceeded) // timeouts count as failures too
 	if ok, _ := b.allow(); ok || b.closed() {
 		t.Fatal("breaker must be open after 3 consecutive failures")
 	}
@@ -65,7 +65,7 @@ func TestBreakerOpensAfterConsecutiveFailuresAndProbesOnce(t *testing.T) {
 			t.Fatal("only one probe may be in flight")
 		}
 	}
-	b.record(true, errBoom) // 探测失败：再短路一轮
+	b.record(true, errBoom) // probe failed: short-circuit for another round
 	if ok, _ := b.allow(); ok {
 		t.Fatal("failed probe must re-open the breaker")
 	}
@@ -83,7 +83,7 @@ func TestBreakerOpensAfterConsecutiveFailuresAndProbesOnce(t *testing.T) {
 func TestLocalBucketsMatchLuaSemantics(t *testing.T) {
 	c := newClock()
 	l := newLocalBuckets()
-	rpm := bucketSpec{key: "r", rate: 1.0 / 1000, cap: 2} // 1 个/秒，容量 2
+	rpm := bucketSpec{key: "r", rate: 1.0 / 1000, cap: 2} // 1 per second, capacity 2
 	tpm := bucketSpec{key: "t", rate: 10.0 / 1000, cap: 100}
 
 	for i := 0; i < 2; i++ {
@@ -99,16 +99,16 @@ func TestLocalBucketsMatchLuaSemantics(t *testing.T) {
 		t.Fatalf("rejected request must not consume TPM: remaining %d, want 80", d.tpmRemaining)
 	}
 
-	// 欠账：实际用量远超预扣，余额被截断在 -maxDebt
+	// Debt: actual usage far exceeds the reservation; the balance is clamped at -maxDebt
 	l.adjust(tpm, 1000, 50, c.now())
 	c.advance(time.Second)
 	d = l.reserve(rpm, tpm, 10, 100, c.now())
-	// 余额 -50 + 10(补充) = -40，需要 10 → 等 (40+10)/0.01 = 5000ms
+	// balance -50 + 10 (refill) = -40, need 10 → wait (40+10)/0.01 = 5000ms
 	if d.allowed || d.dim != DimTPM || d.retry != 5*time.Second {
 		t.Fatalf("got %+v, want tpm rejection with 5s retry", d)
 	}
 
-	// 全局容量允许、但超过本地 1/N 容量的大请求：本地桶满时放行并进入欠账
+	// A large request allowed by global capacity but exceeding the local 1/N capacity: let through when the local bucket is full, going into debt
 	small := bucketSpec{key: "s", rate: 1, cap: 30}
 	if d := l.reserve(bucketSpec{key: "r2", rate: 1, cap: 10}, small, 50, 90, c.now()); !d.allowed {
 		t.Fatal("a request within the global capacity must pass when the local bucket is full")
@@ -127,7 +127,7 @@ func TestFormatReset(t *testing.T) {
 	}
 }
 
-// Redis 不可达（连接被拒绝）时按配置降级；不需要 Docker。
+// When Redis is unreachable (connection refused) it degrades per configuration; no Docker needed.
 func TestDegradedModes(t *testing.T) {
 	unreachable := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, ContextTimeoutEnabled: true})
 	defer unreachable.Close()
@@ -164,7 +164,7 @@ func TestDegradedModes(t *testing.T) {
 		})
 	}
 
-	// local 模式：每实例 RPM = 4 / 2 = 2
+	// local mode: per-instance RPM = 4 / 2 = 2
 	m := observability.NewMetrics()
 	cfg := base
 	cfg.OnRedisError, cfg.QuotaOnRedisError = config.OnErrorLocal, config.OnErrorOpen

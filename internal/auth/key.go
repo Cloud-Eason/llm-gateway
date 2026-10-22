@@ -1,5 +1,5 @@
-// Package auth 实现 API Key 认证：key 的生成与校验、两级认证缓存、跨实例的缓存失效。
-// 设计见 docs/DESIGN.md §10.2、§10.3。
+// Package auth implements API key authentication: key generation and validation, a two-level auth cache, and cross-instance cache invalidation.
+// Design: docs/DESIGN.md §10.2, §10.3.
 package auth
 
 import (
@@ -10,30 +10,30 @@ import (
 )
 
 const (
-	// KeyPrefix 是所有网关 key 的固定前缀，便于 secret scanner 识别泄漏。
+	// KeyPrefix is the fixed prefix of every gateway key, so secret scanners can detect leaks.
 	KeyPrefix = "sk-gw-"
-	// randomLen = ⌈256 / log2(62)⌉：32 字节随机数的 base62 表示，左补零到固定长度。
+	// randomLen = ⌈256 / log2(62)⌉: base62 encoding of 32 random bytes, left-padded with zeros to a fixed length.
 	randomLen = 43
-	// KeyLen 是完整 key 的长度。
+	// KeyLen is the length of a complete key.
 	KeyLen = len(KeyPrefix) + randomLen
-	// displayLen 是入库的明文部分：前缀 + 随机部分前 8 位，仅用于识别。
+	// displayLen is the plaintext part stored in the database: prefix + first 8 random characters, for identification only.
 	displayLen = len(KeyPrefix) + 8
 )
 
-// GeneratedKey 是新生成的 key。Plaintext 只返回给创建者一次，不落库。
+// GeneratedKey is a newly generated key. Plaintext is returned to the creator exactly once and never stored.
 type GeneratedKey struct {
 	Plaintext string
 	Prefix    string
 	Hash      [sha256.Size]byte
 }
 
-// GenerateKey 用 crypto/rand 生成 sk-gw- + base62(32 字节) 的 key。
+// GenerateKey generates an sk-gw- + base62(32 bytes) key using crypto/rand.
 func GenerateKey() (GeneratedKey, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		return GeneratedKey{}, err
 	}
-	random := new(big.Int).SetBytes(b[:]).Text(62) // big.Int 的 62 进制字符集为 0-9a-zA-Z
+	random := new(big.Int).SetBytes(b[:]).Text(62) // big.Int's base-62 alphabet is 0-9a-zA-Z
 	plaintext := KeyPrefix + strings.Repeat("0", randomLen-len(random)) + random
 	return GeneratedKey{
 		Plaintext: plaintext,
@@ -42,7 +42,7 @@ func GenerateKey() (GeneratedKey, error) {
 	}, nil
 }
 
-// ParseKey 校验 key 的格式并返回其哈希。格式不对的 key 直接拒绝，不查任何缓存或数据库。
+// ParseKey validates the key format and returns its hash. Malformed keys are rejected without touching any cache or the database.
 func ParseKey(s string) ([sha256.Size]byte, bool) {
 	if len(s) != KeyLen || !strings.HasPrefix(s, KeyPrefix) {
 		return [sha256.Size]byte{}, false

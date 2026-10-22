@@ -13,10 +13,10 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/store"
 )
 
-// Nullable 区分 JSON 中“没有这个字段”“字段为 null”“字段有值”三种情况，用于 PATCH 的 merge 语义。
+// Nullable distinguishes three JSON cases: "field absent", "field is null" and "field has a value"; used for PATCH merge semantics.
 type Nullable[T any] struct {
-	Set   bool // 请求中出现了这个字段
-	Valid bool // 值不是 null
+	Set   bool // the field is present in the request
+	Valid bool // the value is not null
 	V     T
 }
 
@@ -53,7 +53,7 @@ func validStatus(s string) error {
 	return nil
 }
 
-// validModels 去重并校验别名。别名不要求当前存在：允许先授权、后上线模型。
+// validModels deduplicates and validates aliases. Aliases need not exist yet: access can be granted before a model goes live.
 func validModels(models []string) ([]string, error) {
 	out := make([]string, 0, len(models))
 	for _, m := range models {
@@ -149,7 +149,7 @@ func (h *handler) updateTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	ok := true
 	if res.Changed {
-		// PG 已提交，再失效缓存（DESIGN.md §10.3 的顺序）。租户名和状态都在每个 key 的授权快照里。
+		// PG has committed; now invalidate the cache (the ordering in DESIGN.md §10.3). Tenant name and status are in every key's authorization snapshot.
 		ok = h.inv.Tenant(r.Context(), res.Tenant.ID, res.KeyHashes)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tenant": res.Tenant, "cache_invalidation": invalidationResult(res.Changed, ok)})
@@ -220,7 +220,7 @@ func (h *handler) createKey(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	// 明文只出现在这一个响应里：禁止任何中间层缓存它。
+	// The plaintext appears only in this one response: forbid any intermediary from caching it.
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, map[string]any{"key": k, "api_key": gen.Plaintext})
 }
@@ -250,7 +250,7 @@ func (h *handler) updateKey(w http.ResponseWriter, r *http.Request) {
 		RPMLimit      *int                `json:"rpm_limit"`
 		TPMLimit      *int                `json:"tpm_limit"`
 		Status        *string             `json:"status"`
-		ExpiresAt     Nullable[time.Time] `json:"expires_at"` // null 表示取消过期时间
+		ExpiresAt     Nullable[time.Time] `json:"expires_at"` // null clears the expiry
 	}
 	if err := decode(r, &body); err != nil {
 		fail(w, r, err)
@@ -296,7 +296,7 @@ func (h *handler) updateKey(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// setQuota 是 PUT 语义：两个字段整体替换，缺省即 null（不限）。
+// setQuota has PUT semantics: both fields are replaced together; omitted means null (unlimited).
 func (h *handler) setQuota(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		DailyTokenLimit   *int64 `json:"daily_token_limit"`

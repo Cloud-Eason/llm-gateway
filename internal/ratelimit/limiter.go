@@ -1,5 +1,5 @@
-// Package ratelimit 实现分布式限流：用户侧的 RPM / TPM / 日月配额，以及上游侧的速率与并发保护。
-// 设计见 docs/DESIGN.md §11。
+// Package ratelimit implements distributed rate limiting: user-side RPM / TPM / daily and monthly quotas, plus upstream-side rate and concurrency protection.
+// Design: docs/DESIGN.md §11.
 package ratelimit
 
 import (
@@ -19,14 +19,14 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 )
 
-// 拒绝的维度，同时用作 llm_ratelimit_rejections_total 的标签。
+// Rejection dimensions, also used as labels of llm_ratelimit_rejections_total.
 const (
 	DimRPM             = "rpm"
 	DimTPM             = "tpm"
 	DimRequestTooLarge = "request_too_large"
 	DimQuotaDaily      = "quota_daily"
 	DimQuotaMonthly    = "quota_monthly"
-	// DimUnavailable：Redis 不可用且降级策略为 closed。
+	// DimUnavailable: Redis is unavailable and the degradation policy is closed.
 	DimUnavailable = "unavailable"
 )
 
@@ -53,7 +53,7 @@ var (
 
 var errShortCircuited = errors.New("redis short-circuited")
 
-// 不限额时使用的参数：足够大，令牌桶永远不会成为瓶颈。只用于上游侧（用户 key 的限额在库里必须为正）。
+// Parameters used when there is no limit: large enough that the token bucket is never the bottleneck. Upstream side only (user key limits in the database must be positive).
 const (
 	unlimitedRate = 1e12
 	unlimitedCap  = 1e15
@@ -62,15 +62,15 @@ const (
 type Options struct {
 	Config    config.RateLimitConfig
 	KeyPrefix string
-	// OpTimeout 是单次 Redis 调用的超时（redis.op_timeout，默认 50ms）。
+	// OpTimeout is the timeout of a single Redis call (redis.op_timeout, default 50ms).
 	OpTimeout time.Duration
 	Metrics   *observability.Metrics
 	Logger    *slog.Logger
-	// Now 仅用于测试：设置后 Lua 脚本使用注入的时间而不是 Redis TIME，本地桶和配额周期也使用它。
+	// Now is for tests only: when set, the Lua scripts use the injected time instead of Redis TIME, and so do local buckets and quota periods.
 	Now func() time.Time
 }
 
-// Limiter 并发安全。
+// Limiter is safe for concurrent use.
 type Limiter struct {
 	rdb       redis.UniversalClient
 	cfg       config.RateLimitConfig
@@ -117,7 +117,7 @@ func New(rdb redis.UniversalClient, opts Options) *Limiter {
 	return l
 }
 
-// Limits 是一个 API Key 的限额（来自授权快照）。配额为 0 表示不限。
+// Limits are an API key's limits (from the authorization snapshot). A quota of 0 means unlimited.
 type Limits struct {
 	RPM          int
 	TPM          int
@@ -125,33 +125,33 @@ type Limits struct {
 	MonthlyQuota int64
 }
 
-// BucketState 用于 x-ratelimit-* 响应头。
+// BucketState feeds the x-ratelimit-* response headers.
 type BucketState struct {
 	Limit     int64
 	Remaining int64
 	Reset     time.Duration
 }
 
-// Decision 是一次限流检查的结果。
+// Decision is the result of one rate-limit check.
 type Decision struct {
 	Allowed    bool
-	Dimension  string // 被拒绝的维度；放行时为空
+	Dimension  string // the rejected dimension; empty when allowed
 	RetryAfter time.Duration
 	Requests   BucketState
 	Tokens     BucketState
-	Degraded   bool // 由降级逻辑做出的决定
-	// Cost 和 TPMCapacity 用于 request_too_large 的错误信息。
+	Degraded   bool // decision made by the degradation logic
+	// Cost and TPMCapacity are used in the request_too_large error message.
 	Cost        int64
 	TPMCapacity int64
 }
 
 type bucketSpec struct {
 	key  string
-	rate float64 // 令牌/毫秒
+	rate float64 // tokens per millisecond
 	cap  float64
 }
 
-// scaled 返回本地降级模式下的 1/N 份额。
+// scaled returns the 1/N share for local degraded mode.
 func (s bucketSpec) scaled(n int) bucketSpec {
 	return bucketSpec{key: s.key, rate: s.rate / float64(n), cap: math.Max(1, s.cap/float64(n))}
 }
@@ -169,7 +169,7 @@ type rawDecision struct {
 type backendKind int
 
 const (
-	backendNone  backendKind = iota // open 降级：没有扣减，也不需要对账
+	backendNone  backendKind = iota // open degradation: nothing was deducted, so nothing to settle
 	backendRedis                    //
 	backendLocal                    //
 )
@@ -181,7 +181,7 @@ func (l *Limiter) spec(key string, limit int, ratio float64) bucketSpec {
 	return bucketSpec{key: l.prefix + key, rate: float64(limit) / 60000, cap: math.Max(1, math.Ceil(float64(limit)*ratio))}
 }
 
-// quotaKeys 返回当前 UTC 日/月的配额计数 key 及其 TTL（周期结束后再留 1 天）。
+// quotaKeys returns the quota counter keys for the current UTC day/month and their TTLs (one extra day after the period ends).
 func (l *Limiter) quotaKeys(keyID string) (day, month string, dayTTL, monthTTL time.Duration) {
 	now := l.now().UTC()
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
@@ -195,13 +195,13 @@ func (l *Limiter) quotaKeys(keyID string) (day, month string, dayTTL, monthTTL t
 
 func (l *Limiter) nowArg() string {
 	if !l.injected {
-		return "" // 脚本内使用 Redis TIME
+		return "" // the script uses Redis TIME
 	}
 	return strconv.FormatInt(l.now().UnixMilli(), 10)
 }
 
-// call 执行一个 Redis 操作：经过短路器、使用脱离请求的 context + 短超时（客户端断开不应被计为 Redis 故障），
-// 并记录延迟。超时同样计为失败。
+// call runs one Redis operation: through the short-circuit breaker, with a context detached from the request plus a short timeout (a client disconnect must not count as a Redis failure),
+// and records latency. Timeouts also count as failures.
 func (l *Limiter) call(ctx context.Context, op string, timeout time.Duration, probeAllowed bool, fn func(context.Context) error) error {
 	var ok, probe bool
 	if probeAllowed {
@@ -221,7 +221,7 @@ func (l *Limiter) call(ctx context.Context, op string, timeout time.Duration, pr
 	return err
 }
 
-// reserveReq 是一次原子检查：RPM + TPM，可选配额。
+// reserveReq is one atomic check: RPM + TPM, optionally quotas.
 type reserveReq struct {
 	rpm, tpm         bucketSpec
 	cost             int64
@@ -252,7 +252,7 @@ func (l *Limiter) redisReserve(ctx context.Context, op string, q reserveReq) (ra
 	}, nil
 }
 
-// reserve 先走 Redis，失败或短路时按 on_redis_error 降级。返回 backendNone 时 raw.allowed 已经设置好。
+// reserve tries Redis first and degrades per on_redis_error on failure or short circuit. When it returns backendNone, raw.allowed is already set.
 func (l *Limiter) reserve(ctx context.Context, op string, q reserveReq) (rawDecision, backendKind) {
 	raw, err := l.redisReserve(ctx, op, q)
 	if err == nil {
@@ -276,8 +276,8 @@ func (l *Limiter) reserve(ctx context.Context, op string, q reserveReq) (rawDeci
 	return l.local.reserve(q.rpm.scaled(n), q.tpm.scaled(n), q.cost, q.tpm.cap, l.now()), backendLocal
 }
 
-// Reserve 原子地检查 RPM、TPM 与日/月配额，并预扣 1 个请求和 cost 个 token（DESIGN.md §11.1）。
-// 任何一项不通过就不修改任何状态，返回的 Reservation 为 nil。放行时调用方必须在所有路径上调用 Settle。
+// Reserve atomically checks RPM, TPM and daily/monthly quotas, and reserves 1 request and cost tokens (DESIGN.md §11.1).
+// If any check fails, no state is modified and the returned Reservation is nil. When allowed, the caller must call Settle on every path.
 func (l *Limiter) Reserve(ctx context.Context, keyID string, lim Limits, cost int64) (Decision, *Reservation) {
 	q := reserveReq{
 		rpm:     l.spec("rl:{"+keyID+"}:rpm", lim.RPM, l.cfg.RPMBurstRatio),
@@ -298,7 +298,7 @@ func (l *Limiter) Reserve(ctx context.Context, keyID string, lim Limits, cost in
 		TPMCapacity: int64(q.tpm.cap),
 	}
 	if kind == backendNone {
-		d.Requests, d.Tokens = BucketState{}, BucketState{} // open/closed 降级没有桶状态，不写响应头
+		d.Requests, d.Tokens = BucketState{}, BucketState{} // open/closed degradation has no bucket state, so no response headers
 	}
 	if !d.Allowed {
 		l.m.RateLimitRejections.WithLabelValues(d.Dimension).Inc()
@@ -311,8 +311,8 @@ func (l *Limiter) Reserve(ctx context.Context, keyID string, lim Limits, cost in
 	}
 }
 
-// ReserveRequest 只扣 1 个 RPM 令牌，用于缓存命中的请求：没有花上游 token，不扣 TPM 和配额，
-// 但仍受 RPM 约束（否则命中缓存的请求完全不受限流）。降级策略与 Reserve 相同（配额策略不适用）。
+// ReserveRequest consumes only 1 RPM token, for cache-hit requests: no upstream tokens are spent, so TPM and quotas are not charged,
+// but RPM still applies (otherwise cache-hit requests would be entirely unlimited). Degradation policy is the same as Reserve (the quota policy does not apply).
 func (l *Limiter) ReserveRequest(ctx context.Context, keyID string, lim Limits) Decision {
 	rpm := l.spec("rl:{"+keyID+"}:rpm", lim.RPM, l.cfg.RPMBurstRatio)
 	var vals []any
@@ -353,7 +353,7 @@ func (l *Limiter) ReserveRequest(ctx context.Context, keyID string, lim Limits) 
 	return d
 }
 
-// Reservation 是一次放行后的预扣，Settle 按实际用量对账。
+// Reservation is the reservation made when a request is allowed; Settle reconciles it against actual usage.
 type Reservation struct {
 	l                *Limiter
 	kind             backendKind
@@ -361,11 +361,11 @@ type Reservation struct {
 	reserved         int64
 	maxDebt          float64
 	dayKey, monthKey string
-	dayTTL, monthTTL time.Duration // 为 0 时不累加配额（上游侧）
+	dayTTL, monthTTL time.Duration // 0 means quotas are not accumulated (upstream side)
 	once             sync.Once
 }
 
-// Reserved 返回预扣的 token 数。
+// Reserved returns the number of reserved tokens.
 func (r *Reservation) Reserved() int64 {
 	if r == nil {
 		return 0
@@ -373,9 +373,9 @@ func (r *Reservation) Reserved() int64 {
 	return r.reserved
 }
 
-// Settle 按实际用量对账，只生效一次，可以对 nil 调用。
-// 使用独立的 context：客户端断开时请求 context 已取消，用它访问 Redis 必然失败，退款就丢了。
-// 写入失败不重试：少退的令牌会随时间补回；配额计数会偏低（执行偏松），准确用量以 PG 为准（DESIGN.md §11.5）。
+// Settle reconciles against actual usage; it takes effect once and may be called on nil.
+// It uses a separate context: when the client disconnects the request context is already canceled, so using it for Redis would always fail and the refund would be lost.
+// Failed writes are not retried: under-refunded tokens refill over time; quota counters may read low (looser enforcement), and PG is the source of truth for usage (DESIGN.md §11.5).
 func (r *Reservation) Settle(actual int64) {
 	if r == nil {
 		return

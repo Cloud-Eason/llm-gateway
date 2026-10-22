@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// 已提交的 JSON 必须与生成器的输出一致：防止有人只改了 JSON（下次生成会被覆盖）或只改了生成器（忘了重新生成）。
+// The committed JSON must equal the generator output: guards against someone editing only the JSON (overwritten on the next generation) or only the generator (forgetting to regenerate).
 func TestCommittedDashboardIsUpToDate(t *testing.T) {
 	want, err := render()
 	if err != nil {

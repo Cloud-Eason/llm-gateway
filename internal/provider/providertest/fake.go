@@ -1,4 +1,4 @@
-// Package providertest 提供用于单元测试的可编排 Provider。
+// Package providertest provides a scriptable Provider for unit tests.
 package providertest
 
 import (
@@ -13,7 +13,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 )
 
-// Fake 的行为完全由测试注入的函数决定。每次调用使用的上游 key 记录在 Keys() 中。
+// Fake's behavior is entirely defined by functions injected by the test. The upstream key used for each call is recorded in Keys().
 type Fake struct {
 	ProviderName string
 	ChatFunc     func(ctx context.Context, req *openai.ChatCompletionRequest) (*openai.ChatCompletionResponse, error)
@@ -23,7 +23,7 @@ type Fake struct {
 	keys []string
 }
 
-// Keys 返回按调用顺序记录的上游 key。
+// Keys returns the upstream keys in call order.
 func (f *Fake) Keys() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -56,14 +56,14 @@ func (f *Fake) ChatCompletionStream(ctx context.Context, apiKey string, req *ope
 	return f.StreamFunc(ctx, req)
 }
 
-// Step 是脚本化流中的一步：等待 Delay 后返回 Chunk 或 Err。
+// Step is one step of a scripted stream: after waiting Delay, return Chunk or Err.
 type Step struct {
 	Delay time.Duration
 	Chunk *openai.ChatCompletionChunk
 	Err   error
 }
 
-// ScriptedStream 按顺序执行 Step，等待期间响应 ctx 取消。
+// ScriptedStream executes Steps in order, honoring ctx cancellation while waiting.
 type ScriptedStream struct {
 	ctx    context.Context
 	steps  []Step
@@ -109,7 +109,7 @@ func (s *ScriptedStream) Close() error {
 
 func (s *ScriptedStream) Closed() bool { return s.closed.Load() }
 
-// ContentChunk 构造一个带文本增量的 chunk。
+// ContentChunk builds a chunk carrying a text delta.
 func ContentChunk(text string) *openai.ChatCompletionChunk {
 	return &openai.ChatCompletionChunk{
 		ID:      "chatcmpl-fake",
@@ -119,7 +119,7 @@ func ContentChunk(text string) *openai.ChatCompletionChunk {
 	}
 }
 
-// UsageChunk 构造 include_usage 产生的尾部用量 chunk。
+// UsageChunk builds the trailing usage chunk produced by include_usage.
 func UsageChunk(prompt, completion int) *openai.ChatCompletionChunk {
 	return &openai.ChatCompletionChunk{
 		ID:      "chatcmpl-fake",

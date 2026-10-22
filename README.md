@@ -1,91 +1,93 @@
+> English | [中文](README.zh-CN.md)
+
 # llm-gateway
 
-高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 5 —— 指标、SLO 告警与 Grafana dashboard**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API；Phase 3：分布式限流与上游保护；Phase 4：Key 池、熔断、重试与 Fallback）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
+A high-performance LLM inference gateway and observability platform (Go). Current status: **Phase 5 — metrics, SLO alerting and Grafana dashboard** (Phase 1: OpenAI-compatible API, streaming proxy, mock upstream, metrics framework; Phase 2: multi-tenancy, API key authentication, Admin API; Phase 3: distributed rate limiting and upstream protection; Phase 4: key pools, circuit breaking, retries and fallback). See [docs/DESIGN.md](docs/DESIGN.md) for the design document.
 
-## 快速开始
+## Quick start
 
-需要 **Go 1.26+**（`go.mod` 的 go 指令，由 prometheus/client_golang 等依赖决定）与 Docker Compose v2。
+Requires **Go 1.26+** (the `go` directive in `go.mod`, dictated by dependencies such as prometheus/client_golang) and Docker Compose v2.
 
 ```bash
-make tidy               # 拉取依赖
-make test-race          # 单元测试 + 竞态检测（不需要 Docker）
-make test-integration   # 集成测试：testcontainers 启动 PG/Redis（需要 Docker）
+make tidy               # fetch dependencies
+make test-race          # unit tests + race detector (no Docker needed)
+make test-integration   # integration tests: testcontainers starts PG/Redis (requires Docker)
 
-# Docker 启动：gateway + mockllm + postgres + redis-stack，migrate 容器先执行迁移
-export ADMIN_TOKEN=$(openssl rand -hex 32)   # 不设置则不启动 Admin API
-make up                    # 后台运行；make logs 查看日志，make down 停止全部
-make up PROFILES=obs       # 再加 Prometheus(:9090) + Grafana(:3000)
-make smoke                 # 冒烟测试：通过 Admin API 建租户和 key，再验证认证、流式、故障注入等
+# Start with Docker: gateway + mockllm + postgres + redis-stack; the migrate container runs migrations first
+export ADMIN_TOKEN=$(openssl rand -hex 32)   # if unset, the Admin API is not started
+make up                    # run in the background; make logs to view logs, make down to stop everything
+make up PROFILES=obs       # additionally start Prometheus (:9090) + Grafana (:3000)
+make smoke                 # smoke test: create a tenant and key via the Admin API, then verify auth, streaming, fault injection, etc.
 
-# 宿主机端口冲突时可覆盖：GATEWAY_HOST_PORT / ADMIN_HOST_PORT / MOCK_HOST_PORT / MOCK_B_HOST_PORT /
-# POSTGRES_HOST_PORT / REDIS_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT，例如：
+# Override host ports on conflicts: GATEWAY_HOST_PORT / ADMIN_HOST_PORT / MOCK_HOST_PORT / MOCK_B_HOST_PORT /
+# POSTGRES_HOST_PORT / REDIS_HOST_PORT / PROMETHEUS_HOST_PORT / GRAFANA_HOST_PORT, for example:
 MOCK_HOST_PORT=19000 MOCK_B_HOST_PORT=19001 REDIS_HOST_PORT=16379 make up
 MOCK=http://localhost:19000 MOCK_B=http://localhost:19001 make smoke
 ```
 
-本地直接运行（PG/Redis 用 compose 起的）：`make migrate && make run-gateway`，另一个终端 `make run-mock`。
+Running locally (with PG/Redis started by compose): `make migrate && make run-gateway`, and `make run-mock` in another terminal.
 
-## 使用
+## Usage
 
 ```bash
-# 1. 管理员创建租户和 key（Admin API 只监听 127.0.0.1:8081；写操作必须带 X-Admin-Actor）
+# 1. An admin creates a tenant and a key (the Admin API listens only on 127.0.0.1:8081; write operations require X-Admin-Actor)
 A=(-H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Admin-Actor: alice")
 curl -s "${A[@]}" localhost:8081/admin/tenants -d '{"name":"acme"}'
 curl -s "${A[@]}" localhost:8081/admin/keys -d '{"tenant_id":"<id>","name":"ci","allowed_models":["*"],"rpm_limit":60,"tpm_limit":100000}'
-#    响应中的 api_key 只出现这一次
+#    the api_key in the response is shown only this once
 
-# 2. 任何 OpenAI SDK 改 base_url 即可接入
+# 2. Any OpenAI SDK works by changing base_url
 curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer sk-gw-..." \
   -d '{"model":"mock-chat","messages":[{"role":"user","content":"hi"}]}'
 ```
 
-Admin API：`/admin/tenants`、`/admin/keys`、`/admin/keys/{id}/quota`、`/admin/usage`、`/admin/audit`，详见 DESIGN.md §10.5。
-禁用 key 后亚秒级生效；Pub/Sub 消息丢失时最坏 30s（L1 TTL），Redis 删除失败时最坏 5min（L2 TTL），见 §10.3。
+Admin API: `/admin/tenants`, `/admin/keys`, `/admin/keys/{id}/quota`, `/admin/usage`, `/admin/audit`; see DESIGN.md §10.5.
+Disabling a key takes effect in under a second; if the Pub/Sub message is lost, the worst case is 30s (L1 TTL), and if the Redis delete fails, the worst case is 5min (L2 TTL); see §10.3.
 
-限流（DESIGN.md §11）：每个 key 的 RPM、TPM 与日/月 token 配额在一个 Redis Lua 脚本里原子检查，被拒绝的请求不消耗任何额度。
-每个响应都带 OpenAI 格式的 `x-ratelimit-{limit,remaining,reset}-{requests,tokens}`，429 带 `Retry-After`。
-TPM 按“prompt 估算 + 输出上限”预扣，请求结束后按上游真实 usage 多退少补；上游侧有 Redis 令牌桶（速率）和本地信号量（并发），打满时最多等 2s，之后返回 503。
-Redis 故障时（50ms 超时，连续 5 次失败后短路 5s）默认退化为进程内令牌桶（每实例 1/N 额度）。
+Rate limiting (DESIGN.md §11): each key's RPM, TPM and daily/monthly token quotas are checked atomically in a single Redis Lua script; rejected requests consume no allowance.
+Every response carries OpenAI-style `x-ratelimit-{limit,remaining,reset}-{requests,tokens}` headers, and a 429 carries `Retry-After`.
+TPM is reserved as "prompt estimate + output limit"; when the request finishes, it is settled against the upstream's actual usage (refund the difference or charge the shortfall). On the upstream side there is a Redis token bucket (rate) and a local semaphore (concurrency); when saturated, a request waits at most 2s and then gets a 503.
+When Redis fails (50ms timeout; after 5 consecutive failures the short-circuit breaker opens for 5s), the gateway falls back by default to an in-process token bucket (1/N of the allowance per instance).
 
-多实例准确性（集成测试）：3 个实例、3 秒内发起 32422 次请求（约为上界的 180 倍），放行 179 次，理论上界 180。
-容错（DESIGN.md §14）：每个 provider 可配置多把上游 key（平滑加权轮询，401/402/429 冷却并透明换 key）；
-每个目标一个滑动窗口熔断器（失败率 + 流式按 TTFT 的慢调用率）；5xx/连接错误在首个 chunk 之前重试一次（full jitter，重试流量 ≤ 10%），超时直接 fallback；
-fallback 按别名的目标链进行，按请求所需能力（tools / json_schema / vision）跳过不支持的目标。
-响应头 `X-Gateway-Provider`、`X-Gateway-Fallback`、`X-Gateway-Attempts`（如 `mock/mock-1#m1:500,mock-b/mock-1#b0:ok`）便于排查。
+Multi-instance accuracy (integration test): 3 instances sent 32422 requests within 3 seconds (about 180x the upper bound); 179 were admitted, against a theoretical upper bound of 180.
+Resilience (DESIGN.md §14): each provider can be configured with multiple upstream keys (smooth weighted round-robin; 401/402/429 put a key into cooldown with a transparent key switch);
+one sliding-window circuit breaker per target (failure rate + slow-call rate based on TTFT for streaming); 5xx/connection errors are retried once before the first chunk (full jitter, retry traffic ≤ 10%), while timeouts go straight to fallback;
+fallback follows the alias's target chain, skipping targets that lack the capabilities the request needs (tools / json_schema / vision).
+The response headers `X-Gateway-Provider`, `X-Gateway-Fallback` and `X-Gateway-Attempts` (e.g. `mock/mock-1#m1:500,mock-b/mock-1#b0:ok`) aid troubleshooting.
 
-prompt 估算对 DeepSeek 的实测偏差：英文 估算/实际 ≈ 1.17，中文 ≈ 1.36（DeepSeek 对中文更省 token），均为高估、对账时退还，详见 DESIGN.md §11.3。
+Measured prompt-estimate bias against DeepSeek: English estimate/actual ≈ 1.17, Chinese ≈ 1.36 (DeepSeek uses fewer tokens for Chinese). Both are overestimates and are refunded at settlement; see DESIGN.md §11.3.
 
-指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_auth_*`、`gateway_redis_*`、`gateway_processing_seconds`、`gateway_resilience_wait_seconds`、Go runtime 指标）。
+Metrics: `curl localhost:8080/metrics` (`llm_*`, `gateway_auth_*`, `gateway_redis_*`, `gateway_processing_seconds`, `gateway_resilience_wait_seconds`, Go runtime metrics).
 
-可观测性（DESIGN.md §15）：`make up PROFILES=obs` 后 Grafana（:3000）自动加载 “LLM Gateway” dashboard（总览 / 成本 / 缓存 / 容错，`model`、`provider`、`tenant` 变量）。
-dashboard 由 `tools/dashgen` 生成（`make dashboards`），`go run ./tools/dashgen -check http://localhost:9090` 检查每个面板都有数据。
-告警按多窗口、多燃烧率定义 SLO（可用性 99.5%：只统计网关最终没能救回的失败；网关处理开销 99% < 50ms；流式 TTFT 95% < 3s），规则测试 `make test-rules`。
+Observability (DESIGN.md §15): after `make up PROFILES=obs`, Grafana (:3000) automatically loads the "LLM Gateway" dashboard (overview / cost / cache / resilience, with `model`, `provider` and `tenant` variables).
+The dashboard is generated by `tools/dashgen` (`make dashboards`); `go run ./tools/dashgen -check http://localhost:9090` checks that every panel has data.
+Alerts define SLOs with multi-window, multi-burn-rate rules (availability 99.5%: counting only failures the gateway ultimately could not recover; gateway processing time 99% < 50ms; streaming TTFT 95% < 3s); rule tests: `make test-rules`.
 
-接入真实上游：`export DEEPSEEK_API_KEY=...` 后启动，模型名使用 `chat-default`。
+Using a real upstream: `export DEEPSEEK_API_KEY=...` before starting, and use the model name `chat-default`.
 
-## 目录
+## Layout
 
-| 路径 | 说明 |
+| Path | Description |
 |---|---|
-| `cmd/gateway` | 网关入口：`serve`（默认）与 `migrate up/down/status` 子命令 |
-| `cmd/mockllm` | 模拟上游（延迟、错误率、429、挂起均可配置，运行时可改） |
-| `internal/openai` | OpenAI 协议类型；未知字段透传；统一错误格式 |
-| `internal/provider` | Provider/Stream 接口、错误分类、注册表、Key 池（SWRR + Redis 共享冷却） |
-| `internal/provider/openaicompat` | DeepSeek / OpenAI / mock 共用的适配器与 SSE 解析器 |
-| `internal/router` | 模型别名 → 有序目标列表；编排器：能力匹配、熔断、选 key、重试、fallback |
-| `internal/resilience` | 滑动窗口熔断器、full jitter 退避、重试预算 |
-| `internal/api` | `/v1/chat/completions`、`/v1/models`、SSE 写出、错误映射 |
-| `internal/server` | 中间件（request_id、访问日志、panic 恢复）、健康检查、`/metrics`、优雅关闭 |
-| `internal/observability` | slog 日志、request_id、Prometheus 指标（全部指标集中定义） |
-| `deploy/` | Dockerfile、compose（按 profile 分组）、Prometheus 与 Grafana provisioning |
-| `internal/config` | YAML + 环境变量 |
-| `internal/auth` | API Key 生成与校验、L1/L2 认证缓存、Pub/Sub 失效、延迟双删 |
-| `internal/admin` | Admin API：静态 token、X-Admin-Actor、审计 |
-| `internal/store` | PostgreSQL 访问层（pgx）、事务内审计、goose 迁移 |
-| `internal/ratelimit` | 令牌桶 Lua 脚本、TPM 预扣与对账、配额、Redis 短路与降级、上游速率/并发保护 |
-| `internal/tokenize` | tiktoken（o200k_base，离线编码表）估算 prompt tokens |
-| `tools/dashgen` | 生成 Grafana dashboard JSON，并检查面板表达式与数据 |
-| `deploy/prometheus/rules`、`tests` | SLO 记录规则与告警、promtool 规则测试 |
-| `tools/tokencheck` | 对比 tiktoken 估算与上游真实 prompt_tokens（需要真实 API key） |
-| `internal/testinfra` | 集成测试用的 testcontainers（每个测试独立 schema / Redis 前缀） |
-| `migrations/` | goose SQL 迁移，embed 进二进制 |
+| `cmd/gateway` | Gateway entry point: `serve` (default) and `migrate up/down/status` subcommands |
+| `cmd/mockllm` | Mock upstream (latency, error rate, 429s and hangs are all configurable, and can be changed at runtime) |
+| `internal/openai` | OpenAI protocol types; unknown fields passed through; unified error format |
+| `internal/provider` | Provider/Stream interfaces, error classification, registry, key pool (SWRR + cooldown shared via Redis) |
+| `internal/provider/openaicompat` | Adapter and SSE parser shared by DeepSeek / OpenAI / mock |
+| `internal/router` | Model alias → ordered target list; executor: capability matching, circuit breaking, key selection, retries, fallback |
+| `internal/resilience` | Sliding-window circuit breaker, full jitter backoff, retry budget |
+| `internal/api` | `/v1/chat/completions`, `/v1/models`, SSE writing, error mapping |
+| `internal/server` | Middleware (request_id, access log, panic recovery), health checks, `/metrics`, graceful shutdown |
+| `internal/observability` | slog logging, request_id, Prometheus metrics (all metrics defined in one place) |
+| `deploy/` | Dockerfile, compose (grouped by profile), Prometheus and Grafana provisioning |
+| `internal/config` | YAML + environment variables |
+| `internal/auth` | API key generation and verification, L1/L2 auth cache, Pub/Sub invalidation, delayed double delete |
+| `internal/admin` | Admin API: static token, X-Admin-Actor, auditing |
+| `internal/store` | PostgreSQL access layer (pgx), in-transaction audit logging, goose migrations |
+| `internal/ratelimit` | Token bucket Lua scripts, TPM reservation and settlement, quotas, Redis short-circuit breaker and degraded mode, upstream rate/concurrency protection |
+| `internal/tokenize` | Prompt token estimation with tiktoken (o200k_base, offline encoding table) |
+| `tools/dashgen` | Generates the Grafana dashboard JSON and checks panel expressions and data |
+| `deploy/prometheus/rules`, `tests` | SLO recording rules and alerts, promtool rule tests |
+| `tools/tokencheck` | Compares tiktoken estimates with the upstream's actual prompt_tokens (requires a real API key) |
+| `internal/testinfra` | testcontainers for integration tests (separate schema / Redis prefix per test) |
+| `migrations/` | goose SQL migrations, embedded into the binary |

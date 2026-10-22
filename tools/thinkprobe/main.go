@@ -1,5 +1,5 @@
-// Command thinkprobe 对比 DeepSeek 思考模式开启/关闭时的流式时延与用量（DESIGN.md §13.1）：
-// 首个 chunk 的时间、首个正文（非推理）chunk 的时间、completion_tokens 及其中的推理 token。
+// Command thinkprobe compares streaming latency and usage for DeepSeek with thinking mode enabled vs. disabled (DESIGN.md §13.1):
+// time to first chunk, time to first content (non-reasoning) chunk, completion_tokens and the reasoning tokens within them.
 //
 //	set -a; source .env; set +a; go run ./tools/thinkprobe
 package main
@@ -38,8 +38,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "thinkprobe: DEEPSEEK_API_KEY is not set")
 		os.Exit(1)
 	}
-	fmt.Printf("# DeepSeek 思考模式探测（%s，max_tokens=%d，%s）\n\n", *model, *maxTokens, time.Now().UTC().Format(time.RFC3339))
-	fmt.Println("| # | thinking | 首个 chunk | 首个正文 chunk | 总耗时 | completion_tokens | 其中推理 | 模型 |")
+	fmt.Printf("# DeepSeek thinking-mode probe (%s, max_tokens=%d, %s)\n\n", *model, *maxTokens, time.Now().UTC().Format(time.RFC3339))
+	fmt.Println("| # | thinking | first chunk | first content chunk | total time | completion_tokens | of which reasoning | model |")
 	fmt.Println("|---|---|---:|---:|---:|---:|---:|---|")
 	for i, p := range prompts {
 		for _, mode := range []string{"disabled", "enabled"} {

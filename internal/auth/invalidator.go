@@ -11,21 +11,21 @@ import (
 )
 
 type InvalidatorOptions struct {
-	// DoubleDeleteDelay 是延迟双删的延迟，默认 1s。
+	// DoubleDeleteDelay is the delay of the delayed double delete; default 1s.
 	DoubleDeleteDelay time.Duration
-	// RetryWindow 是 Redis 删除失败后后台重试的最长持续时间，取 L2 TTL：超过它旧条目已自然过期。
+	// RetryWindow is the maximum duration of background retries after a failed Redis delete; set to the L2 TTL, after which stale entries have expired anyway.
 	RetryWindow time.Duration
-	// SyncAttempts 是同步删除的尝试次数，默认 3。
+	// SyncAttempts is the number of synchronous delete attempts; default 3.
 	SyncAttempts int
 	Metrics      *observability.Metrics
 	Logger       *slog.Logger
 }
 
-// Invalidator 在 PG 修改提交之后失效认证缓存（DESIGN.md §10.3）：
+// Invalidator invalidates the auth cache after a PG change is committed (DESIGN.md §10.3):
 //
-//	删 Redis（同步重试）→ PUBLISH → 约 1s 后异步再删一次 Redis 并再 PUBLISH 一次（延迟双删）。
+//	delete from Redis (synchronous retries) → PUBLISH → after ~1s, asynchronously delete from Redis again and PUBLISH again (delayed double delete).
 //
-// 删除失败时返回 degraded，并交给后台重试。后台任务在 Close 时等待结束或被取消。
+// If deletion fails, it returns degraded and hands off to background retries. Background tasks are awaited or canceled in Close.
 type Invalidator struct {
 	l2     SharedCache
 	local  *Authenticator
@@ -57,18 +57,18 @@ func NewInvalidator(l2 SharedCache, local *Authenticator, opts InvalidatorOption
 	return &Invalidator{l2: l2, local: local, opts: opts, m: opts.Metrics, log: opts.Logger, ctx: ctx, cancel: cancel}
 }
 
-// Keys 失效一组 key 的缓存。返回 false 表示降级：Redis 删除或广播失败，最坏生效延迟变为 L2 TTL。
+// Keys invalidates the cache for a set of keys. false means degraded: the Redis delete or broadcast failed, and the worst-case propagation delay becomes the L2 TTL.
 func (i *Invalidator) Keys(ctx context.Context, hashes [][]byte) bool {
 	return i.invalidate(ctx, Invalidation{Hashes: hexAll(hashes)})
 }
 
-// Tenant 失效一个租户下全部 key 的缓存。
+// Tenant invalidates the cache for all keys of a tenant.
 func (i *Invalidator) Tenant(ctx context.Context, tenantID string, hashes [][]byte) bool {
 	return i.invalidate(ctx, Invalidation{Hashes: hexAll(hashes), TenantID: tenantID})
 }
 
 func (i *Invalidator) invalidate(ctx context.Context, inv Invalidation) bool {
-	// 本实例的 L1 直接删，不依赖自己能收到自己的广播。
+	// Delete from this instance's L1 directly instead of relying on receiving our own broadcast.
 	if i.local != nil {
 		i.local.Apply(inv)
 		i.m.AuthInvalidations.WithLabelValues("local").Inc()
@@ -106,8 +106,8 @@ func (i *Invalidator) deleteWithRetry(ctx context.Context, hashes []string) erro
 	return err
 }
 
-// doubleDelete 覆盖缓存旁路竞态：某个实例在 PG 提交前读到旧值、在第一次删除后才写回 Redis。
-// 第二次删除之后还要再广播一次，因为竞态期间可能已有实例把旧值读进了 L1。
+// doubleDelete covers the cache-aside race: an instance reads the old value before the PG commit and writes it back to Redis after the first delete.
+// The second delete is followed by another broadcast, because during the race some instance may already have loaded the old value into L1.
 func (i *Invalidator) doubleDelete(ctx context.Context, inv Invalidation) {
 	if !sleep(ctx, i.opts.DoubleDeleteDelay) {
 		return
@@ -123,7 +123,7 @@ func (i *Invalidator) doubleDelete(ctx context.Context, inv Invalidation) {
 	}
 }
 
-// retryInBackground 以指数退避（1s→30s）重试删除，最多持续 RetryWindow；成功后补发一次广播。
+// retryInBackground retries the delete with exponential backoff (1s→30s) for up to RetryWindow; on success it broadcasts once more.
 func (i *Invalidator) retryInBackground(ctx context.Context, inv Invalidation) {
 	deadline := time.Now().Add(i.opts.RetryWindow)
 	backoff := time.Second
@@ -149,7 +149,7 @@ func (i *Invalidator) goBackground(fn func(context.Context)) {
 	}()
 }
 
-// Close 等待后台任务完成；ctx 到期时取消剩余任务（进程退出后由 TTL 兜底）。
+// Close waits for background tasks; when ctx expires, remaining tasks are canceled (the TTL is the safety net after the process exits).
 func (i *Invalidator) Close(ctx context.Context) {
 	done := make(chan struct{})
 	go func() { i.wg.Wait(); close(done) }()

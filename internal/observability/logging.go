@@ -1,4 +1,4 @@
-// Package observability 提供结构化日志、请求上下文与 Prometheus 指标。Phase 8（可选）会在这里加入 tracing。
+// Package observability provides structured logging, request context and Prometheus metrics. Phase 8 (optional) adds tracing here.
 package observability
 
 import (
@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// NewLogger 创建 slog 日志器。format: json | text。
+// NewLogger creates an slog logger. format: json | text.
 func NewLogger(w io.Writer, level, format string) (*slog.Logger, error) {
 	var lvl slog.Level
 	if err := lvl.UnmarshalText([]byte(level)); err != nil {
@@ -31,12 +31,12 @@ func NewLogger(w io.Writer, level, format string) (*slog.Logger, error) {
 type loggerKey struct{}
 type requestIDKey struct{}
 
-// WithLogger 把带有请求维度字段（request_id 等）的 logger 放进 context。
+// WithLogger stores a logger with request-scoped fields (request_id, etc.) in the context.
 func WithLogger(ctx context.Context, l *slog.Logger) context.Context {
 	return context.WithValue(ctx, loggerKey{}, l)
 }
 
-// LoggerFrom 取出请求级 logger；没有时退回全局默认 logger。
+// LoggerFrom returns the request-scoped logger, falling back to the global default logger.
 func LoggerFrom(ctx context.Context) *slog.Logger {
 	if l, ok := ctx.Value(loggerKey{}).(*slog.Logger); ok {
 		return l
@@ -48,26 +48,26 @@ func WithRequestID(ctx context.Context, id string) context.Context {
 	return context.WithValue(ctx, requestIDKey{}, id)
 }
 
-// RequestIDFrom 返回当前请求的 request_id（Phase 7 写入 Kafka 用量事件时用作幂等键）。
+// RequestIDFrom returns the current request's request_id (used as the idempotency key when writing usage events to Kafka in Phase 7).
 func RequestIDFrom(ctx context.Context) string {
 	id, _ := ctx.Value(requestIDKey{}).(string)
 	return id
 }
 
-// NewRequestID 生成 128 位随机 ID。
+// NewRequestID generates a 128-bit random ID.
 func NewRequestID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
 }
 
-// RequestInfo 是请求级的可变字段容器。由最外层中间件创建并放入 context，
-// 内层（如认证中间件）写入，外层的访问日志在请求结束时读取——
-// 内层通过 r.WithContext 派生的新 context 对外层不可见，所以需要一个共享的指针。
+// RequestInfo is a container for mutable request-scoped fields. It is created by the outermost middleware and stored in the context,
+// written by inner layers (e.g. the auth middleware), and read by the outer access log when the request ends;
+// a new context derived by an inner layer via r.WithContext is invisible to outer layers, hence a shared pointer.
 type RequestInfo struct {
 	TenantID  string
 	KeyPrefix string
-	// Attempts 是上游尝试的完整记录（与 X-Gateway-Attempts 同格式），Fallback 表示由非首选目标服务。
+	// Attempts is the full record of upstream attempts (same format as X-Gateway-Attempts); Fallback means a non-primary target served the request.
 	Attempts string
 	Fallback bool
 }
@@ -78,7 +78,7 @@ func WithRequestInfo(ctx context.Context, info *RequestInfo) context.Context {
 	return context.WithValue(ctx, requestInfoKey{}, info)
 }
 
-// RequestInfoFrom 返回请求级字段容器；没有时返回 nil。
+// RequestInfoFrom returns the request-scoped field container, or nil if absent.
 func RequestInfoFrom(ctx context.Context) *RequestInfo {
 	info, _ := ctx.Value(requestInfoKey{}).(*RequestInfo)
 	return info

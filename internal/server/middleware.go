@@ -12,10 +12,10 @@ import (
 
 const HeaderRequestID = "X-Request-ID"
 
-// Middleware 是标准的 http.Handler 装饰器。
+// Middleware is a standard http.Handler decorator.
 type Middleware func(http.Handler) http.Handler
 
-// Chain 按书写顺序组合中间件：Chain(h, a, b) 的执行顺序是 a -> b -> h。
+// Chain composes middleware in the order written: Chain(h, a, b) executes a -> b -> h.
 func Chain(h http.Handler, mws ...Middleware) http.Handler {
 	for i := len(mws) - 1; i >= 0; i-- {
 		h = mws[i](h)
@@ -23,8 +23,8 @@ func Chain(h http.Handler, mws ...Middleware) http.Handler {
 	return h
 }
 
-// RequestID 复用客户端传入的 X-Request-ID（便于跨系统串联日志），否则生成一个新的；
-// 并把带 request_id 字段的 logger 放进 context，之后所有日志自动带上它。
+// RequestID reuses the client's X-Request-ID (to correlate logs across systems) or generates a new one,
+// and stores a logger with the request_id field in the context, so all subsequent logs carry it.
 func RequestID(base *slog.Logger) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,7 +41,7 @@ func RequestID(base *slog.Logger) Middleware {
 	}
 }
 
-// validRequestID 防止日志注入：只接受长度受限的可打印 ASCII。
+// validRequestID prevents log injection: only length-limited printable ASCII is accepted.
 func validRequestID(id string) bool {
 	if id == "" || len(id) > 128 {
 		return false
@@ -54,8 +54,8 @@ func validRequestID(id string) bool {
 	return true
 }
 
-// AccessLog 记录每个请求的状态码、字节数和耗时。
-// 客户端在响应前断开时记为 499（沿用 Nginx 的约定），便于和真正的 5xx 区分。
+// AccessLog records each request's status code, bytes and duration.
+// A client that disconnects before the response is recorded as 499 (the Nginx convention), to distinguish it from real 5xx.
 func AccessLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -90,7 +90,7 @@ func AccessLog(next http.Handler) http.Handler {
 	})
 }
 
-// Recoverer 捕获 handler 的 panic，避免单个请求的 bug 打垮整个进程。
+// Recoverer catches handler panics so a bug in a single request cannot bring down the whole process.
 func Recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &statusRecorder{ResponseWriter: w}
@@ -99,7 +99,7 @@ func Recoverer(next http.Handler) http.Handler {
 			if v == nil {
 				return
 			}
-			if v == http.ErrAbortHandler { // 约定的"中止响应"信号，交给 net/http 处理
+			if v == http.ErrAbortHandler { // the conventional "abort response" signal; leave it to net/http
 				panic(v)
 			}
 			observability.LoggerFrom(r.Context()).Error("panic in handler",
@@ -112,9 +112,9 @@ func Recoverer(next http.Handler) http.Handler {
 	})
 }
 
-// statusRecorder 记录状态码和写出字节数。
-// 实现 Unwrap() 是关键：http.ResponseController 靠它找到底层连接来 Flush / 设置 deadline，
-// 否则 SSE 会被缓冲。
+// statusRecorder records the status code and bytes written.
+// Implementing Unwrap() is essential: http.ResponseController uses it to reach the underlying connection to Flush / set deadlines;
+// otherwise SSE would be buffered.
 type statusRecorder struct {
 	http.ResponseWriter
 	status int

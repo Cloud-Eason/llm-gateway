@@ -34,11 +34,11 @@ func TestKeyNormalization(t *testing.T) {
 	same := map[string]string{
 		"object keys reordered and whitespace": `{ "tools":[{"function":{"parameters":{"b":2,"a":1},"name":"f"},"type":"function"}], "temperature":0, "messages":[{"content":"hi","role":"user"}], "model":"chat"}`,
 		"stream, stream_options, user ignored": `{"model":"chat","stream":true,"stream_options":{"include_usage":true},"user":"u1","messages":[{"role":"user","content":"hi"}],"temperature":0,"tools":[{"type":"function","function":{"name":"f","parameters":{"a":1,"b":2}}}]}`,
-		// 网关已知的数值字段被解析后重新序列化：上游看到的是同一个值
+		// numeric fields known to the gateway are parsed and re-serialized: upstream sees the same value
 		"known numeric field re-serialized": `{"model":"chat","messages":[{"role":"user","content":"hi"}],"temperature":0.0,"tools":[{"type":"function","function":{"name":"f","parameters":{"a":1,"b":2}}}]}`,
 	}
 	different := map[string]string{
-		// 未知字段原样透传：数字的原文不同，上游看到的不同
+		// unknown fields pass through verbatim: different number text means upstream sees something different
 		"unknown numeric field text":  strings.Replace(base, `"a":1`, `"a":1.0`, 1),
 		"NFC not applied":             strings.Replace(base, `"hi"`, `"hé"`, 1),
 		"NFC not applied 2":           strings.Replace(base, `"hi"`, `"hé"`, 1),
@@ -219,7 +219,7 @@ func TestSingleflight(t *testing.T) {
 	upstreamCanceled := make(chan struct{})
 	g.Detach(f, func() { close(upstreamCanceled) })
 
-	// leader 的客户端断开：还有一个等待者，上游调用不能被取消
+	// the leader's client disconnects: one waiter remains, so the upstream call must not be cancelled
 	cancel()
 	if _, err := g.Wait(ctx, f, 0); err == nil {
 		t.Fatal("expected ctx error")
@@ -229,7 +229,7 @@ func TestSingleflight(t *testing.T) {
 		t.Fatal("upstream canceled while a waiter remains")
 	default:
 	}
-	// 最后一个等待者也离开：取消上游
+	// the last waiter leaves too: cancel upstream
 	if _, err := g.Wait(context.Background(), f2, 10*time.Millisecond); err != cache.ErrWaitTimeout {
 		t.Fatalf("got %v, want ErrWaitTimeout", err)
 	}

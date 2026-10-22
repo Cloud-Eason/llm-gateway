@@ -1,8 +1,8 @@
-// Package mockllm 是一个兼容 OpenAI 接口的模拟上游，用于开发、压测和故障注入，不花真钱。
+// Package mockllm is an OpenAI-compatible mock upstream for development, load testing and fault injection, without spending real money.
 //
-// 能力：可配置的延迟/抖动、首 token 延迟、chunk 间隔、输出 token 数，
-// 以及按比例注入 500、429、挂起（不响应直到客户端断开）。
-// 配置可在运行时通过 PUT /mock/config 局部修改，便于故障注入测试中途"制造故障"。
+// Features: configurable latency/jitter, first-token latency, chunk interval and output token count,
+// plus probabilistic injection of 500s, 429s and hangs (no response until the client disconnects).
+// The config can be partially updated at runtime via PUT /mock/config, so fault-injection tests can "cause failures" midway.
 package mockllm
 
 import (
@@ -21,7 +21,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 )
 
-// Duration 在 JSON 中以 "200ms" 这样的字符串表示。
+// Duration is represented in JSON as a string such as "200ms".
 type Duration time.Duration
 
 func (d Duration) MarshalJSON() ([]byte, error) {
@@ -46,19 +46,19 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// Config 是 mock 的行为配置。
+// Config is the mock's behavior configuration.
 type Config struct {
-	Latency          Duration `json:"latency"`        // 非流式响应的基础延迟
-	Jitter           Duration `json:"jitter"`         // 额外的均匀随机延迟 [0, jitter)
-	TTFT             Duration `json:"ttft"`           // 流式首 token 延迟
-	ChunkInterval    Duration `json:"chunk_interval"` // 流式 chunk 间隔
+	Latency          Duration `json:"latency"`        // base latency of non-streaming responses
+	Jitter           Duration `json:"jitter"`         // extra uniformly random latency in [0, jitter)
+	TTFT             Duration `json:"ttft"`           // streaming first-token latency
+	ChunkInterval    Duration `json:"chunk_interval"` // streaming chunk interval
 	CompletionTokens int      `json:"completion_tokens"`
-	ErrorRate        float64  `json:"error_rate"`      // 返回 500 的比例
-	RateLimitRate    float64  `json:"rate_limit_rate"` // 返回 429 的比例
-	HangRate         float64  `json:"hang_rate"`       // 挂起直到客户端断开的比例（模拟超时）
-	// 按上游 key（Bearer token）注入 key 级错误，用于验证网关的换 key 与冷却。
-	RateLimitKeys []string `json:"rate_limit_keys,omitempty"` // 这些 key 总是返回 429
-	AuthFailKeys  []string `json:"auth_fail_keys,omitempty"`  // 这些 key 总是返回 401
+	ErrorRate        float64  `json:"error_rate"`      // fraction of requests returning 500
+	RateLimitRate    float64  `json:"rate_limit_rate"` // fraction of requests returning 429
+	HangRate         float64  `json:"hang_rate"`       // fraction of requests that hang until the client disconnects (simulates timeouts)
+	// Inject key-level errors by upstream key (Bearer token), to verify the gateway's key switching and cooldown.
+	RateLimitKeys []string `json:"rate_limit_keys,omitempty"` // these keys always return 429
+	AuthFailKeys  []string `json:"auth_fail_keys,omitempty"`  // these keys always return 401
 }
 
 func (c Config) Validate() error {
@@ -80,16 +80,16 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-// Stats 是 mock 的计数器快照，测试用它验证网关行为（例如客户端断开后上游确实被取消）。
+// Stats is a snapshot of the mock's counters; tests use it to verify gateway behavior (e.g. that the upstream really is canceled after a client disconnect).
 type Stats struct {
 	Requests       int64            `json:"requests"`
 	Streams        int64            `json:"streams"`
 	Canceled       int64            `json:"canceled"`
 	InjectedErrors int64            `json:"injected_errors"`
-	ByKey          map[string]int64 `json:"by_key"` // 按上游 key 的请求数
+	ByKey          map[string]int64 `json:"by_key"` // request count per upstream key
 }
 
-// Server 是 mock 上游的 http.Handler。
+// Server is the mock upstream's http.Handler.
 type Server struct {
 	cfg            atomic.Pointer[Config]
 	requests       atomic.Int64
@@ -230,7 +230,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, cfg *Config, req
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	_ = rc.Flush() // 先把响应头发出去，模拟真实上游"立即 200、稍后出 token"的行为
+	_ = rc.Flush() // send the headers first, mimicking a real upstream that returns 200 immediately and emits tokens later
 
 	id, created := newID(), time.Now().Unix()
 	emit := func(c openai.ChatCompletionChunk) bool {
@@ -289,7 +289,7 @@ func (s *Server) getConfig(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, s.Config())
 }
 
-// putConfig 支持局部更新：只修改请求体里出现的字段。
+// putConfig supports partial updates: only fields present in the request body are changed.
 func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 	next := s.Config()
 	if err := json.NewDecoder(r.Body).Decode(&next); err != nil {
@@ -331,7 +331,7 @@ func maxTokens(req *openai.ChatCompletionRequest) int {
 	return 0
 }
 
-// estimatePromptTokens 是粗略估算（约 4 字符 1 token），mock 不需要精确。
+// estimatePromptTokens is a rough estimate (about 4 characters per token); the mock does not need precision.
 func estimatePromptTokens(msgs []openai.Message) int {
 	n := 3
 	for _, m := range msgs {

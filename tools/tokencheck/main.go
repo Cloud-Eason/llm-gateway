@@ -1,5 +1,5 @@
-// Command tokencheck 对比 tiktoken（o200k_base）的 prompt 估算与上游返回的真实 prompt_tokens，
-// 用于量化 TPM 预扣的误差（DESIGN.md §11.3）。直接调用上游（不经过网关），每个样本 max_tokens=1，花费可以忽略。
+// Command tokencheck compares tiktoken's (o200k_base) prompt estimate with the actual prompt_tokens returned by the upstream,
+// to quantify the error of the TPM reservation (DESIGN.md §11.3). It calls the upstream directly (not through the gateway) with max_tokens=1 per sample, so the cost is negligible.
 //
 //	DEEPSEEK_API_KEY=... go run ./tools/tokencheck -samples tools/tokencheck/samples.json > report.md
 package main
@@ -36,7 +36,7 @@ func main() {
 	flag.Parse()
 	key := os.Getenv(*keyEnv)
 	if err := run(*samplesPath, strings.TrimRight(*baseURL, "/"), *model, *thinking, key); err != nil {
-		// 上游的错误响应（例如 401）可能回显 key 的片段：任何输出都不能包含 key。
+		// Upstream error responses (e.g. 401) may echo fragments of the key: no output may ever contain the key.
 		msg := err.Error()
 		if key != "" {
 			msg = strings.ReplaceAll(msg, key, "[REDACTED]")
@@ -72,8 +72,8 @@ func run(samplesPath, baseURL, model, thinking, key string) error {
 	if thinking != "" {
 		extra = map[string]json.RawMessage{"thinking": json.RawMessage(`{"type":"` + thinking + `"}`)}
 	}
-	fmt.Printf("# tiktoken (o200k_base) vs %s prompt_tokens（thinking=%q）\n\n", model, thinking)
-	fmt.Printf("- 时间：%s\n- 上游可用模型：%s\n- 样本：%s（%d 条）\n", time.Now().UTC().Format(time.RFC3339), strings.Join(models, ", "), samplesPath, len(samples))
+	fmt.Printf("# tiktoken (o200k_base) vs %s prompt_tokens (thinking=%q)\n\n", model, thinking)
+	fmt.Printf("- Time: %s\n- Models available upstream: %s\n- Samples: %s (%d)\n", time.Now().UTC().Format(time.RFC3339), strings.Join(models, ", "), samplesPath, len(samples))
 	versions := map[string]int{}
 	defer func() {
 		var vs []string
@@ -81,14 +81,14 @@ func run(samplesPath, baseURL, model, thinking, key string) error {
 			vs = append(vs, fmt.Sprintf("%s ×%d", v, n))
 		}
 		sort.Strings(vs)
-		fmt.Printf("\n响应中返回的模型版本：%s\n", strings.Join(vs, ", "))
+		fmt.Printf("\nModel versions returned in responses: %s\n", strings.Join(vs, ", "))
 	}()
 	fmt.Println()
-	fmt.Println("| id | 语言 | 字符数 | 估算 | 实际 | 估算/实际 |")
+	fmt.Println("| id | lang | chars | estimate | actual | estimate/actual |")
 	fmt.Println("|---|---|---:|---:|---:|---:|")
 
 	ratios := map[string][]float64{}
-	points := map[string][][2]float64{} // (估算, 实际)
+	points := map[string][][2]float64{} // (estimate, actual)
 	for _, s := range samples {
 		msgs := []openai.Message{{Role: "user", Content: mustJSON(s.Text)}}
 		e := est.Prompt(msgs)
@@ -106,7 +106,7 @@ func run(samplesPath, baseURL, model, thinking, key string) error {
 		fmt.Printf("| %s | %s | %d | %d | %d | %.3f |\n", s.ID, s.Lang, len([]rune(s.Text)), e, actual, r)
 	}
 
-	fmt.Println("\n| 语言 | 样本数 | 估算/实际 均值 | 最小 | 最大 |")
+	fmt.Println("\n| lang | samples | mean estimate/actual | min | max |")
 	fmt.Println("|---|---:|---:|---:|---:|")
 	langs := make([]string, 0, len(ratios))
 	for l := range ratios {
@@ -123,10 +123,10 @@ func run(samplesPath, baseURL, model, thinking, key string) error {
 		fmt.Printf("| %s | %d | %.3f | %.3f | %.3f |\n", l, len(rs), sum/float64(len(rs)), lo, hi)
 	}
 
-	// 线性拟合 实际 ≈ a × 估算 + b：a 反映分词器差异，b 反映估算公式没有覆盖的每请求固定开销（模板）。
-	fmt.Println("\n线性拟合：实际 ≈ a × 估算 + b（最小二乘）")
+	// Linear fit actual ≈ a × estimate + b: a reflects tokenizer differences, b reflects the fixed per-request overhead (template) not covered by the estimation formula.
+	fmt.Println("\nLinear fit: actual ≈ a × estimate + b (least squares)")
 	fmt.Println()
-	fmt.Println("| 语言 | 样本数 | a | b | R² |")
+	fmt.Println("| lang | samples | a | b | R² |")
 	fmt.Println("|---|---:|---:|---:|---:|")
 	for _, l := range langs {
 		a, b, r2 := fit(points[l])
@@ -185,7 +185,7 @@ func listModels(c *http.Client, baseURL, key string) ([]string, error) {
 	return ids, nil
 }
 
-// promptTokens 返回上游计的 prompt_tokens，以及响应里的 model 字段（滚动名称背后的具体版本）。
+// promptTokens returns the prompt_tokens counted by the upstream and the model field from the response (the concrete version behind a rolling name).
 func promptTokens(c *http.Client, baseURL, key, model string, msgs []openai.Message, extra map[string]json.RawMessage) (int, string, error) {
 	one := 1
 	zero := 0.0

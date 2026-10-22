@@ -1,7 +1,7 @@
-// Package admin 实现独立端口上的 Admin API：租户、API Key、配额的管理，以及用量和审计查询。
+// Package admin implements the Admin API on a separate port: management of tenants, API keys and quotas, plus usage and audit queries.
 //
-// 认证是配置注入的静态 token；所有写操作要求 X-Admin-Actor 请求头并在同一个 PG 事务里写审计日志。
-// actor 由调用方自报、未经验证，局限与升级路径见 DESIGN.md §10.6。
+// Authentication is a static token from the configuration; every write requires the X-Admin-Actor header and writes the audit log in the same PG transaction.
+// The actor is self-reported by the caller and unverified; see DESIGN.md §10.6 for the limitations and upgrade path.
 package admin
 
 import (
@@ -39,7 +39,7 @@ type handler struct {
 	m         *observability.Metrics
 }
 
-// NewHandler 返回 Admin API 的 handler（不含 request_id / 访问日志等通用中间件，由 server 统一加）。
+// NewHandler returns the Admin API handler (without common middleware such as request_id / access logging, which the server adds).
 func NewHandler(opts Options) http.Handler {
 	if opts.Metrics == nil {
 		opts.Metrics = observability.NewMetrics()
@@ -60,8 +60,8 @@ func NewHandler(opts Options) http.Handler {
 	return h.requireToken(h.requireActorOnWrites(mux))
 }
 
-// requireToken 用常量时间比较校验 admin token。两边先各取 SHA-256：
-// subtle.ConstantTimeCompare 在长度不同时会立即返回，直接比较原文会泄露 token 长度。
+// requireToken checks the admin token with a constant-time comparison. Both sides are hashed with SHA-256 first:
+// subtle.ConstantTimeCompare returns immediately when lengths differ, so comparing the raw values would leak the token length.
 func (h *handler) requireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -75,7 +75,7 @@ func (h *handler) requireToken(next http.Handler) http.Handler {
 	})
 }
 
-// requireActorOnWrites 要求写操作带 X-Admin-Actor。校验失败时不执行任何修改。
+// requireActorOnWrites requires X-Admin-Actor on writes. On validation failure no change is made.
 func (h *handler) requireActorOnWrites(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -99,7 +99,7 @@ func actorFrom(r *http.Request) store.Actor {
 
 // ---- helpers ----
 
-// errValidation 包装请求参数错误，映射为 400。
+// errValidation wraps request parameter errors, mapped to 400.
 type errValidation struct{ msg string }
 
 func (e errValidation) Error() string { return e.msg }
@@ -108,7 +108,7 @@ func invalid(format string, args ...any) error { return errValidation{fmt.Sprint
 
 func decode(r *http.Request, v any) error {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
-	dec.DisallowUnknownFields() // 管理接口拼错字段名应当报错，而不是被静默忽略
+	dec.DisallowUnknownFields() // a misspelled field name on the admin API should be an error, not silently ignored
 	if err := dec.Decode(v); err != nil {
 		return invalid("invalid JSON body: %v", err)
 	}
@@ -129,7 +129,7 @@ func writeErr(w http.ResponseWriter, status int, code, msg string) {
 	openai.WriteError(w, openai.NewHTTPError(status, typ, code, msg))
 }
 
-// fail 把 store / 校验错误映射为 HTTP 错误。
+// fail maps store / validation errors to HTTP errors.
 func fail(w http.ResponseWriter, r *http.Request, err error) {
 	var ve errValidation
 	switch {
@@ -145,7 +145,7 @@ func fail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// invalidationResult 是写操作响应中的 cache_invalidation 字段。
+// invalidationResult is the cache_invalidation field in write responses.
 func invalidationResult(changed, ok bool) string {
 	switch {
 	case !changed:
@@ -153,6 +153,6 @@ func invalidationResult(changed, ok bool) string {
 	case ok:
 		return "ok"
 	default:
-		return "degraded" // Redis 删除或广播失败，已转后台重试；最坏生效延迟为 L2 TTL
+		return "degraded" // Redis delete or broadcast failed and was handed to background retries; worst-case propagation delay is the L2 TTL
 	}
 }

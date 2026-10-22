@@ -12,8 +12,8 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 )
 
-// Store 把精确缓存条目存在独立的缓存 Redis 实例（maxmemory + allkeys-lru，DESIGN.md §16.2）。
-// 所有操作都有短超时：缓存不可用时查找按未命中处理、写入直接放弃，缓存永远不影响请求成功。
+// Store keeps exact-cache entries in a dedicated cache Redis instance (maxmemory + allkeys-lru, DESIGN.md §16.2).
+// Every operation has a short timeout: when the cache is unavailable, lookups count as misses and writes are dropped, so the cache never affects request success.
 type Store struct {
 	rdb       redis.UniversalClient
 	prefix    string
@@ -30,7 +30,7 @@ func (s *Store) ctx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), s.opTimeout)
 }
 
-// Get 返回缓存条目；未命中时返回 (nil, nil)。
+// Get returns the cache entry; (nil, nil) on a miss.
 func (s *Store) Get(ctx context.Context, key string) (*Entry, error) {
 	ctx, cancel := s.ctx(ctx)
 	defer cancel()
@@ -64,8 +64,8 @@ func (s *Store) Delete(ctx context.Context, key string) error {
 	return s.rdb.Del(ctx, s.key(key)).Err()
 }
 
-// Versions 记录每个目标最近一次观测到的模型版本（DESIGN.md §16.4）。本实例的观测立即生效；
-// 其他实例的观测通过缓存 Redis 共享，每个目标最多每 versionSync 同步一次。
+// Versions records the most recently observed model version per target (DESIGN.md §16.4). This instance's observations take effect immediately;
+// other instances' observations are shared via the cache Redis, synced at most once per versionSync per target.
 type Versions struct {
 	rdb       redis.UniversalClient
 	prefix    string
@@ -87,7 +87,7 @@ func NewVersions(rdb redis.UniversalClient, prefix string, opTimeout time.Durati
 
 func (v *Versions) key(target string) string { return v.prefix + "cachever:" + target }
 
-// Observe 记录目标的一次成功响应所代表的版本；变化时写入共享存储并计数。
+// Observe records the version represented by a successful response from a target; on change, writes it to shared storage and counts it.
 func (v *Versions) Observe(ctx context.Context, target, version string) {
 	if version == "" {
 		return
@@ -107,7 +107,7 @@ func (v *Versions) Observe(ctx context.Context, target, version string) {
 	_ = v.rdb.Set(ctx, v.key(target), version, 0).Err()
 }
 
-// Current 返回目标当前的版本；还没有任何观测时返回空字符串（此时不做版本比较）。
+// Current returns the target's current version; an empty string if nothing has been observed yet (no version comparison in that case).
 func (v *Versions) Current(ctx context.Context, target string) string {
 	v.mu.Lock()
 	cur, synced := v.current[target], v.syncedAt[target]

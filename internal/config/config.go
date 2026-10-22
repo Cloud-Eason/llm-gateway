@@ -1,10 +1,10 @@
-// Package config 加载网关配置：YAML 文件 + 环境变量覆盖。
+// Package config loads gateway configuration: a YAML file plus environment-variable overrides.
 //
-// 两种环境变量机制：
-//  1. YAML 中的 ${VAR} / ${VAR:-default} 占位符：用于密钥（API Key 不进代码库、不进镜像）
-//     以及列表元素这类无法用路径覆盖的字段。
-//  2. GATEWAY_ 前缀的路径覆盖：GATEWAY_SERVER__ADDR=:9090 覆盖 server.addr
-//     （双下划线表示层级，单下划线保留给字段名本身，如 read_header_timeout）。
+// Two environment-variable mechanisms:
+//  1. ${VAR} / ${VAR:-default} placeholders in YAML: for secrets (API keys stay out of the repo and the image)
+//     and for fields that cannot be overridden by path, such as list elements.
+//  2. GATEWAY_-prefixed path overrides: GATEWAY_SERVER__ADDR=:9090 overrides server.addr
+//     (a double underscore separates levels; single underscores belong to field names, e.g. read_header_timeout).
 package config
 
 import (
@@ -27,7 +27,7 @@ const (
 	EnvPrefix                    = "GATEWAY_"
 	ProviderTypeOpenAICompatible = "openai_compatible"
 
-	// MinAdminTokenLength 拒绝过短的 admin token（例如误配成 "admin"）。
+	// MinAdminTokenLength rejects admin tokens that are too short (e.g. accidentally set to "admin").
 	MinAdminTokenLength = 32
 )
 
@@ -46,50 +46,50 @@ type Config struct {
 	Cache      CacheConfig      `koanf:"cache"`
 }
 
-// CacheConfig 见 DESIGN.md §16。
+// CacheConfig: see DESIGN.md §16.
 type CacheConfig struct {
-	// Redis 是独立的缓存实例（maxmemory + allkeys-lru）；addr 为空时退回主实例（只用于本地开发，启动时告警）。
+	// Redis is a dedicated cache instance (maxmemory + allkeys-lru); an empty addr falls back to the main instance (local development only; warns at startup).
 	Redis     RedisConfig     `koanf:"redis"`
 	Embedding EmbeddingConfig `koanf:"embedding"`
-	// WriteQueue 是异步写入队列的长度，满了丢弃并计数。
+	// WriteQueue is the length of the async write queue; when full, writes are dropped and counted.
 	WriteQueue int `koanf:"write_queue"`
 }
 
-// EmbeddingConfig 配置语义缓存的 embedding 服务（text-embeddings-inference）；URL 为空时不启用语义缓存。
+// EmbeddingConfig configures the semantic-cache embedding service (text-embeddings-inference); an empty URL disables the semantic cache.
 type EmbeddingConfig struct {
 	URL     string        `koanf:"url"`
 	Timeout time.Duration `koanf:"timeout"`
 	Dim     int           `koanf:"dim"`
 }
 
-// ModelCacheConfig 是别名的缓存策略。
+// ModelCacheConfig is an alias's cache policy.
 type ModelCacheConfig struct {
 	Exact struct {
-		Enabled                 *bool         `koanf:"enabled"` // 默认开启
+		Enabled                 *bool         `koanf:"enabled"` // enabled by default
 		TTL                     time.Duration `koanf:"ttl"`
-		ImplicitTemperatureZero *bool         `koanf:"implicit_temperature_zero"` // 默认开启
+		ImplicitTemperatureZero *bool         `koanf:"implicit_temperature_zero"` // enabled by default
 	} `koanf:"exact"`
-	Semantic          string  `koanf:"semantic"` // off | opt_in | on，默认 off
+	Semantic          string  `koanf:"semantic"` // off | opt_in | on; default off
 	SemanticThreshold float64 `koanf:"semantic_threshold"`
 }
 
-// PriceConfig 是每百万 token 的美元单价（DESIGN.md §16.13）。推理 token 按输出计价。
+// PriceConfig is the USD price per million tokens (DESIGN.md §16.13). Reasoning tokens are billed as output.
 type PriceConfig struct {
 	InputCacheHit  float64 `koanf:"input_cache_hit"`
 	InputCacheMiss float64 `koanf:"input_cache_miss"`
 	Output         float64 `koanf:"output"`
 }
 
-// ResilienceConfig 见 DESIGN.md §14。
+// ResilienceConfig: see DESIGN.md §14.
 type ResilienceConfig struct {
 	Retry   RetryConfig   `koanf:"retry"`
 	Breaker CircuitConfig `koanf:"breaker"`
 }
 
 type RetryConfig struct {
-	// MaxAttempts 是每个目标的最多尝试次数（含首次），换 key 不计入。
+	// MaxAttempts is the maximum number of attempts per target (including the first); key switches do not count.
 	MaxAttempts int `koanf:"max_attempts"`
-	// MaxKeySwitches 是每个请求最多因 key 级错误（401/402/429）换 key 的次数。
+	// MaxKeySwitches is the maximum number of key switches per request caused by key-level errors (401/402/429).
 	MaxKeySwitches   int           `koanf:"max_key_switches"`
 	Base             time.Duration `koanf:"base"`
 	Cap              time.Duration `koanf:"cap"`
@@ -103,22 +103,22 @@ type CircuitConfig struct {
 	MinRequests    int           `koanf:"min_requests"`
 	FailureRate    float64       `koanf:"failure_rate"`
 	SlowCallTTFT   time.Duration `koanf:"slow_call_ttft"`
-	SlowCallUnary  time.Duration `koanf:"slow_call_unary"` // 0 表示非流式不判断慢调用
+	SlowCallUnary  time.Duration `koanf:"slow_call_unary"` // 0 disables slow-call detection for non-streaming requests
 	SlowCallRate   float64       `koanf:"slow_call_rate"`
 	OpenDuration   time.Duration `koanf:"open_duration"`
 	HalfOpenProbes int           `koanf:"half_open_probes"`
 }
 
-// 限流降级策略（DESIGN.md §11.6）。
+// Rate-limit degradation policy (DESIGN.md §11.6).
 const (
 	OnErrorLocal  = "local"
 	OnErrorOpen   = "open"
 	OnErrorClosed = "closed"
 )
 
-// RateLimitConfig 见 DESIGN.md §11.10。
+// RateLimitConfig: see DESIGN.md §11.10.
 type RateLimitConfig struct {
-	// Instances 是网关实例数 N：local 降级模式与上游并发信号量都按 1/N 分摊。应配置为最大实例数。
+	// Instances is the number of gateway instances N: local degraded mode and the upstream concurrency semaphore are both split 1/N. Set it to the maximum instance count.
 	Instances         int           `koanf:"instances"`
 	RPMBurstRatio     float64       `koanf:"rpm_burst_ratio"`
 	TPMBurstRatio     float64       `koanf:"tpm_burst_ratio"`
@@ -136,11 +136,11 @@ type BreakerConfig struct {
 }
 
 type UpstreamConfig struct {
-	// AcquireTimeout 是上游限流或并发许可打满时的最长等待时间，超时返回 503。
+	// AcquireTimeout is the maximum wait when upstream rate limits or concurrency permits are exhausted; on timeout the gateway returns 503.
 	AcquireTimeout time.Duration `koanf:"acquire_timeout"`
 }
 
-// UpstreamLimits 是上游给每个 API Key 的额度；0 表示不限。
+// UpstreamLimits are the limits the upstream grants each API key; 0 means unlimited.
 type UpstreamLimits struct {
 	RPM            int `koanf:"rpm"`
 	TPM            int `koanf:"tpm"`
@@ -156,15 +156,15 @@ type RedisConfig struct {
 	Addr     string `koanf:"addr"`
 	Password string `koanf:"password"`
 	DB       int    `koanf:"db"`
-	// KeyPrefix 加在所有 Redis key 和 Pub/Sub 频道名前面：多个环境共用一个 Redis 时互不干扰，
-	// 集成测试也靠它在同一个 Redis 里隔离并行的测试。
+	// KeyPrefix is prepended to every Redis key and Pub/Sub channel name, so multiple environments can share one Redis without interfering;
+	// integration tests also rely on it to isolate parallel tests within the same Redis.
 	KeyPrefix string `koanf:"key_prefix"`
-	// OpTimeout 是单次 Redis 操作的超时。设得很短：Redis 慢的时候宁可降级（认证回源 PG），
-	// 也不要让每个请求都等满超时。
+	// OpTimeout is the timeout for a single Redis operation. It is deliberately short: when Redis is slow, it is better to degrade (auth falls back to PG)
+	// than to make every request wait out the full timeout.
 	OpTimeout time.Duration `koanf:"op_timeout"`
 }
 
-// AuthConfig 是 API Key 认证缓存的参数，见 DESIGN.md §10.3。
+// AuthConfig holds the API key authentication cache parameters; see DESIGN.md §10.3.
 type AuthConfig struct {
 	L1Size      int           `koanf:"l1_size"`
 	L1TTL       time.Duration `koanf:"l1_ttl"`
@@ -172,7 +172,7 @@ type AuthConfig struct {
 	NegativeTTL time.Duration `koanf:"negative_ttl"`
 }
 
-// AdminConfig 配置独立端口上的 Admin API。Token 为空时不启动 Admin API。
+// AdminConfig configures the Admin API on a separate port. The Admin API is not started when Token is empty.
 type AdminConfig struct {
 	Addr  string `koanf:"addr"`
 	Token string `koanf:"token"`
@@ -181,18 +181,18 @@ type AdminConfig struct {
 type ServerConfig struct {
 	Addr              string        `koanf:"addr"`
 	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout"`
-	// BodyReadTimeout 只约束读取请求体的时间（防慢速攻击），不影响后续的长时间流式响应。
+	// BodyReadTimeout bounds only the time spent reading the request body (against slow-body attacks); it does not affect long streaming responses afterwards.
 	BodyReadTimeout time.Duration `koanf:"body_read_timeout"`
-	// StreamWriteTimeout 是单次写出（一个 chunk）的超时，防止慢客户端长期占住连接。
+	// StreamWriteTimeout is the timeout for a single write (one chunk), so slow clients cannot hold connections indefinitely.
 	StreamWriteTimeout time.Duration `koanf:"stream_write_timeout"`
 	IdleTimeout        time.Duration `koanf:"idle_timeout"`
 	ShutdownTimeout    time.Duration `koanf:"shutdown_timeout"`
-	// DrainDelay：收到 SIGTERM 后先把 /readyz 置为 503 并等待这段时间，
-	// 让负载均衡器摘掉本实例，再停止监听。docker-compose 下可为 0，K8s 下建议 5s 左右。
+	// DrainDelay: after SIGTERM, /readyz is switched to 503 and the server waits this long
+	// so the load balancer can remove this instance before listeners stop. Can be 0 under docker-compose; around 5s is recommended on K8s.
 	DrainDelay   time.Duration `koanf:"drain_delay"`
 	MaxBodyBytes int64         `koanf:"max_body_bytes"`
-	// ExposeAttemptsHeader 控制是否在响应中返回 X-Gateway-Attempts（每次尝试的目标、key id 与结果）。
-	// 默认关闭：它暴露了上游拓扑与 key 编号；完整记录总是写进访问日志。
+	// ExposeAttemptsHeader controls whether responses include X-Gateway-Attempts (target, key id and outcome of each attempt).
+	// Off by default: it exposes upstream topology and key ids; the full record is always written to the access log.
 	ExposeAttemptsHeader bool `koanf:"expose_attempts_header"`
 }
 
@@ -205,24 +205,24 @@ type ProviderConfig struct {
 	Name    string `koanf:"name"`
 	Type    string `koanf:"type"`
 	BaseURL string `koanf:"base_url"`
-	// Keys 是上游 key 列表；APIKeys 是简写（id 依次为 0、1、…，权重 1），两者不能同时使用。
+	// Keys is the list of upstream keys; APIKeys is the shorthand (ids 0, 1, … in order, weight 1). The two cannot be used together.
 	Keys                []KeyConfig       `koanf:"keys"`
 	APIKeys             []string          `koanf:"api_keys"`
 	Cooldown            CooldownConfig    `koanf:"cooldown"`
 	Headers             map[string]string `koanf:"headers"`
 	Timeouts            TimeoutConfig     `koanf:"timeouts"`
 	MaxIdleConnsPerHost int               `koanf:"max_idle_conns_per_host"`
-	// Limits 对该 provider 的每个上游 key 生效。
+	// Limits applies to each upstream key of this provider.
 	Limits UpstreamLimits `koanf:"limits"`
-	// Balance 配置余额轮询（只用于告警）；URL 为空时不轮询。
+	// Balance configures balance polling (alerting only); no polling when URL is empty.
 	Balance BalanceConfig `koanf:"balance"`
 }
 
-// BalanceConfig 见 DESIGN.md §15.2。响应格式为 DeepSeek 的 /user/balance。
+// BalanceConfig: see DESIGN.md §15.2. The response format is DeepSeek's /user/balance.
 type BalanceConfig struct {
 	URL        string        `koanf:"url"`
 	Interval   time.Duration `koanf:"interval"`
-	AlertBelow float64       `koanf:"alert_below"` // 余额低于它时 UpstreamBalanceLow 告警
+	AlertBelow float64       `koanf:"alert_below"` // UpstreamBalanceLow fires when the balance drops below this
 }
 
 type KeyConfig struct {
@@ -231,7 +231,7 @@ type KeyConfig struct {
 	Weight int    `koanf:"weight"`
 }
 
-// CooldownConfig 是 key 级错误后的冷却时长（DESIGN.md §14.2）。
+// CooldownConfig is the cooldown duration after key-level errors (DESIGN.md §14.2).
 type CooldownConfig struct {
 	RateLimitedBase time.Duration `koanf:"rate_limited_base"`
 	RateLimitedMax  time.Duration `koanf:"rate_limited_max"`
@@ -242,8 +242,8 @@ type CooldownConfig struct {
 type TimeoutConfig struct {
 	Connect time.Duration `koanf:"connect"`
 	TTFT    time.Duration `koanf:"ttft"`
-	// Idle 是流式响应中相邻两个 chunk 之间的最长间隔：上游卡住但不断开连接时，
-	// 只有它能在总超时之前发现问题。
+	// Idle is the maximum gap between two consecutive chunks of a streaming response: when the upstream stalls without closing the connection,
+	// only this catches it before the total timeout.
 	Idle  time.Duration `koanf:"idle"`
 	Total time.Duration `koanf:"total"`
 }
@@ -251,34 +251,34 @@ type TimeoutConfig struct {
 type ModelConfig struct {
 	Name    string         `koanf:"name"`
 	Targets []TargetConfig `koanf:"targets"`
-	// MaxOutputTokens 是该别名下模型的最大输出；用于 TPM 预扣的输出上限。0 表示只用 default_max_tokens。
+	// MaxOutputTokens is the maximum output of the models behind this alias; it caps the output part of the TPM reservation. 0 means use default_max_tokens only.
 	MaxOutputTokens int `koanf:"max_output_tokens"`
-	// Timeout 是整个请求（所有尝试、退避、fallback）的超时预算；0 表示取各目标 provider 总超时的最大值。
+	// Timeout is the timeout budget for the whole request (all attempts, backoff, fallback); 0 means the maximum total timeout of the targets' providers.
 	Timeout time.Duration    `koanf:"timeout"`
 	Cache   ModelCacheConfig `koanf:"cache"`
-	// DefaultMaxTokens 覆盖 ratelimit.default_max_tokens：请求没带 max_tokens 时的预扣输出上限。
-	// 思考模式的输出（含推理过程）远长于普通对话，需要单独设置（DESIGN.md §13.1）。
+	// DefaultMaxTokens overrides ratelimit.default_max_tokens: the output cap reserved when a request carries no max_tokens.
+	// Thinking-mode output (including the reasoning) is far longer than ordinary chat and needs its own setting (DESIGN.md §13.1).
 	DefaultMaxTokens int `koanf:"default_max_tokens"`
 }
 
 type TargetConfig struct {
 	Provider string `koanf:"provider"`
 	Model    string `koanf:"model"`
-	// Params 是调用这个目标时注入的默认参数，只补客户端没有传的顶层字段。
-	// 挂在目标而不是别名上：厂商专有参数（如 DeepSeek 的 thinking）不能被 fallback 带到其他厂商。
+	// Params are default parameters injected when calling this target; they only fill top-level fields the client did not send.
+	// They live on the target rather than the alias: vendor-specific parameters (e.g. DeepSeek's thinking) must not be carried to other vendors by fallback.
 	Params map[string]any `koanf:"params"`
-	// Capabilities 声明目标支持的能力（tools、json_mode、json_schema、vision）；不声明表示不限制。
+	// Capabilities declares what the target supports (tools, json_mode, json_schema, vision); omitting it means no restriction.
 	Capabilities []string `koanf:"capabilities"`
-	// DropParams 是调用该目标前从请求中删除的字段（例如客户端自带的其他厂商专有参数）。
+	// DropParams are fields removed from the request before calling this target (e.g. other vendors' proprietary parameters sent by the client).
 	DropParams []string    `koanf:"drop_params"`
 	Price      PriceConfig `koanf:"price"`
 }
 
-// KnownCapabilities 是可以在 targets[].capabilities 中声明的能力。
+// KnownCapabilities are the capabilities that can be declared in targets[].capabilities.
 var KnownCapabilities = map[string]bool{"tools": true, "json_mode": true, "json_schema": true, "vision": true}
 
-// UsableKeys 返回 secret 非空的 key（未设置的 ${VAR} 会展开成空字符串）。
-// api_keys 简写的 id 取其在列表中的位置，空的条目被跳过时其余 key 的 id 不变。
+// UsableKeys returns keys with a non-empty secret (an unset ${VAR} expands to an empty string).
+// With the api_keys shorthand, the id is the position in the list, so skipping empty entries does not change the other keys' ids.
 func (p ProviderConfig) UsableKeys() []KeyConfig {
 	var out []KeyConfig
 	for _, k := range p.Keys {
@@ -294,7 +294,7 @@ func (p ProviderConfig) UsableKeys() []KeyConfig {
 	return out
 }
 
-// Load 读取并校验配置。
+// Load reads and validates the configuration.
 func Load(path string) (*Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -323,7 +323,7 @@ func envKey(s string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(s, EnvPrefix)), "__", ".")
 }
 
-// ExpandEnv 展开 ${VAR} 和 ${VAR:-default}。注意：YAML 中不能再出现字面量 "$"。
+// ExpandEnv expands ${VAR} and ${VAR:-default}. Note: a literal "$" can no longer appear in the YAML.
 func ExpandEnv(s string) string {
 	return os.Expand(s, func(key string) string {
 		name, def, hasDefault := strings.Cut(key, ":-")
@@ -419,7 +419,7 @@ func setDefault[T comparable](field *T, def T) {
 	}
 }
 
-// Warnings 返回不影响启动、但很可能是配置错误的情况。
+// Warnings returns conditions that do not prevent startup but are probably configuration mistakes.
 func (c *Config) Warnings() []string {
 	var out []string
 	if c.Cache.Redis.Addr == "" {
@@ -448,8 +448,8 @@ func (c *Config) Warnings() []string {
 	return out
 }
 
-// Validate 只做结构性校验。"某个 provider 没配 Key"不算错误：启动时禁用它并告警，
-// 这样只配置了 mock 也能直接跑起来。
+// Validate performs structural checks only. "A provider has no key" is not an error: it is disabled with a warning at startup,
+// so a config with only the mock provider runs out of the box.
 func (c *Config) Validate() error {
 	var errs []error
 	providers := make(map[string]bool, len(c.Providers))
