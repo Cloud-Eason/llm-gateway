@@ -493,6 +493,8 @@ return 503 (all candidates unavailable) / 504 (budget exhausted by timeouts)
 - **`ctx` 标签 = 除最后一条用户消息之外所有消息（system prompt + 历史）的哈希**。只对最后一条用户消息做 embedding 是计划里的设计，但如果不按上下文过滤，“上面那段代码有什么问题？”在不同对话里会互相命中——这是语义缓存最常见的错命中来源。默认只对单轮（或上下文完全相同）启用。
 - 阈值评测：准备 (a) 改写对（应命中）(b) 语义相近但答案不同的对（“北京到上海的距离” vs “北京到广州的距离”，不应命中）。扫描阈值 0.80–0.98，输出命中率 / 误命中率曲线，选择误命中率 ≤ 目标值（如 1%）下命中率最高的点。数据集与脚本放 `loadtest/semantic/`。
 
+- **待办（Phase 6）**：`deepseek-flash` 是滚动名称，会自动升级到新版本（§13）。同一个别名、同一个请求，升级前后的回答可能不同，精确缓存需要考虑模型版本变化：缓存条目记录响应中的 `model` 与 `system_fingerprint`，命中时与该目标最近一次观测到的版本比较，不一致则视为未命中（或把版本纳入 cache key）。
+
 ### 5.5.1 Embedding 模型
 按评测数据集的语言选择：数据集以中文为主 → `BAAI/bge-small-zh-v1.5`（512 维，CPU 可跑），由 HuggingFace text-embeddings-inference 在 compose 的 `embedding` profile 中提供；若以英文为主则换 `bge-small-en-v1.5`。模型名和维度写进配置，向量索引的 `DIM` 从配置读取，换模型需要重建索引。
 
@@ -899,7 +901,7 @@ auth → 解析 body → 模型权限
 - prompt 估算：`tiktoken-go`（o200k_base 编码）+ 每条消息的固定开销（与 OpenAI cookbook 的计算方式一致）。用离线 BPE 加载器把编码表 embed 进二进制——distroless 容器运行时不能、也不应该去下载编码表。
 - **DeepSeek 用自己的分词器，tiktoken 的估算对它有系统误差**（中文文本尤其明显）。估算只用于预扣，**以对账时上游返回的真实 usage 为准**。
 
-**实测（2026-10-22，`tools/tokencheck`，18 条单轮样本，DeepSeek 返回的 prompt_tokens）**：
+**实测（2026-10-22，`tools/tokencheck`，18 条单轮样本，DeepSeek 返回的 prompt_tokens）**：最初用旧名称 `deepseek-chat` 测量；改用官方当前名称 `deepseek-flash`（思考模式关闭）重跑后，18 条样本的 prompt_tokens **逐条完全相同**，响应中的版本为 `deepseek-flash`（system_fingerprint `e72d3c7f663d3e1383b00b3884cb4501`），说明两个名称当时指向同一个后端。思考模式开启时的差异见 §13.1。
 
 | 语言 | 样本数 | 估算/实际 均值（范围） | 拟合 实际 ≈ a × 估算 + b | R² |
 |---|---:|---|---|---:|
@@ -911,7 +913,7 @@ auth → 解析 body → 模型权限
 
 - **a（分词差异）**：英文 a ≈ 1.02，两个分词器几乎一致；中文 a ≈ 0.87，DeepSeek 的分词器对中文更省，同样的中文文本比 o200k 少约 13% 的 token。
 - **b（模板开销）**：英文、中文的 b 都是**负数**（−3.7、−4.9），即估算公式里的固定开销（回复引导 3 + 每条消息 3 + 角色 1 = 7）比 DeepSeek 实际的模板开销**多**。换算到内容 token：英文 实际 ≈ 1.016 × 内容 + 3.4，单条 “Hello”、“你好” 的实际值都是 5（内容 1 + 开销 4），DeepSeek 单条消息的模板开销约 4 个 token。
-- **结论：不在预扣公式里增加固定开销**。b 为负说明现有公式已经高估，而不是低估；误差方向是“多预扣、事后退还”，是安全的方向。也不为 DeepSeek 下调公式：典型请求（prompt 100 + 输出上限 1024）中，prompt 部分的高估约 3 ~ 30 个 token，不到预扣总量的 3%，而预扣量主要由输出上限决定；引入按 provider 的校准系数带来的配置复杂度不值得。
+- **结论：不在预扣公式里增加固定开销**（思考模式除外的情况见 §13.1，结论相同）。b 为负说明现有公式已经高估，而不是低估；误差方向是“多预扣、事后退还”，是安全的方向。也不为 DeepSeek 下调公式：典型请求（prompt 100 + 输出上限 1024）中，prompt 部分的高估约 3 ~ 30 个 token，不到预扣总量的 3%，而预扣量主要由输出上限决定；引入按 provider 的校准系数带来的配置复杂度不值得。
 - 局限：样本都是单轮单条消息，多轮对话的每条消息开销没有单独测量；混合和代码样本太少，拟合结果不解读。原始报告由 `tools/tokencheck` 生成，重新测量只需运行该工具。
 
 ### 11.4 对账：覆盖所有路径
@@ -1052,4 +1054,37 @@ models:
    - 修复：网关（`cmd/gateway`）与测试（`internal/testinfra`）的 Redis 客户端都设置 `ContextTimeoutEnabled: true`。
    - 副作用：**超时的连接会被丢弃**（读写到一半的连接状态未知，不能放回池中复用）。Redis 变慢时，大量请求超时，导致连接池反复关闭、重建连接，新建连接本身又给已经很慢的 Redis 增加负担。**Redis 短路器正好缓解了这个问题**：连续失败 5 次后 5s 内不再访问 Redis，连接池不再被反复重建，冷却后也只有一个探测请求去建立连接。
 2. **go-redis 断线重连后会投递新的订阅确认**（Phase 2）。`PubSub.ChannelWithSubscriptions()` 在自动重连、重新订阅之后会再收到一条 `*redis.Subscription`，可以据此判断“曾经断线、可能丢失了失效消息”，从而清空 L1。用 `CLIENT KILL TYPE pubsub` 在集成测试中验证。
-3. **DeepSeek 的模型名已经变化**（Phase 3 测量时发现）。`GET /v1/models` 只返回 `deepseek-flash` 和 `deepseek-v4-pro`，不再包含配置中的 `deepseek-chat`，但用 `deepseek-chat` 发请求仍然成功（推测为旧名称兼容）。Phase 4 接入真实上游前确认并更新 `configs/gateway.yaml` 中的上游模型名，避免旧名称被下线时整条路由失效。
+3. **DeepSeek 的模型名已经变化**（Phase 3 测量时发现）。`GET /v1/models` 只返回 `deepseek-flash` 和 `deepseek-v4-pro`，不再包含配置中的 `deepseek-chat`，但用 `deepseek-chat` 发请求仍然成功。按官方文档，`deepseek-flash` 是当前名称（目前由 V4.1-Flash 提供服务），`deepseek-v4-flash`、`deepseek-chat` 为兼容旧名称；base_url 为 `https://api.deepseek.com`。已更新配置，见 §13。
+4. **DeepSeek 思考模式在 prompt 前固定增加 26 个 token**（§13.1）。18 条样本在开启思考后 prompt_tokens 逐条 +26，与语言和长度无关。
+
+## 13. DeepSeek 接入调整：模型名与思考模式
+
+- 上游模型：`chat-default` 的主目标改为 `deepseek-flash`，base_url 改为 `https://api.deepseek.com`（官方文档）。`deepseek-flash` 是滚动名称，会自动升级，对缓存的影响记入 §5.5 的 Phase 6 待办。
+- 官方默认**开启**思考模式。网关增加**目标级默认参数** `models[].targets[].params`：调用该目标时只补客户端没有传的顶层字段，**客户端显式传入时不覆盖**（包括对未知字段显式传 `null`）；`model`、`messages`、`stream`、`stream_options` 为保留字段，配置校验时拒绝。
+  - `chat-default`：DeepSeek 目标注入 `thinking: {type: disabled}`；
+  - `chat-reasoning`（新增）：注入 `thinking: {type: enabled}`，并单独设置 `max_output_tokens: 32768`、`default_max_tokens: 16384`。
+  - **为什么挂在目标上而不是别名上**：`thinking` 是 DeepSeek 专有参数，挂在别名上会被 fallback 带到 OpenAI，导致 400（未知参数）。挂在目标上只在调用 DeepSeek 时注入。客户端自己传入的厂商专有参数仍然会原样转发，fallback 时的处理见 §14.4。
+- 别名级 `default_max_tokens` 覆盖全局默认值（请求没带 max_tokens 时的预扣输出上限）。
+
+### 13.1 思考模式的影响（实测，2026-10-22，deepseek-flash）
+
+**prompt**（`tools/tokencheck -thinking enabled`，18 条样本）：每条样本的 prompt_tokens 都比关闭时**正好多 26**；拟合结果 a 不变（英文 1.016、中文 0.873），b 从 −3.7 / −4.9 变为 +22.3 / +21.1。即思考模式在 prompt 前加了一段固定 26 token 的模板。
+
+**流式时延与输出**（`tools/thinkprobe`，3 个问题，max_tokens 2048，每种模式各 1 次）：
+
+| # | thinking | 首个 chunk | 首个正文 chunk | completion_tokens（其中推理） |
+|---|---|---:|---:|---:|
+| 1 | 关闭 | 431ms | 973ms | 35 |
+| 1 | 开启 | 407ms | 1255ms | 92（55） |
+| 2 | 关闭 | 432ms | 1144ms | 186 |
+| 2 | 开启 | 337ms | 1235ms | 106（58） |
+| 3 | 关闭 | 308ms | 776ms | 382 |
+| 3 | 开启 | 435ms | 1178ms | 180（67） |
+
+样本很少，只用来判断方向，不作为性能结论。评估：
+
+- **TTFT**：网关的 TTFT 指的是“第一个 chunk”，推理内容（`reasoning_content`）也是 chunk，所以开启思考后 TTFT 基本不变（300~440ms），TTFT 超时和 chunk 间空闲超时都不会被推理过程误触发——这两个超时的目的就是判断上游是否还活着，推理 chunk 证明它活着。但**用户感受到的“首个回答字”会晚**（本组样本晚 100~480ms，难题会晚得多）。Phase 5 的 dashboard 增加“首个正文 token 时间”作为体验指标，与 TTFT 分开。
+- **TPM 预扣**：推理 token 计入 `completion_tokens`。真正的风险在**输出长度**而不是 prompt：难题的推理可能有数千到上万 token，按全局 4096 预扣会严重低估，对账时产生大额欠账（被下限截断）。因此 `chat-reasoning` 单独设置 `default_max_tokens: 16384`。代价：TPM 低于 16384 + prompt 的 key 不传 max_tokens 就会收到 `request_too_large`，错误信息会提示调小 max_tokens——这是有意的，推理请求本来就应该显式控制输出上限。
+- **prompt 的固定开销**：思考模式下 b ≈ +22：DeepSeek 实际的固定开销约为 4 + 26 = 30 个 token，而公式按 7 估算，估算偏低约 23 个 token。**仍然不加固定开销**：思考请求的预扣量至少是 prompt + 16384，22 个 token 不到 0.2%，对账会修正；为一个厂商的一种模式在公式里加特例不值得。
+- **对账偏差**：有 usage 时对账用真实值，推理 token 已包含在内，没有偏差。流中途断开时按“prompt 估算 + 已转发 chunk 数”估算，推理 chunk 也被计数，估算方法同样适用。
+- **其他**：`chat-default` 默认关闭思考，避免普通对话在不知情的情况下支付推理 token、并且回答变慢；需要推理的调用方显式选择 `chat-reasoning`，或在请求里传 `thinking`。

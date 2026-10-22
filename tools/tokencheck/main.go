@@ -30,11 +30,12 @@ type sample struct {
 func main() {
 	samplesPath := flag.String("samples", "tools/tokencheck/samples.json", "JSON array of {id, lang, text}")
 	baseURL := flag.String("base-url", "https://api.deepseek.com/v1", "OpenAI-compatible base URL")
-	model := flag.String("model", "deepseek-chat", "upstream model name")
+	model := flag.String("model", "deepseek-flash", "upstream model name")
+	thinking := flag.String("thinking", "disabled", `DeepSeek thinking mode: "enabled", "disabled", or "" to omit the parameter`)
 	keyEnv := flag.String("key-env", "DEEPSEEK_API_KEY", "environment variable holding the API key")
 	flag.Parse()
 	key := os.Getenv(*keyEnv)
-	if err := run(*samplesPath, strings.TrimRight(*baseURL, "/"), *model, key); err != nil {
+	if err := run(*samplesPath, strings.TrimRight(*baseURL, "/"), *model, *thinking, key); err != nil {
 		// 上游的错误响应（例如 401）可能回显 key 的片段：任何输出都不能包含 key。
 		msg := err.Error()
 		if key != "" {
@@ -45,7 +46,7 @@ func main() {
 	}
 }
 
-func run(samplesPath, baseURL, model, key string) error {
+func run(samplesPath, baseURL, model, thinking, key string) error {
 	if key == "" {
 		return fmt.Errorf("API key is not set")
 	}
@@ -67,8 +68,22 @@ func run(samplesPath, baseURL, model, key string) error {
 	if err != nil {
 		return fmt.Errorf("list models: %w", err)
 	}
-	fmt.Printf("# tiktoken (o200k_base) vs %s prompt_tokens\n\n", model)
-	fmt.Printf("- 时间：%s\n- 上游可用模型：%s\n- 样本：%s（%d 条）\n\n", time.Now().UTC().Format(time.RFC3339), strings.Join(models, ", "), samplesPath, len(samples))
+	var extra map[string]json.RawMessage
+	if thinking != "" {
+		extra = map[string]json.RawMessage{"thinking": json.RawMessage(`{"type":"` + thinking + `"}`)}
+	}
+	fmt.Printf("# tiktoken (o200k_base) vs %s prompt_tokens（thinking=%q）\n\n", model, thinking)
+	fmt.Printf("- 时间：%s\n- 上游可用模型：%s\n- 样本：%s（%d 条）\n", time.Now().UTC().Format(time.RFC3339), strings.Join(models, ", "), samplesPath, len(samples))
+	versions := map[string]int{}
+	defer func() {
+		var vs []string
+		for v, n := range versions {
+			vs = append(vs, fmt.Sprintf("%s ×%d", v, n))
+		}
+		sort.Strings(vs)
+		fmt.Printf("\n响应中返回的模型版本：%s\n", strings.Join(vs, ", "))
+	}()
+	fmt.Println()
 	fmt.Println("| id | 语言 | 字符数 | 估算 | 实际 | 估算/实际 |")
 	fmt.Println("|---|---|---:|---:|---:|---:|")
 
@@ -77,10 +92,11 @@ func run(samplesPath, baseURL, model, key string) error {
 	for _, s := range samples {
 		msgs := []openai.Message{{Role: "user", Content: mustJSON(s.Text)}}
 		e := est.Prompt(msgs)
-		actual, err := promptTokens(client, baseURL, key, model, msgs)
+		actual, version, err := promptTokens(client, baseURL, key, model, msgs, extra)
 		if err != nil {
 			return fmt.Errorf("sample %s: %w", s.ID, err)
 		}
+		versions[version]++
 		r := float64(e) / float64(actual)
 		ratios[s.Lang] = append(ratios[s.Lang], r)
 		ratios["all"] = append(ratios["all"], r)
@@ -169,25 +185,30 @@ func listModels(c *http.Client, baseURL, key string) ([]string, error) {
 	return ids, nil
 }
 
-func promptTokens(c *http.Client, baseURL, key, model string, msgs []openai.Message) (int, error) {
+// promptTokens 返回上游计的 prompt_tokens，以及响应里的 model 字段（滚动名称背后的具体版本）。
+func promptTokens(c *http.Client, baseURL, key, model string, msgs []openai.Message, extra map[string]json.RawMessage) (int, string, error) {
 	one := 1
 	zero := 0.0
-	body, _ := json.Marshal(&openai.ChatCompletionRequest{Model: model, Messages: msgs, MaxTokens: &one, Temperature: &zero})
+	body, _ := json.Marshal(&openai.ChatCompletionRequest{Model: model, Messages: msgs, MaxTokens: &one, Temperature: &zero, Extra: extra})
 	req, _ := http.NewRequest(http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("status %d: %s", resp.StatusCode, b)
+		return 0, "", fmt.Errorf("status %d: %s", resp.StatusCode, b)
 	}
 	var out openai.ChatCompletionResponse
 	if err := json.Unmarshal(b, &out); err != nil || out.Usage == nil {
-		return 0, fmt.Errorf("no usage in response: %s", b)
+		return 0, "", fmt.Errorf("no usage in response: %s", b)
 	}
-	return out.Usage.PromptTokens, nil
+	version := out.Model
+	if out.SystemFingerprint != "" {
+		version += " (system_fingerprint " + out.SystemFingerprint + ")"
+	}
+	return out.Usage.PromptTokens, version, nil
 }
