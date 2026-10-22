@@ -190,6 +190,30 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+
+	// 上游 prompt 缓存命中的输入 token：DeepSeek 用 prompt_cache_hit_tokens，OpenAI 用 prompt_tokens_details.cached_tokens。
+	PromptCacheHitTokens  int `json:"prompt_cache_hit_tokens,omitempty"`
+	PromptCacheMissTokens int `json:"prompt_cache_miss_tokens,omitempty"`
+	PromptTokensDetails   *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details,omitempty"`
+	// 推理 token 是 completion_tokens 的一部分（明细），按输出计价。
+	CompletionTokensDetails *struct {
+		ReasoningTokens int `json:"reasoning_tokens"`
+	} `json:"completion_tokens_details,omitempty"`
+}
+
+// CachedPromptTokens 返回命中上游 prompt 缓存的输入 token 数；上游没有返回明细时为 0。
+func (u *Usage) CachedPromptTokens() int {
+	switch {
+	case u == nil:
+		return 0
+	case u.PromptCacheHitTokens > 0:
+		return min(u.PromptCacheHitTokens, u.PromptTokens)
+	case u.PromptTokensDetails != nil:
+		return min(u.PromptTokensDetails.CachedTokens, u.PromptTokens)
+	}
+	return 0
 }
 
 // Choice 是非流式响应中的一个候选。
@@ -244,12 +268,13 @@ type ChunkChoice struct {
 // ChatCompletionChunk 是 SSE 流中的一个事件。
 // 开启 include_usage 后，最后一个 chunk 的 choices 为空数组、usage 有值。
 type ChatCompletionChunk struct {
-	ID      string        `json:"id"`
-	Object  string        `json:"object"`
-	Created int64         `json:"created"`
-	Model   string        `json:"model"`
-	Choices []ChunkChoice `json:"choices"`
-	Usage   *Usage        `json:"usage,omitempty"`
+	ID                string        `json:"id"`
+	Object            string        `json:"object"`
+	Created           int64         `json:"created"`
+	Model             string        `json:"model"`
+	SystemFingerprint string        `json:"system_fingerprint,omitempty"`
+	Choices           []ChunkChoice `json:"choices"`
+	Usage             *Usage        `json:"usage,omitempty"`
 
 	// Raw 是该事件 data 字段的原始 JSON。
 	Raw json.RawMessage `json:"-"`

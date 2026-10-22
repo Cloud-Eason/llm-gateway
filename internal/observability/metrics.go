@@ -38,6 +38,16 @@ type Metrics struct {
 	BalanceAlert    *prometheus.GaugeVec     // llm_upstream_balance_alert_threshold{provider}
 	BalancePollFail *prometheus.CounterVec   // llm_upstream_balance_poll_failures_total{provider, key_id}
 
+	// 缓存（Phase 6，DESIGN.md §16.12）。CacheHits 在上面（Phase 1 已注册）。
+	CacheLookups        *prometheus.CounterVec   // llm_cache_lookups_total{layer, result}
+	CacheSavedTokens    *prometheus.CounterVec   // llm_cache_saved_tokens_total{model, type}
+	CacheSavedCost      *prometheus.CounterVec   // llm_cache_saved_cost_usd_total{model}
+	CacheEmbedding      *prometheus.HistogramVec // llm_cache_embedding_seconds{result}
+	CacheSimilarity     *prometheus.HistogramVec // llm_cache_semantic_similarity{outcome}
+	CacheCoalesced      *prometheus.CounterVec   // llm_cache_coalesced_total{model}
+	CacheWriteDropped   *prometheus.CounterVec   // llm_cache_write_dropped_total{layer}
+	CacheVersionChanges *prometheus.CounterVec   // llm_cache_version_changes_total{target}
+
 	// 以下指标由后续阶段埋点。
 	CostUSD               *prometheus.CounterVec   // llm_cost_usd_total{model, tenant}（Phase 7）
 	CacheHits             *prometheus.CounterVec   // llm_cache_hits_total{layer}（Phase 6）
@@ -70,6 +80,9 @@ var (
 	// 网关处理开销：下限 0.1ms，0.1ms~5ms 加密（压测报告的“网关自身增加的延迟”）；50ms 是 SLO 阈值。
 	processingBuckets = []float64{0.0001, 0.0002, 0.0003, 0.0005, 0.00075, 0.001, 0.0015, 0.002, 0.003, 0.004,
 		0.005, 0.0075, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1}
+	// 语义相似度：阈值附近（0.80~1.00）每 0.01 一个桶。
+	similarityBuckets = []float64{0.5, 0.6, 0.7, 0.75, 0.8, 0.81, 0.82, 0.83, 0.84, 0.85, 0.86, 0.87, 0.88, 0.89,
+		0.9, 0.91, 0.92, 0.93, 0.94, 0.95, 0.96, 0.97, 0.98, 0.99, 1}
 	// 容错等待：上游名额排队最多 2s、单次退避最多 2s。
 	waitBuckets = []float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5}
 )
@@ -136,6 +149,22 @@ func NewMetrics() *Metrics {
 			"provider"),
 		UpstreamAttempts: f.counter("llm_upstream_attempts_total", "Upstream call attempts (including retries, key switches and fallbacks) and skipped targets.",
 			"provider", "model", "outcome"),
+		CacheLookups: f.counter("llm_cache_lookups_total", "Cache lookups by layer and result (hit, miss, version_mismatch, skipped).",
+			"layer", "result"),
+		CacheSavedTokens: f.counter("llm_cache_saved_tokens_total", "Upstream tokens not spent thanks to cache hits.",
+			"model", "type"),
+		CacheSavedCost: f.counter("llm_cache_saved_cost_usd_total", "Upstream cost not spent thanks to cache hits, at the configured target prices.",
+			"model"),
+		CacheEmbedding: f.histogram("llm_cache_embedding_seconds", "Embedding latency for semantic cache lookups, including timeouts.",
+			[]float64{0.005, 0.01, 0.02, 0.03, 0.05, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5, 1}, "result"),
+		CacheSimilarity: f.histogram("llm_cache_semantic_similarity", "Similarity of the nearest semantic cache neighbour.",
+			similarityBuckets, "outcome"),
+		CacheCoalesced: f.counter("llm_cache_coalesced_total", "Requests served by another in-flight identical request (singleflight) without calling upstream.",
+			"model"),
+		CacheWriteDropped: f.counter("llm_cache_write_dropped_total", "Cache writes dropped because the async write queue was full or the write failed.",
+			"layer"),
+		CacheVersionChanges: f.counter("llm_cache_version_changes_total", "Observed model version changes per target (cache entries of older versions become misses).",
+			"target"),
 		AuthRequests: f.counter("gateway_auth_requests_total", "API key authentication outcomes.",
 			"result"),
 		AuthCacheLookups: f.counter("gateway_auth_cache_lookups_total", "Auth cache lookups by layer and result.",
