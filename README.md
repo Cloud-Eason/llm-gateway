@@ -1,6 +1,6 @@
 # llm-gateway
 
-高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 4 —— Key 池、熔断、重试与 Fallback**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API；Phase 3：分布式限流与上游保护）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
+高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 5 —— 指标、SLO 告警与 Grafana dashboard**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API；Phase 3：分布式限流与上游保护；Phase 4：Key 池、熔断、重试与 Fallback）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 快速开始
 
@@ -55,7 +55,11 @@ fallback 按别名的目标链进行，按请求所需能力（tools / json_sche
 
 prompt 估算对 DeepSeek 的实测偏差：英文 估算/实际 ≈ 1.17，中文 ≈ 1.36（DeepSeek 对中文更省 token），均为高估、对账时退还，详见 DESIGN.md §11.3。
 
-指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_auth_*`、`gateway_redis_*`、`gateway_inflight_requests`、Go runtime 指标）。
+指标：`curl localhost:8080/metrics`（`llm_*`、`gateway_auth_*`、`gateway_redis_*`、`gateway_processing_seconds`、`gateway_resilience_wait_seconds`、Go runtime 指标）。
+
+可观测性（DESIGN.md §15）：`make up PROFILES=obs` 后 Grafana（:3000）自动加载 “LLM Gateway” dashboard（总览 / 成本 / 缓存 / 容错，`model`、`provider`、`tenant` 变量）。
+dashboard 由 `tools/dashgen` 生成（`make dashboards`），`go run ./tools/dashgen -check http://localhost:9090` 检查每个面板都有数据。
+告警按多窗口、多燃烧率定义 SLO（可用性 99.5%：只统计网关最终没能救回的失败；网关处理开销 99% < 50ms；流式 TTFT 95% < 3s），规则测试 `make test-rules`。
 
 接入真实上游：`export DEEPSEEK_API_KEY=...` 后启动，模型名使用 `chat-default`。
 
@@ -80,6 +84,8 @@ prompt 估算对 DeepSeek 的实测偏差：英文 估算/实际 ≈ 1.17，中�
 | `internal/store` | PostgreSQL 访问层（pgx）、事务内审计、goose 迁移 |
 | `internal/ratelimit` | 令牌桶 Lua 脚本、TPM 预扣与对账、配额、Redis 短路与降级、上游速率/并发保护 |
 | `internal/tokenize` | tiktoken（o200k_base，离线编码表）估算 prompt tokens |
+| `tools/dashgen` | 生成 Grafana dashboard JSON，并检查面板表达式与数据 |
+| `deploy/prometheus/rules`、`tests` | SLO 记录规则与告警、promtool 规则测试 |
 | `tools/tokencheck` | 对比 tiktoken 估算与上游真实 prompt_tokens（需要真实 API key） |
 | `internal/testinfra` | 集成测试用的 testcontainers（每个测试独立 schema / Redis 前缀） |
 | `migrations/` | goose SQL 迁移，embed 进二进制 |

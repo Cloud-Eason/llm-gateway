@@ -677,6 +677,13 @@ cache:
   - 每次失败的尝试先归还上游名额再进行下一次（acquire/release 严格交替），流在 Close 时归还。
 - compose 增加 `mockllm-b`；`scripts/smoke.sh` 新增：主上游 100% 错误 → 200 且 `X-Gateway-Fallback: 1`；主备都失败 → 502；一把 key 429 → 由另一把 key 服务、不 fallback。实测 `X-Gateway-Attempts: mock/mock-1#m1:500,mock/mock-1#m0:500,mock-b/mock-1#b0:ok`（重试换了 key，再 fallback）。
 
+**Phase 5（已完成，tag `phase-5`）**
+- 指标：三类耗时分别分桶（处理开销下限 0.1ms、0.1~5ms 加密）；新增 `gateway_processing_seconds`（总耗时 − 上游耗时 − 容错等待）、`gateway_resilience_wait_seconds{kind=upstream_queue|retry_backoff}`、`llm_time_to_first_content_token_seconds`、`llm_requests_recovered_total{mechanism}`、余额与告警阈值 gauge（DeepSeek `/user/balance` 轮询，标签只含 key id）。上游名额只把**真正的等待**计为容错等待（无需等待时的 Redis 调用算处理开销）。
+- 单元测试：上游 150ms × 2 次（第一次 500 后重试）+ 名额排队 100ms × 2 时，总耗时 0.505s、处理开销 4ms（`-race`），排队等待 0.2s 记为 1 个样本、退避记为 1 个样本、`recovered{retry}` = 1；首个正文 token 跳过角色 chunk 与两个推理 chunk。
+- 规则：`deploy/prometheus/rules/`（19 条 SLO 记录与燃烧率规则、5 条容错与依赖告警），`make test-rules`（promtool check + test，4 个快/慢燃烧与 SLI 口径用例、7 个告警用例）全部通过；做过变异测试：把 429 放回分母后，“429 不进分母”用例失败（期望 91，得到 9）。
+- Dashboard：`tools/dashgen` 生成 27 个面板（4 组），`make dashboards` 同时用 promtool 校验 30 个面板表达式的 PromQL；单元测试保证已提交的 JSON 与生成器一致。compose 起栈、跑完 smoke 后 `dashgen -check` 查询所有面板：豁免之外全部有数据（成本 ×2、缓存 ×2、余额 ×1 豁免）；Grafana 已加载 dashboard，Prometheus 加载 5 组 24 条规则、全部 health=ok。smoke 故意注入的“主备都失败”502 在低流量下触发了 `GatewayErrorBudgetBurnFast/Slow`，符合预期。
+- 实现中发现的问题见 §12 第 6 条（Prometheus DNS 服务发现的刷新间隔）。
+
 ## 10. Phase 2 详细设计：多租户、认证与 Admin API（v0.3，已确认）
 
 ### 10.1 范围
@@ -1072,6 +1079,7 @@ models:
 3. **DeepSeek 的模型名已经变化**（Phase 3 测量时发现）。`GET /v1/models` 只返回 `deepseek-flash` 和 `deepseek-v4-pro`，不再包含配置中的 `deepseek-chat`，但用 `deepseek-chat` 发请求仍然成功。按官方文档，`deepseek-flash` 是当前名称（目前由 V4.1-Flash 提供服务），`deepseek-v4-flash`、`deepseek-chat` 为兼容旧名称；base_url 为 `https://api.deepseek.com`。已更新配置，见 §13。
 4. **DeepSeek 思考模式在 prompt 前固定增加 26 个 token**（§13.1）。18 条样本在开启思考后 prompt_tokens 逐条 +26，与语言和长度无关。
 5. **请求总预算不能等于首选目标的总超时**（Phase 4）。设计中“共享总超时预算 = 别名的总超时”最初实现为首选目标的总超时；非流式请求的首选目标挂起时，会一直等到它自己的总超时，此时整个预算已经耗尽，没有时间 fallback（流式请求有 TTFT 超时，不受影响）。修复：增加别名级 `models[].timeout`（默认取各目标总超时的最大值），并在配置中让首选目标的 total 小于它，为 fallback 留出时间。
+6. **Prometheus 的 DNS 服务发现默认 30s 才刷新一次**（Phase 5）。compose 中 Prometheus 先于网关启动，第一次解析不到 `gateway`，要等下一次刷新才发现目标；端到端检查时 smoke 已经跑完，所有面板都“没有数据”。dashboard 数据检查正是为此而设——它把“没有抓取到”和“指标不存在”都报告为失败。修复：`dns_sd_configs.refresh_interval: 5s`（多实例扩缩容时同样受益）。
 
 ## 13. DeepSeek 接入调整：模型名与思考模式
 
@@ -1333,7 +1341,7 @@ SLI  = 1 − 错误 / 总数
 
 | 告警 | 条件 | 级别 | 说明 |
 |---|---|---|---|
-| `GatewayErrorBudgetBurn` | 上表四组 | page / ticket | |
+| `GatewayErrorBudgetBurnFast` / `GatewayErrorBudgetBurnSlow` | 上表前两组 / 后两组 | page / ticket | 分成两个告警名，规则测试中能明确断言“只开工单、不呼人” |
 | `CircuitBreakerOpen` | `max by (provider, model) (llm_circuit_breaker_state) == 2` 持续 1m | warning | 状态在每个实例本地，取各实例最大值 |
 | `UpstreamAllKeysCoolingDown` | `max by (provider) (llm_upstream_keys_available) == 0` **且** `sum by (provider) (rate(llm_upstream_attempts_total{outcome="skip_no_key"}[5m])) > 0`，持续 1m | critical | 只看 gauge 会误报：gauge 只在选 key 时更新，没有流量时会一直停在 0；加上“确实有请求因无 key 被跳过”的条件 |
 | `RateLimiterRedisDegraded` | `max (llm_ratelimit_degraded) == 1` 持续 2m | warning | 限流退化为本地 1/N，精度下降；配额执行放宽（§11.6） |
@@ -1348,7 +1356,7 @@ SLI  = 1 − 错误 / 总数
 - 测试文件：`deploy/prometheus/tests/*.yml`，用 `promtool test rules`。用 `input_series` 构造时间序列，`alert_rule_test` 断言在某个时刻**会**或**不会**触发、触发时的标签：
   - 快速燃烧：错误率 20%（燃烧率 40）持续 10 分钟 → 1h/5m 组触发 page；
   - 短暂抖动：错误率 20% 只持续 3 分钟 → 不触发（短窗口过后长窗口未达阈值）；
-  - 恢复：故障结束 10 分钟后 → page 告警消失（短窗口回落）；
+  - 恢复：故障结束后，5m 窗口很快干净，但 6h/30m 这一组要等 30m 短窗口滑过故障期才回落——故障结束 20 分钟时仍在告警，35 分钟时消失（测试中两个时刻都断言）；
   - 慢速燃烧：错误率 1%（燃烧率 2）持续 1 天 → 只触发 ticket，不触发 page；
   - 429 与 499 不影响 SLI：大量 429 时错误率不变；
   - 熔断器打开不足 1 分钟不告警；全部 key 冷却但没有流量时不告警。
