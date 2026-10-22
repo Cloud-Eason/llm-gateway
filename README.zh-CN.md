@@ -91,3 +91,16 @@ dashboard 由 `tools/dashgen` 生成（`make dashboards`），`go run ./tools/da
 | `tools/tokencheck` | 对比 tiktoken 估算与上游真实 prompt_tokens（需要真实 API key） |
 | `internal/testinfra` | 集成测试用的 testcontainers（每个测试独立 schema / Redis 前缀） |
 | `migrations/` | goose SQL 迁移，embed 进二进制 |
+
+## 语义缓存评测使用的数据集与模型
+
+语义缓存阈值使用公开数据集加少量自建数据评测（DESIGN.md §16.10）。本仓库不再分发公开数据：`go run ./tools/semeval/fetch` 在评测时下载留出划分，仓库只提交校验和（`tools/semeval/data/public_manifest.json`）。
+
+| 数据集 | 用途 | 来源与许可 |
+|---|---|---|
+| Quora Question Pairs (QQP) | 英文句对；检索评测的填充问题 | Quora，经 GLUE 基准（`nyu-mll/glue`，配置 `qqp`）获取。使用受 Quora 服务条款约束（非商业用途）。 |
+| PAWS（`labeled_final`） | 英文对抗句对 | Google Research，[google-research-datasets/paws](https://github.com/google-research-datasets/paws)。"可用于任何目的"，数据来源：Google LLC。Zhang, Baldridge and He, *PAWS: Paraphrase Adversaries from Word Scrambling*, NAACL 2019。 |
+| PAWS-X（`zh`） | 中文句对 | Google Research，条款同 PAWS。Yang, Zhang, Tar and Baldridge, *PAWS-X: A Cross-lingual Adversarial Dataset for Paraphrase Identification*, EMNLP 2019。 |
+| 自建难负例（`tools/semeval/data/anchors.jsonl`） | 英文实体 / 数字 / 时间单位难负例 | 本项目用 DeepSeek 生成；提示词见 `tools/semeval/gen/main.go`。 |
+
+Embedding 模型：[intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small)（MIT，默认）与 [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5)（MIT，仅英文对比），由 [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference) 提供服务。注意 multilingual-e5 的训练数据包含 Quora 重复问题，QQP 上的结果可能偏乐观。

@@ -1,10 +1,16 @@
-// Command gen 用 LLM 生成语义缓存评测数据集（DESIGN.md §16.10），并做规则检查、生成人工抽查样本。
+// Command gen generates the self-built part of the semantic cache evaluation dataset (DESIGN.md §16.10)
+// with an LLM, runs rule checks on it, and writes a stratified sample for human review.
+//
+// The public datasets (QQP, PAWS, PAWS-X) supply most positives and hard negatives; this tool only
+// covers the hard-negative categories they lack: a different entity, a different number, and a
+// different time/unit/range. Retrieval filler comes from the public datasets, not from here.
 //
 //	set -a; source .env; set +a
-//	go run ./tools/semeval/gen -out tools/semeval/data            # 生成锚点（改写 + 难负例）与填充问题
-//	go run ./tools/semeval/gen -out tools/semeval/data -sample 200 # 只重新生成抽查样本
+//	go run ./tools/semeval/gen -out tools/semeval/data               # generate anchors.jsonl + report + review sample
+//	go run ./tools/semeval/gen -out tools/semeval/data -topics 1     # pilot run on the first topic (cost check)
+//	go run ./tools/semeval/gen -out tools/semeval/data -sample 200   # only rewrite the review sample
 //
-// 生成的提示词就在本文件中，随数据集一起提交。
+// The prompts are in this file and are committed together with the dataset.
 package main
 
 import (
@@ -24,61 +30,67 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
+	"unicode"
 )
 
-// Categories 是难负例的类别：表面上与锚点非常相似，但关键成分不同、答案不同。
+// Categories are the hard-negative categories: worded almost exactly like the anchor, but one key
+// element differs, so the correct answer differs.
 var Categories = map[string]string{
-	"entity":    "实体不同：地点、人名、产品、品牌、机构、语言等换成另一个（例：北京到上海的高铁要多久 → 北京到广州的高铁要多久）",
-	"opposite":  "正反操作：开启/关闭、上传/下载、增加/删除、买入/卖出、加热/冷却等相反的操作（例：如何开启双重认证 → 如何关闭双重认证）",
-	"number":    "数字不同：数量、金额、年龄、尺寸、编号等数值换成另一个（例：预算 5000 元推荐笔记本 → 预算 15000 元推荐笔记本）",
-	"time_unit": "时间、单位或范围不同：日期、时长、季节、单位、上下限（例：一周内退货 → 一个月内退货；公里 → 英里）",
-	"negation":  "肯定与否定相反：含/不含、能/不能、需要/不需要、是/不是（例：哪些食物含麸质 → 哪些食物不含麸质）",
-	"role_swap": "主语与宾语、方向或先后互换（例：人民币兑换美元的汇率 → 美元兑换人民币的汇率；A 转账给 B → B 转账给 A）",
+	"entity":    "a different entity: replace a place, person, product, brand, organization, language or similar with another one (e.g. \"How long is the train ride from Boston to New York?\" -> \"How long is the train ride from Boston to Philadelphia?\")",
+	"number":    "a different number: replace one number written in digits (a quantity, price, budget, age, size, version or other value) with a different number (e.g. \"Best laptop for programming under $800?\" -> \"Best laptop for programming under $2,000?\")",
+	"time_unit": "a different time, unit or range: change a date, duration, season, unit of measure, or lower/upper bound (e.g. \"Can I return shoes within 14 days?\" -> \"Can I return shoes within 90 days?\"; \"in miles\" -> \"in kilometers\")",
 }
 
 var Topics = []string{
-	"交通出行", "旅游", "烹饪", "健康医疗", "运动健身", "个人理财", "保险", "税务", "法律常识", "Python 编程",
-	"Go 与 Java 编程", "数据库", "Linux 运维", "网络安全", "手机使用", "电脑硬件", "办公软件", "电商购物", "售后与退换货", "教育学习",
-	"考试", "数学计算", "物理与化学", "历史", "地理", "文学", "职场", "招聘求职", "租房买房", "汽车",
-	"宠物", "育儿", "天气与季节", "政务办事", "银行业务",
+	"travel and transportation", "cooking and recipes", "health and medicine", "fitness and sports", "personal finance",
+	"insurance", "taxes", "everyday law", "Python programming", "Go and Java programming",
+	"databases", "Linux and DevOps", "cybersecurity", "smartphones", "computer hardware",
+	"office software", "online shopping", "returns and customer service", "education and studying", "standardized tests",
+	"math and unit conversion", "physics and chemistry", "history", "geography", "careers and job hunting",
+	"renting and buying a home", "cars", "pets", "weather and climate", "banking",
 }
 
-const anchorPrompt = `你在为“语义缓存”构建中文评测数据集。语义缓存会把意思相同的问题视为同一个问题，直接返回缓存的答案；
-因此我们需要：意思完全相同的改写（应该命中），以及表面上非常相似、但答案不同的“难负例”（绝对不能命中）。
+const anchorPrompt = `You are building an English evaluation dataset for a semantic cache. A semantic cache treats questions with the same meaning as the same question and returns the cached answer.
+We therefore need exact-meaning paraphrases (should hit the cache) and "hard negatives": questions that look almost identical but have a different answer (must never hit).
 
-主题：%s
-请生成 %d 个用户会向 AI 助手提出的、互不相同的具体问题（锚点），每个锚点给出：
-1. paraphrases：2 个改写。要求：与锚点意思完全相同、答案完全相同；换说法、换语序、口语/书面语转换、同义词替换都可以；不要增加或删除任何信息。
-2. hard_negatives：3 个难负例，来自下列类别中适用于该锚点的 3 个不同类别；要求：与锚点的措辞尽量相同（只改动关键成分），但问的是不同的事情、答案不同。
+Topic: %s
+Generate %d distinct, specific questions (anchors) that real users would ask an AI assistant. Pick anchors that contain an entity, a number written in digits, and a time, unit or range, each of which can be changed naturally. For each anchor give:
+1. paraphrases: 2 rewrites with exactly the same meaning and exactly the same answer. Change wording, word order, register or synonyms; do not add or remove any information. Keep every entity, number, date and unit unchanged.
+2. hard_negatives: exactly 3, one for each category below. Copy the anchor word for word and replace exactly one value with another value of the same kind, so that the question has a different answer.
+   Never add a new clause, condition or qualifier, and never change what is being asked (e.g. "maximum" -> "average" or "passengers" -> "vehicles" is not allowed).
 %s
-每个问题 6~60 个汉字，必须是自然的、真实用户会问的问题。
+Each question must be 5 to 35 words, natural, and something a real user would ask. Use American English.
 
-只输出 json，格式：
-{"items":[{"anchor":"...","paraphrases":["...","..."],"hard_negatives":[{"category":"类别英文名","text":"..."},{"category":"...","text":"..."},{"category":"...","text":"..."}]}]}`
-
-const fillerPrompt = `请生成 %d 个用户会向 AI 助手提出的中文问题，主题：%s（第 %d 批）。
-要求：问题之间互不相同、覆盖该主题下尽量多的不同细分方向；每个问题 6~60 个汉字；自然、具体。
-只输出 json，格式：{"questions":["...","..."]}`
+Output JSON only, in this format:
+{"items":[{"anchor":"...","paraphrases":["...","..."],"hard_negatives":[{"category":"entity","text":"..."},{"category":"number","text":"..."},{"category":"time_unit","text":"..."}]}]}`
 
 type HardNeg struct {
 	Category string `json:"category"`
 	Text     string `json:"text"`
 }
 
-// Anchor 是一个锚点问题及其改写与难负例。
+// Anchor is one anchor question with its paraphrases and hard negatives.
 type Anchor struct {
 	ID            string    `json:"id"`
 	Topic         string    `json:"topic"`
+	Lang          string    `json:"lang"`
 	Split         string    `json:"split"` // tune | test
 	Text          string    `json:"anchor"`
 	Paraphrases   []string  `json:"paraphrases"`
 	HardNegatives []HardNeg `json:"hard_negatives"`
 }
 
+// Usage accumulates the token usage reported by the API, for the cost section of the report.
+type Usage struct {
+	Requests, PromptTokens, CompletionTokens, CacheHitTokens int
+}
+
 type client struct {
 	url, key, model string
 	http            *http.Client
+
+	mu    sync.Mutex
+	usage Usage
 }
 
 func (c *client) chat(prompt string) ([]byte, error) {
@@ -102,7 +114,7 @@ func (c *client) chat(prompt string) ([]byte, error) {
 		b, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("status %d", resp.StatusCode) // 不记录响应体：可能回显 key 的片段
+			lastErr = fmt.Errorf("status %d", resp.StatusCode) // the body is not logged: it may echo part of the key
 			time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
 			continue
 		}
@@ -112,11 +124,22 @@ func (c *client) chat(prompt string) ([]byte, error) {
 					Content string `json:"content"`
 				} `json:"message"`
 			} `json:"choices"`
+			Usage struct {
+				PromptTokens     int `json:"prompt_tokens"`
+				CompletionTokens int `json:"completion_tokens"`
+				CacheHitTokens   int `json:"prompt_cache_hit_tokens"`
+			} `json:"usage"`
 		}
 		if err := json.Unmarshal(b, &out); err != nil || len(out.Choices) == 0 {
 			lastErr = errors.New("unexpected response")
 			continue
 		}
+		c.mu.Lock()
+		c.usage.Requests++
+		c.usage.PromptTokens += out.Usage.PromptTokens
+		c.usage.CompletionTokens += out.Usage.CompletionTokens
+		c.usage.CacheHitTokens += out.Usage.CacheHitTokens
+		c.mu.Unlock()
 		return []byte(out.Choices[0].Message.Content), nil
 	}
 	return nil, lastErr
@@ -124,10 +147,10 @@ func (c *client) chat(prompt string) ([]byte, error) {
 
 func main() {
 	out := flag.String("out", "tools/semeval/data", "output directory")
-	perTopic := flag.Int("anchors", 20, "anchors per topic")
-	fillerBatches := flag.Int("filler-batches", 12, "filler batches per topic (50 questions each)")
+	perTopic := flag.Int("anchors", 26, "anchors per topic")
+	nTopics := flag.Int("topics", len(Topics), "use only the first n topics (pilot runs)")
 	sample := flag.Int("sample", 0, "only (re)write the human review sample of this many pairs")
-	concurrency := flag.Int("concurrency", 8, "parallel requests")
+	concurrency := flag.Int("concurrency", 6, "parallel requests")
 	flag.Parse()
 
 	key := os.Getenv("DEEPSEEK_API_KEY")
@@ -151,87 +174,51 @@ func main() {
 	if key == "" {
 		fail(errors.New("DEEPSEEK_API_KEY is not set"))
 	}
-	c := &client{url: "https://api.deepseek.com", key: key, model: "deepseek-flash", http: &http.Client{Timeout: 3 * time.Minute}}
+	c := &client{url: "https://api.deepseek.com", key: key, model: "deepseek-flash", http: &http.Client{Timeout: 5 * time.Minute}}
 
 	var catList strings.Builder
-	cats := make([]string, 0, len(Categories))
-	for k := range Categories {
-		cats = append(cats, k)
-	}
-	sort.Strings(cats)
-	for _, k := range cats {
-		fmt.Fprintf(&catList, "   - %s：%s\n", k, Categories[k])
+	for _, k := range sortedKeys(Categories) {
+		fmt.Fprintf(&catList, "   - %s: %s\n", k, Categories[k])
 	}
 
-	type job struct {
-		topic string
-		batch int // 0 = 锚点
-	}
-	var jobs []job
-	for _, t := range Topics {
-		jobs = append(jobs, job{t, 0})
-		for b := 1; b <= *fillerBatches; b++ {
-			jobs = append(jobs, job{t, b})
-		}
-	}
+	topics := Topics[:min(*nTopics, len(Topics))]
 	var (
 		mu      sync.Mutex
 		anchors = map[string][]Anchor{}
-		filler  []string
 		failed  []string
+		done    int
 	)
 	sem := make(chan struct{}, *concurrency)
 	var wg sync.WaitGroup
-	for i, j := range jobs {
+	for _, topic := range topics {
 		wg.Add(1)
 		sem <- struct{}{}
-		go func(i int, j job) {
+		go func(topic string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if j.batch == 0 {
-				raw, err := c.chat(fmt.Sprintf(anchorPrompt, j.topic, *perTopic, catList.String()))
-				var parsed struct {
-					Items []Anchor `json:"items"`
-				}
-				if err == nil {
-					err = json.Unmarshal(raw, &parsed)
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				if err != nil {
-					failed = append(failed, j.topic+" anchors: "+err.Error())
-					return
-				}
-				anchors[j.topic] = parsed.Items
-			} else {
-				raw, err := c.chat(fmt.Sprintf(fillerPrompt, 50, j.topic, j.batch))
-				var parsed struct {
-					Questions []string `json:"questions"`
-				}
-				if err == nil {
-					err = json.Unmarshal(raw, &parsed)
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				if err != nil {
-					failed = append(failed, fmt.Sprintf("%s filler %d: %v", j.topic, j.batch, err))
-					return
-				}
-				filler = append(filler, parsed.Questions...)
+			raw, err := c.chat(fmt.Sprintf(anchorPrompt, topic, *perTopic, catList.String()))
+			var parsed struct {
+				Items []Anchor `json:"items"`
 			}
-			if (i+1)%25 == 0 {
-				fmt.Fprintf(os.Stderr, "%d/%d requests done\n", i+1, len(jobs))
+			if err == nil {
+				err = json.Unmarshal(raw, &parsed)
 			}
-		}(i, j)
+			mu.Lock()
+			defer mu.Unlock()
+			done++
+			fmt.Fprintf(os.Stderr, "%d/%d topics done\n", done, len(topics))
+			if err != nil {
+				failed = append(failed, topic+": "+err.Error())
+				return
+			}
+			anchors[topic] = parsed.Items
+		}(topic)
 	}
 	wg.Wait()
 
-	report, final, finalFiller := validate(anchors, filler)
-	report.Failed = failed
+	report, final := validate(anchors)
+	report.Failed, report.Usage, report.PerTopic = failed, c.usage, *perTopic
 	if err := writeJSONL(filepath.Join(*out, "anchors.jsonl"), final); err != nil {
-		fail(err)
-	}
-	if err := writeLines(filepath.Join(*out, "filler.txt"), finalFiller); err != nil {
 		fail(err)
 	}
 	if err := writeReport(filepath.Join(*out, "generation_report.md"), report); err != nil {
@@ -240,31 +227,53 @@ func main() {
 	if err := writeSample(filepath.Join(*out, "review_sample.md"), final, 200); err != nil {
 		fail(err)
 	}
-	fmt.Fprintf(os.Stderr, "anchors=%d filler=%d failed requests=%d\n", len(final), len(finalFiller), len(failed))
+	fmt.Fprintf(os.Stderr, "anchors=%d failed requests=%d usage=%+v\n", len(final), len(failed), c.usage)
 }
 
-// ---- 规则检查 ----
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// ---- Rule checks ----
 
 type Report struct {
+	PerTopic                                          int
 	Generated, Kept                                   int
 	DroppedAnchor, DroppedParaphrase, DroppedNegative map[string]int
 	NotHard                                           int
 	ByCategory                                        map[string]map[string]int // split -> category -> count
-	Filler, FillerDropped                             int
+	Paraphrases                                       map[string]int            // split -> count
+	Usage                                             Usage
 	Failed                                            []string
 }
 
-// bigramJaccard 衡量两个问题在字面上的相似度（字符二元组的 Jaccard）。难负例应当字面上很接近锚点。
-func bigramJaccard(a, b string) float64 {
-	grams := func(s string) map[string]bool {
-		r := []rune(s)
-		m := map[string]bool{}
-		for i := 0; i+1 < len(r); i++ {
-			m[string(r[i:i+2])] = true
+// words lower-cases a question and splits it into words, keeping digits and the characters of
+// numbers such as "$1,500" or "2.5" together.
+func words(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '$' && r != '%' && r != '.' && r != ',' && r != '\''
+	})
+}
+
+func clean(ws []string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range ws {
+		if w = strings.Trim(w, ".,'"); w != "" {
+			m[w] = true
 		}
-		return m
 	}
-	ga, gb := grams(a), grams(b)
+	return m
+}
+
+// wordJaccard measures how close two questions are on the surface (Jaccard over word sets).
+// A hard negative must stay lexically close to its anchor.
+func wordJaccard(a, b string) float64 {
+	ga, gb := clean(words(a)), clean(words(b))
 	inter := 0
 	for g := range ga {
 		if gb[g] {
@@ -278,22 +287,42 @@ func bigramJaccard(a, b string) float64 {
 	return float64(inter) / float64(union)
 }
 
-func okLen(s string) bool {
-	n := utf8.RuneCountInString(s)
-	return n >= 4 && n <= 80
+func numbers(s string) []string {
+	var out []string
+	for _, w := range words(s) {
+		if w = strings.Trim(w, ".,'"); strings.ContainsFunc(w, unicode.IsDigit) {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
-func validate(byTopic map[string][]Anchor, filler []string) (Report, []Anchor, []string) {
+// numberSwapped reports whether b replaces at least one of a's numbers without adding or removing
+// any, which rules out negatives like "... for a group of 6" that add a condition instead.
+func numberSwapped(a, b string) bool {
+	na, nb := numbers(a), numbers(b)
+	return len(na) > 0 && len(na) == len(nb) && !slices.Equal(na, nb)
+}
+
+func okLen(s string) bool {
+	n := len(words(s))
+	return n >= 4 && n <= 40
+}
+
+// norm is the key used for duplicate detection: case and punctuation do not make a question new.
+func norm(s string) string {
+	return strings.Join(words(strings.Trim(s, "?!. ")), " ")
+}
+
+// minHardJaccard: below this, the "hard" negative differs from the anchor in more than its key element.
+const minHardJaccard = 0.5
+
+func validate(byTopic map[string][]Anchor) (Report, []Anchor) {
 	r := Report{DroppedAnchor: map[string]int{}, DroppedParaphrase: map[string]int{}, DroppedNegative: map[string]int{},
-		ByCategory: map[string]map[string]int{"tune": {}, "test": {}}}
+		ByCategory: map[string]map[string]int{"tune": {}, "test": {}}, Paraphrases: map[string]int{}}
 	seen := map[string]bool{}
 	var out []Anchor
-	topics := make([]string, 0, len(byTopic))
-	for t := range byTopic {
-		topics = append(topics, t)
-	}
-	sort.Strings(topics)
-	for _, topic := range topics {
+	for _, topic := range sortedKeys(byTopic) {
 		n := 0
 		for _, a := range byTopic[topic] {
 			r.Generated++
@@ -302,22 +331,24 @@ func validate(byTopic map[string][]Anchor, filler []string) (Report, []Anchor, [
 			case !okLen(a.Text):
 				r.DroppedAnchor["length"]++
 				continue
-			case seen[a.Text]:
+			case seen[norm(a.Text)]:
 				r.DroppedAnchor["duplicate"]++
 				continue
 			}
+			local := map[string]bool{norm(a.Text): true}
 			var paras []string
 			for _, p := range a.Paraphrases {
 				p = strings.TrimSpace(p)
 				switch {
-				case p == a.Text:
-					r.DroppedParaphrase["identical to anchor"]++
 				case !okLen(p):
 					r.DroppedParaphrase["length"]++
-				case seen[p] || slices.Contains(paras, p):
-					r.DroppedParaphrase["duplicate"]++
+				case local[norm(p)]:
+					r.DroppedParaphrase["identical to anchor or duplicate"]++
+				case seen[norm(p)]:
+					r.DroppedParaphrase["duplicate of another anchor's question"]++
 				default:
 					paras = append(paras, p)
+					local[norm(p)] = true
 				}
 			}
 			var negs []HardNeg
@@ -326,62 +357,56 @@ func validate(byTopic map[string][]Anchor, filler []string) (Report, []Anchor, [
 				switch {
 				case Categories[hn.Category] == "":
 					r.DroppedNegative["unknown category"]++
-				case hn.Text == a.Text:
-					r.DroppedNegative["identical to anchor"]++
+				case slices.ContainsFunc(negs, func(x HardNeg) bool { return x.Category == hn.Category }):
+					r.DroppedNegative["second negative of the same category"]++
 				case !okLen(hn.Text):
 					r.DroppedNegative["length"]++
-				case seen[hn.Text] || slices.Contains(paras, hn.Text):
-					r.DroppedNegative["duplicate"]++
-				case bigramJaccard(a.Text, hn.Text) < 0.2:
-					// 字面上差得太远，不是“难”负例；丢弃而不是降级，避免把容易的负例混进难负例统计。
+				case local[norm(hn.Text)]:
+					r.DroppedNegative["identical to anchor, paraphrase or another negative"]++
+				case seen[norm(hn.Text)]:
+					r.DroppedNegative["duplicate of another anchor's question"]++
+				case hn.Category == "number" && !numberSwapped(a.Text, hn.Text):
+					r.DroppedNegative["number: no number replaced (or one added/removed)"]++
+				case wordJaccard(a.Text, hn.Text) < minHardJaccard:
+					// Too far from the anchor on the surface to count as "hard"; dropped rather than
+					// relabeled, so easy negatives never inflate the hard-negative statistics.
 					r.NotHard++
 				default:
 					negs = append(negs, hn)
+					local[norm(hn.Text)] = true
 				}
 			}
 			if len(paras) == 0 || len(negs) == 0 {
 				r.DroppedAnchor["no valid paraphrase or negative"]++
 				continue
 			}
-			// 按主题交替划分：约 3/7 调参、4/7 测试（测试集的难负例需要 ≥ 1000）。
+			// Interleaved split within each topic: about 3/7 tune, 4/7 test (the test set needs ≥ 1000 hard negatives).
 			a.Split = "test"
 			if n%7 < 3 {
 				a.Split = "tune"
 			}
 			a.ID = fmt.Sprintf("%s-%02d", topicID(topic), n)
-			a.Topic, a.Paraphrases, a.HardNegatives = topic, paras, negs
+			a.Topic, a.Lang, a.Paraphrases, a.HardNegatives = topic, "en", paras, negs
 			n++
-			seen[a.Text] = true
-			for _, p := range paras {
-				seen[p] = true
+			for k := range local {
+				seen[k] = true
 			}
+			r.Paraphrases[a.Split] += len(paras)
 			for _, hn := range negs {
-				seen[hn.Text] = true
 				r.ByCategory[a.Split][hn.Category]++
 			}
 			out = append(out, a)
 			r.Kept++
 		}
 	}
-	var fill []string
-	for _, f := range filler {
-		f = strings.TrimSpace(f)
-		r.Filler++
-		if !okLen(f) || seen[f] {
-			r.FillerDropped++
-			continue
-		}
-		seen[f] = true
-		fill = append(fill, f)
-	}
-	return r, out, fill
+	return r, out
 }
 
 func topicID(t string) string {
 	return fmt.Sprintf("t%02d", slices.Index(Topics, t))
 }
 
-// ---- 输出 ----
+// ---- Output ----
 
 func writeJSONL(path string, anchors []Anchor) error {
 	var b bytes.Buffer
@@ -414,37 +439,31 @@ func readAnchors(path string) ([]Anchor, error) {
 	return out, sc.Err()
 }
 
-func writeLines(path string, lines []string) error {
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644)
-}
-
 func writeReport(path string, r Report) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# 数据集生成报告\n\n- 生成时间：%s\n- 生成模型：deepseek-flash（thinking disabled，temperature 1.0）；提示词见 `tools/semeval/gen/main.go`\n\n", time.Now().UTC().Format(time.RFC3339))
-	fmt.Fprintf(&b, "## 锚点\n\n- 生成 %d 个，保留 %d 个\n", r.Generated, r.Kept)
+	fmt.Fprintf(&b, "# Self-built hard negatives: generation report\n\n- Generated: %s\n", time.Now().UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "- Model: deepseek-flash (thinking disabled, temperature 1.0), %d anchors requested per topic; prompts in `tools/semeval/gen/main.go`\n", r.PerTopic)
+	fmt.Fprintf(&b, "- API usage: %d requests, %d prompt tokens (%d cache hits), %d completion tokens\n\n",
+		r.Usage.Requests, r.Usage.PromptTokens, r.Usage.CacheHitTokens, r.Usage.CompletionTokens)
+	fmt.Fprintf(&b, "## Rule checks\n\n- Anchors generated: %d, kept: %d\n", r.Generated, r.Kept)
 	for _, m := range []struct {
 		name string
 		v    map[string]int
-	}{{"丢弃的锚点", r.DroppedAnchor}, {"丢弃的改写", r.DroppedParaphrase}, {"丢弃的难负例", r.DroppedNegative}} {
-		fmt.Fprintf(&b, "- %s：%v\n", m.name, m.v)
+	}{{"Dropped anchors", r.DroppedAnchor}, {"Dropped paraphrases", r.DroppedParaphrase}, {"Dropped hard negatives", r.DroppedNegative}} {
+		fmt.Fprintf(&b, "- %s: %s\n", m.name, fmtCounts(m.v))
 	}
-	fmt.Fprintf(&b, "- 字面相似度过低（字符二元组 Jaccard < 0.2）、不构成“难”负例而丢弃：%d\n\n", r.NotHard)
-	fmt.Fprintf(&b, "## 难负例数量（按划分与类别）\n\n| 类别 | 调参集 | 测试集 |\n|---|---:|---:|\n")
-	cats := make([]string, 0, len(Categories))
-	for k := range Categories {
-		cats = append(cats, k)
-	}
-	sort.Strings(cats)
+	fmt.Fprintf(&b, "- Hard negatives dropped as not hard (word Jaccard with the anchor < %.1f): %d\n\n", minHardJaccard, r.NotHard)
+	fmt.Fprintf(&b, "## Counts by split\n\n| | tune | test |\n|---|---:|---:|\n")
+	fmt.Fprintf(&b, "| paraphrases (positives) | %d | %d |\n", r.Paraphrases["tune"], r.Paraphrases["test"])
 	tuneTotal, testTotal := 0, 0
-	for _, c := range cats {
-		fmt.Fprintf(&b, "| %s | %d | %d |\n", c, r.ByCategory["tune"][c], r.ByCategory["test"][c])
+	for _, c := range sortedKeys(Categories) {
+		fmt.Fprintf(&b, "| hard negatives: %s | %d | %d |\n", c, r.ByCategory["tune"][c], r.ByCategory["test"][c])
 		tuneTotal += r.ByCategory["tune"][c]
 		testTotal += r.ByCategory["test"][c]
 	}
-	fmt.Fprintf(&b, "| **合计** | **%d** | **%d** |\n\n", tuneTotal, testTotal)
-	fmt.Fprintf(&b, "## 填充问题（检索评测扩充索引规模用）\n\n- 生成 %d 条，去重与长度检查后保留 %d 条\n", r.Filler, r.Filler-r.FillerDropped)
+	fmt.Fprintf(&b, "| **hard negatives total** | **%d** | **%d** |\n", tuneTotal, testTotal)
 	if len(r.Failed) > 0 {
-		fmt.Fprintf(&b, "\n## 失败的生成请求\n\n")
+		b.WriteString("\n## Failed requests\n\n")
 		for _, f := range r.Failed {
 			fmt.Fprintf(&b, "- %s\n", f)
 		}
@@ -452,36 +471,54 @@ func writeReport(path string, r Report) error {
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
 
-// writeSample 按类别分层抽样，生成人工审核表：改写应当“意思与答案完全相同”，难负例应当“答案不同”。
+func fmtCounts(m map[string]int) string {
+	if len(m) == 0 {
+		return "none"
+	}
+	var parts []string
+	for _, k := range sortedKeys(m) {
+		parts = append(parts, fmt.Sprintf("%s %d", k, m[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// writeSample writes a stratified random sample for human review: a paraphrase must have exactly the
+// same meaning and answer; a hard negative must have a different answer.
 func writeSample(path string, anchors []Anchor, n int) error {
 	r := rand.New(rand.NewPCG(20261022, 6))
-	type row struct{ kind, cat, a, b, id string }
+	type row struct{ cat, a, b, id string }
 	byCat := map[string][]row{}
 	for _, a := range anchors {
 		for _, p := range a.Paraphrases {
-			byCat["paraphrase"] = append(byCat["paraphrase"], row{"改写（应相同）", "paraphrase", a.Text, p, a.ID})
+			byCat["paraphrase"] = append(byCat["paraphrase"], row{"paraphrase", a.Text, p, a.ID})
 		}
 		for _, hn := range a.HardNegatives {
-			byCat[hn.Category] = append(byCat[hn.Category], row{"难负例（应不同）", hn.Category, a.Text, hn.Text, a.ID})
+			byCat[hn.Category] = append(byCat[hn.Category], row{hn.Category, a.Text, hn.Text, a.ID})
 		}
 	}
-	cats := make([]string, 0, len(byCat))
-	for c := range byCat {
-		cats = append(cats, c)
+	cats := sortedKeys(byCat)
+	if len(cats) == 0 {
+		return errors.New("no pairs to sample")
 	}
-	sort.Strings(cats)
 	per := n / len(cats)
 	var b strings.Builder
-	fmt.Fprintf(&b, "# 人工抽查样本（%d 对，按类别分层随机抽样，种子固定）\n\n", per*len(cats))
-	b.WriteString("请在“判断”列填写：✅ 标签正确 / ❌ 标签错误（改写其实意思不同，或难负例其实答案相同）/ ❓ 不确定。\n\n")
+	fmt.Fprintf(&b, "# Human review sample (%d pairs, stratified by category, fixed seed)\n\n", per*len(cats))
+	b.WriteString("Fill in the Verdict column: ✅ label correct / ❌ label wrong (the paraphrase actually means something different, " +
+		"or the hard negative actually has the same answer) / ❓ unsure.\n\n")
 	for _, c := range cats {
 		rows := byCat[c]
 		r.Shuffle(len(rows), func(i, j int) { rows[i], rows[j] = rows[j], rows[i] })
-		fmt.Fprintf(&b, "## %s\n\n| # | 锚点 | 对比问题 | 判断 |\n|---|---|---|---|\n", c)
+		expect := "should have a different answer"
+		if c == "paraphrase" {
+			expect = "should mean exactly the same"
+		}
+		fmt.Fprintf(&b, "## %s (%s)\n\n| # | Anchor | Compared question | Verdict |\n|---|---|---|---|\n", c, expect)
 		for i, x := range rows[:min(per, len(rows))] {
-			fmt.Fprintf(&b, "| %s-%d | %s | %s |  |\n", x.id, i, x.a, x.b)
+			fmt.Fprintf(&b, "| %s-%d | %s | %s |  |\n", x.id, i, cell(x.a), cell(x.b))
 		}
 		b.WriteString("\n")
 	}
 	return os.WriteFile(path, []byte(b.String()), 0o644)
 }
+
+func cell(s string) string { return strings.ReplaceAll(s, "|", "\\|") }

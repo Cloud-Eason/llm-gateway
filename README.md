@@ -91,3 +91,16 @@ Using a real upstream: `export DEEPSEEK_API_KEY=...` before starting, and use th
 | `tools/tokencheck` | Compares tiktoken estimates with the upstream's actual prompt_tokens (requires a real API key) |
 | `internal/testinfra` | testcontainers for integration tests (separate schema / Redis prefix per test) |
 | `migrations/` | goose SQL migrations, embedded into the binary |
+
+## Datasets and models used in the semantic cache evaluation
+
+The semantic cache threshold is evaluated with public datasets plus a small self-built set (DESIGN.md §16.10). Public data is not redistributed in this repository: `go run ./tools/semeval/fetch` downloads the held-out splits at evaluation time, and only checksums are committed (`tools/semeval/data/public_manifest.json`).
+
+| Dataset | Used for | Source and license |
+|---|---|---|
+| Quora Question Pairs (QQP) | English pairs; retrieval filler questions | Quora, via the GLUE benchmark (`nyu-mll/glue`, config `qqp`). Use is subject to Quora's Terms of Service (non-commercial). |
+| PAWS (`labeled_final`) | English adversarial pairs | Google Research, [google-research-datasets/paws](https://github.com/google-research-datasets/paws). "May be freely used for any purpose"; data source: Google LLC. Zhang, Baldridge and He, *PAWS: Paraphrase Adversaries from Word Scrambling*, NAACL 2019. |
+| PAWS-X (`zh`) | Chinese pairs | Google Research, same terms as PAWS. Yang, Zhang, Tar and Baldridge, *PAWS-X: A Cross-lingual Adversarial Dataset for Paraphrase Identification*, EMNLP 2019. |
+| Self-built hard negatives (`tools/semeval/data/anchors.jsonl`) | English entity / number / time-unit hard negatives | Generated for this project with DeepSeek; prompts in `tools/semeval/gen/main.go`. |
+
+Embedding models: [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (MIT, default) and [BAAI/bge-small-en-v1.5](https://huggingface.co/BAAI/bge-small-en-v1.5) (MIT, English-only comparison), served by [text-embeddings-inference](https://github.com/huggingface/text-embeddings-inference). Note that multilingual-e5 lists Quora duplicate questions among its training data, so QQP results may be optimistic.

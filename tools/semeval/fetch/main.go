@@ -7,15 +7,18 @@
 // are versioned, which makes the evaluation reproducible.
 //
 //	go run ./tools/semeval/fetch -out tools/semeval/data/public
+//	go run ./tools/semeval/fetch -out tools/semeval/data/public -sample 20   # only write a label sanity-check sample
 package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -68,7 +71,14 @@ const rowsAPI = "https://datasets-server.huggingface.co/rows"
 
 func main() {
 	out := flag.String("out", "tools/semeval/data/public", "output directory (git-ignored)")
+	sample := flag.Int("sample", 0, "only write review_sample.md with this many pairs per source and label from the fetched test splits")
 	flag.Parse()
+	if *sample > 0 {
+		if err := writeSample(*out, *sample); err != nil {
+			fail(err)
+		}
+		return
+	}
 	if err := os.MkdirAll(*out, 0o755); err != nil {
 		fail(err)
 	}
@@ -220,6 +230,53 @@ func writeJSONL(path string, pairs []Pair) (string, error) {
 	h := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(h[:]), os.WriteFile(path, []byte(b.String()), 0o644)
 }
+
+// writeSample writes a small random sample of each public test split, per label, so a reviewer can
+// sanity-check label quality. It stays in the git-ignored directory with the data it quotes.
+func writeSample(dir string, n int) error {
+	r := rand.New(rand.NewPCG(20261022, 7))
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Public datasets: label sanity-check sample (%d pairs per source and label, fixed seed)\n\n", n)
+	b.WriteString("These labels come from human annotators; this sample only checks that they were loaded correctly and look plausible.\n" +
+		"Fill in the Verdict column: ✅ label correct / ❌ label wrong / ❓ unsure.\n\n")
+	for _, name := range []string{"qqp_test", "paws_test", "pawsx_zh_test"} {
+		f, err := os.Open(filepath.Join(dir, name+".jsonl"))
+		if err != nil {
+			return err
+		}
+		byLabel := map[int][]Pair{}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 1<<20)
+		for sc.Scan() {
+			var p Pair
+			if err := json.Unmarshal(sc.Bytes(), &p); err != nil {
+				f.Close()
+				return err
+			}
+			byLabel[p.Label] = append(byLabel[p.Label], p)
+		}
+		f.Close()
+		if err := sc.Err(); err != nil {
+			return err
+		}
+		for _, label := range []int{1, 0} {
+			rows := byLabel[label]
+			r.Shuffle(len(rows), func(i, j int) { rows[i], rows[j] = rows[j], rows[i] })
+			what := "label 0: different meaning"
+			if label == 1 {
+				what = "label 1: same meaning"
+			}
+			fmt.Fprintf(&b, "## %s (%s)\n\n| ID | A | B | Verdict |\n|---|---|---|---|\n", name, what)
+			for _, p := range rows[:min(n, len(rows))] {
+				fmt.Fprintf(&b, "| %s | %s | %s |  |\n", p.ID, cell(p.A), cell(p.B))
+			}
+			b.WriteString("\n")
+		}
+	}
+	return os.WriteFile(filepath.Join(dir, "review_sample.md"), []byte(b.String()), 0o644)
+}
+
+func cell(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "|", "\\|"), "\n", " ") }
 
 func fail(err error) {
 	fmt.Fprintln(os.Stderr, "fetch:", err)
