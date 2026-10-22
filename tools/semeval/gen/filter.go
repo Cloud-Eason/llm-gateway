@@ -363,6 +363,15 @@ func writeFilterReport(path string, r FilterReport) error {
 		fmt.Fprintf(&b, " %s |\n", fmtCounts(s.Anchors))
 	}
 	fmt.Fprintf(&b, "\nAnchors: %d before, %d after.\n\n", r.AnchorsBefore, r.AnchorsAfter)
+	unsure := 0
+	for _, st := range r.Steps {
+		for _, reasons := range st.Pairs {
+			unsure += reasons["unsure"]
+		}
+	}
+	if unsure > 0 {
+		fmt.Fprintf(&b, "Removing the %d pairs the review could not decide (`unsure`) may make the test set slightly easier; the effect is limited.\n\n", unsure)
+	}
 	b.WriteString("## Pairs by split\n\n| Category | tune before | tune after | test before | test after |\n|---|---:|---:|---:|---:|\n")
 	tb, ta, sb, sa := 0, 0, 0, 0
 	for _, cat := range cats {

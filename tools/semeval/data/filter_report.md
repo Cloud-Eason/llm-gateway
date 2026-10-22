@@ -1,6 +1,6 @@
 # Dataset filter report
 
-- Generated: 2026-10-22T21:47:12Z
+- Generated: 2026-10-22T21:50:14Z
 - Labels follow one rule (DESIGN.md §16.10): a hard negative is removed only if B's answer is *necessarily* the same as A's (the changed element cannot affect the answer by the nature of the question). A changed object (entity, product, version, year, place) is kept even when the facts happen to coincide.
 - Step 2 is an LLM judgment (deepseek-flash, `checkPrompt` in `tools/semeval/gen/filter.go`); it only removes ill-formed questions and never judges labels. Its accuracy was checked on a blind sample (`check_audit.md`).
 - API usage: 0 requests, 0 prompt tokens (0 cache hits), 0 completion tokens (0 when replayed from the cache)
@@ -14,6 +14,8 @@
 | 3. full blind review of number and time_unit (`full_review.tsv`) | unusable 1 | none | necessarily same 27, unsure 7, unusable 22 | necessarily same 32, unsure 10, unusable 38 | anchor ill-formed 30, no hard negative left 8 |
 
 Anchors: 1053 before, 974 after.
+
+Removing the 17 pairs the review could not decide (`unsure`) may make the test set slightly easier; the effect is limited.
 
 ## Pairs by split
 

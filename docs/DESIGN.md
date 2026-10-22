@@ -1542,6 +1542,7 @@ The evaluation is **English-first, Chinese second**. Two evaluations are run; **
 
 - Results are reported **separately for the public datasets and the self-built hard negatives**, and the pairwise and retrieval thresholds side by side.
 - **English and Chinese each get their own best threshold**, and the report states whether they differ meaningfully (overlapping intervals or not). If they differ, the alias-level `semantic_threshold` is set per deployment language; a single multilingual threshold is used only if the difference is within the noise.
+- **Removed `unsure` pairs**: the filter removed the 17 pairs the review could not decide; this may make the self-built test set slightly easier, and the effect is limited (17 of about 1,000 test negatives at most).
 - **Contamination caveat**: the multilingual-e5 model card lists Quora duplicate questions (150k pairs) among its fine-tuning data, and BGE models are trained on similar public pair collections. Results on QQP (and possibly PAWS) may therefore be **optimistic** compared with real user traffic; the self-built set, generated for this project, is the least likely to have been seen in training, and its numbers carry more weight in the threshold decision.
 - Optional comparison: the English evaluation is repeated with `bge-small-en-v1.5` to show what an English-only deployment would choose.
 
