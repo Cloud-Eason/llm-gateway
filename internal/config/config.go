@@ -179,6 +179,15 @@ type ProviderConfig struct {
 	MaxIdleConnsPerHost int               `koanf:"max_idle_conns_per_host"`
 	// Limits 对该 provider 的每个上游 key 生效。
 	Limits UpstreamLimits `koanf:"limits"`
+	// Balance 配置余额轮询（只用于告警）；URL 为空时不轮询。
+	Balance BalanceConfig `koanf:"balance"`
+}
+
+// BalanceConfig 见 DESIGN.md §15.2。响应格式为 DeepSeek 的 /user/balance。
+type BalanceConfig struct {
+	URL        string        `koanf:"url"`
+	Interval   time.Duration `koanf:"interval"`
+	AlertBelow float64       `koanf:"alert_below"` // 余额低于它时 UpstreamBalanceLow 告警
 }
 
 type KeyConfig struct {
@@ -351,6 +360,7 @@ func (c *Config) applyDefaults() {
 		setDefault(&p.Cooldown.RateLimitedMax, 60*time.Second)
 		setDefault(&p.Cooldown.Quota, 30*time.Minute)
 		setDefault(&p.Cooldown.Auth, time.Hour)
+		setDefault(&p.Balance.Interval, 5*time.Minute)
 	}
 }
 

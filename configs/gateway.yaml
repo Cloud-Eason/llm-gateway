@@ -99,6 +99,10 @@ providers:
       - { id: k0, secret: "${DEEPSEEK_API_KEY:-}" }
     timeouts: { connect: 3s, ttft: 30s, idle: 30s, total: 300s }
     limits: { rpm: 60, tpm: 200000, max_concurrency: 10 }   # 冒烟测试用的保守值；以 DeepSeek 实际给的额度为准
+    balance:                   # 余额轮询，只用于告警（UpstreamBalanceLow）
+      url: https://api.deepseek.com/user/balance
+      interval: 5m
+      alert_below: 10
 
   - name: openai
     type: openai_compatible

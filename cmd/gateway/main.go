@@ -144,6 +144,14 @@ func run(cfgPath string) error {
 			})
 		}
 	}
+	// 余额轮询：只用于告警，阈值以 gauge 导出，告警规则与它比较（DESIGN.md §15.2）。
+	for _, pc := range cfg.Providers {
+		if keys, ok := upstreamKeys[pc.Name]; ok && pc.Balance.URL != "" {
+			metrics.BalanceAlert.WithLabelValues(pc.Name).Set(pc.Balance.AlertBelow)
+			go provider.NewBalancePoller(pc.Name, pc.Balance.URL, keys, pc.Balance.Interval, metrics, logger).Run(subCtx)
+		}
+	}
+
 	rc, bc := cfg.Resilience.Retry, cfg.Resilience.Breaker
 	executor := router.NewExecutor(reg, pools, router.GuardAcquire(guard), router.ExecutorOptions{
 		Config: router.ExecConfig{
