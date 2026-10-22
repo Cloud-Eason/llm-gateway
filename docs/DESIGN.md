@@ -1,4 +1,4 @@
-# LLM Gateway 设计文档（v0.3，已确认）
+# LLM Gateway 设计文档（v0.4，已确认）
 
 > 本文档是写代码之前的设计基线：整体架构、核心接口、数据模型、关键设计取舍。
 > 确认后各 Phase 按此实现；实现中如有偏离，回到这里更新。
@@ -69,7 +69,7 @@ Client ──HTTP/SSE──▶  RequestID → Recover → AccessLog → Metrics(
 | 2 | RPM | 只依赖身份，不需要解析 body；放中间件里最便宜地挡住洪峰 |
 | 3 | 解析 body + 模型权限检查 | 403 早返回 |
 | 4 | **缓存查询** | **在 TPM 之前**：命中缓存不消耗上游 token，不应扣 TPM/配额（但计入 RPM，防止用缓存刷接口） |
-| 5 | 配额 + TPM 预扣 | 缓存未命中才真正要花上游 token |
+| 5 | 配额检查 + TPM 预扣（§11） | 缓存未命中才真正要花上游 token |
 | 6 | 路由/熔断/重试/fallback | 见 §5 |
 | 7 | 收尾 | 对账、写缓存、指标、usage event —— 用 `defer` 保证无论成功失败、客户端是否断开都执行 |
 
@@ -228,34 +228,8 @@ type Outcome struct {
 
 ### 3.5 限流
 
-```go
-package ratelimit
-
-type Decision struct {
-    Allowed    bool
-    Dimension  string        // rpm | tpm | quota_daily | quota_monthly
-    Limit      int64
-    Remaining  int64
-    RetryAfter time.Duration
-    ResetAfter time.Duration
-    Degraded   bool          // Redis 不可用时按降级策略做出的决定
-}
-
-type Limiter interface {
-    AllowRequest(ctx context.Context, keyID string, rpm int64) (Decision, error)
-    // ReserveTokens 原子地检查 TPM + 日/月配额并预扣；返回 Reservation 用于对账。
-    ReserveTokens(ctx context.Context, p ReserveParams) (Decision, *Reservation, error)
-}
-
-type Reservation struct{ /* keyID, estimated, periods... */ }
-// Reconcile 用真实 usage 多退少补；必须调用一次（失败/取消时以已知 usage 或 0 对账）。
-func (r *Reservation) Reconcile(ctx context.Context, actualTokens int64) error
-
-// 上游侧
-type UpstreamGuard interface {
-    Acquire(ctx context.Context, provider, keyID string) (release func(), err error)
-}
-```
+接口与流程见 §11（Phase 3 详细设计）。要点：RPM 一次 Redis 调用；TPM 预扣与配额检查在同一个 Lua 脚本里；
+`Reservation.Settle(actual)` 在所有路径上对账；上游速率用 Redis 令牌桶，上游并发用本地信号量。
 
 ### 3.6 缓存
 
@@ -427,47 +401,17 @@ CREATE TABLE batch_items (
 
 ### 5.1 限流算法：令牌桶（Redis + Lua）
 
-| 算法 | 突发 | 精度 | Redis 开销 | 结论 |
-|---|---|---|---|---|
-| 固定窗口 | 窗口边界 2× 突发 | 差 | 1 个 INCR | ✗ |
-| 滑动日志 | 无 | 精确 | ZSET 存每个请求，TPM 场景下无法表达“一次扣 N” | ✗ |
-| 滑动窗口计数 | 近似 | 较好 | 2 个计数器 | 可选 |
-| **令牌桶** | 可控（capacity） | 好 | 1 个 HASH | ✓ |
+完整设计见 §11（算法对比与 burst 语义、TPM 预扣与对账、配额、降级、上游保护、响应头、测试）。
+这里保留跨章节引用的两点：
 
-选令牌桶的核心理由：**TPM 天然是“一次扣 N 个令牌”且需要“退还”**，令牌桶的状态就是一个余额数字，预扣/退款/欠账都是加减法；滑动窗口要退款得找到原来那条记录。此外 LLM 请求天然突发，capacity 让短时突发被容忍。
-
-**Lua 脚本要点**
-- 用 `redis.call('TIME')` 取时间而不是客户端时间——多实例时钟漂移会导致令牌凭空增减（Redis 7 默认 effects replication，脚本内调用 TIME 是安全的）。
-- **Key 命名统一使用 hash tag**：`rl:{key_id}:rpm`、`rl:{key_id}:tpm`、`quota:{key_id}:d:20261021`、`quota:{key_id}:m:202610`；上游侧 `up:{provider:upkey_id}:rate`、`up:{provider:upkey_id}:conc`。同一个 key_id 的所有状态落在同一 slot，单个 Lua 脚本可以同时操作它们（Redis Cluster 要求脚本访问的 key 在同一 slot），单机 Redis 下 hash tag 无副作用，今后切 Cluster 不用改代码。
-- 状态：`HSET rl:{key_id}:tpm tokens <float> ts <ms>`，`PEXPIRE` 为填满时间的 2 倍，冷 key 自动回收。
-- **RPM、TPM、日配额、月配额在一个脚本里原子检查**：任何一个不通过就全部不扣。否则会出现 RPM 扣了但 TPM 拒绝的“漏扣”。
-- 返回 `allowed, remaining, retry_after_ms, 哪个维度拒绝`，直接映射成 `Retry-After` 与 `x-ratelimit-{limit,remaining,reset}-{requests,tokens}`（与 OpenAI 的响应头命名一致）。
-
-**TPM 预扣与对账**
-- 预扣 = `estimate(prompt) + (max_tokens ?? 默认上限)`。客户端不传 `max_tokens` 时用模型配置的 `default_max_tokens`，否则预扣会非常保守（按上下文窗口）导致 TPM 利用率低——这是精度和利用率的取舍，写进 README。
-- 对账：`delta = actual - reserved`。退款时余额不超过 capacity；**超额时允许余额为负（欠账）**，后续请求自然等待——比在请求结束时“拒绝”合理，因为 token 已经花了。
-- **欠账下限**：余额最低为 `-max_debt`（默认 `max_debt = capacity`，即最多欠一个桶）。不设下限时，一次严重低估（如未传 `max_tokens` 的长输出）会让这个 key 被锁很久，惩罚与过错不成比例。被截掉的超额部分**不会丢失**：日/月配额计数器不设下限，计量也按真实 usage 记账——下限只限制“限速惩罚”，不影响“计费”。
-- **Retry-After 计算**：被拒绝时需要的令牌数是 `need = cost - balance`（余额为负时即 `欠账额 + 本次 cost`），`retry_after = ceil(need / refill_rate)`。余额为负时这正是“欠账额 ÷ 补充速率”再加上本次所需；客户端按这个值等待后重试，大概率一次通过，而不是盲目退避。`need > capacity` 的请求永远不可能通过（单次请求超过桶容量），直接返回 429 并在 message 中说明，不给 Retry-After。
-- 客户端中途断开：流式下以已收到的 chunk 数估算 completion tokens（include_usage 的最终 chunk 可能没收到），保守按估算对账。
-- 配额同理：Redis 中 `quota:{keyID}:d:20261021`、`quota:{keyID}:m:202610` 计数，TTL 到周期结束 + 缓冲。
-
-**Redis 不可用时的降级（可配置 `ratelimit.on_redis_error: open | closed | local`）**
-- `fail-open`：放行。可用性优先，代价是限流失效期间上游额度可能被打爆——但上游自己会 429，KeyPool 冷却兜底。
-- `fail-closed`：拒绝（503）。适合按量严格计费、超额代价高的场景，代价是 Redis 抖动 = 网关全挂，把 Redis 变成了单点。
-- **`local`（推荐默认）**：退化为进程内令牌桶，每实例限额 = 全局限额 / N。限流仍然存在，只是精度下降。Redis 恢复后自动切回。
-  - **N 用配置写死**（`ratelimit.local_fallback.instances`），不做动态发现：Redis 挂掉时恰恰没有可靠的成员信息来源，动态发现会把一个降级问题变成分布式共识问题。
+- **Key 命名统一使用 hash tag**：`rl:{key_id}:rpm`、`rl:{key_id}:tpm`、`quota:{key_id}:d:20261021`、`quota:{key_id}:m:202610`；上游侧 `up:{provider:upkey_id}:rpm`、`up:{provider:upkey_id}:tpm`。同一个 key_id 的状态落在同一 slot，单个 Lua 脚本可以同时操作它们；单机 Redis 下 hash tag 无副作用，今后切 Cluster 不用改代码。
+- **local 降级模式**：退化为进程内令牌桶，每实例限额 = L / N，**N 用配置写死**（`ratelimit.instances`），不做动态发现：Redis 挂掉时恰恰没有可靠的成员信息来源。
   - **偏差分析**（全局限额 L，配置 N，实际实例 M）：
     - 负载均衡且 M = N：有效全局限额 = L，准确。
     - 负载不均：某个 key 的流量集中在 k 个实例上（如长连接复用、Nginx `ip_hash`），它最多拿到 `k·L/N`，**偏严**。最极端的单实例情况只有 L/N。
     - M > N（扩容后没改配置）：各实例都允许 L/N，最多放行 `M·L/N`，**偏松**。
     - M < N（缩容/实例宕机）：最多 `M·L/N`，**偏严**。
     - 结论：只有 M > N 时会超出全局限额，所以 N 应配置为**最大**实例数；负载不均只会导致偏严、不会超限。这些写入 README，并在降级期间打 `llm_ratelimit_degraded` 指标。
-- 配额检查建议与 RPM/TPM 分开配置：配额是“钱”，可以选 closed；RPM/TPM 是“保护”，选 local。
-- 熔断 Redis 本身：Redis 调用超时设得很短（如 20ms），连续失败后短路一段时间直接走降级，避免每个请求都等超时。
-
-**上游侧**
-- 速率：同一套令牌桶，key 为 `up:{provider}:{upstreamKeyID}`，配置值来自上游官方限额。
-- 并发：**Redis ZSET 租约信号量**（member = 请求 ID，score = 过期时间；Lua 中先 `ZREMRANGEBYSCORE` 清过期租约再 `ZCARD` 判断）。租约带 TTL 是为了防止实例崩溃导致许可永久泄漏；长流式请求需要续租。备选是进程内信号量（每实例 = 总数/N），实现简单但扩缩容时不准。
 
 ### 5.2 两级认证缓存
 
@@ -645,8 +589,8 @@ resilience:
 
 ratelimit:
   on_redis_error: local        # open | closed | local
-  quota_on_redis_error: closed
-  expected_instances: 3
+  quota_on_redis_error: open   # §11.6
+  instances: 3                 # 完整配置见 §11.10
 
 cache:
   exact: { enabled: true, ttl: 1h }
@@ -897,3 +841,177 @@ admin:
 - 代码：`internal/store`（pgxpool、repository、事务 + 审计）、`internal/auth`（key 生成、Authenticator、缓存、失效订阅）、`internal/admin`（handler、token/actor 中间件）、`migrations/`、`cmd/gateway` 增加 migrate 子命令和第二个监听。
 - `scripts/smoke.sh` 改为先通过 Admin API 创建租户和 key，再用这个 key 跑原来的检查，并新增：无 key 401、禁用后 401（测量生效时间）、模型无权限 403、`/v1/models` 过滤。
 - 提交：Phase 2 一个提交 + tag `phase-2`。
+
+## 11. Phase 3 详细设计：分布式限流、配额与上游保护（v0.4，已确认）
+
+### 11.1 范围与请求链路中的位置
+
+```
+auth → 解析 body → 模型权限
+     → （Phase 6 缓存：命中时只做一次 RPM 检查后直接返回）
+     → 估算 tokens → [RPM + TPM 预扣 + 日/月配额检查]（一个 Lua 脚本，全过或全不过）
+     → [上游 RPM/TPM 令牌桶（Redis）] → [上游并发信号量（本地）]
+     → 调用上游
+     → defer: 对账（所有路径都执行，§11.4）
+```
+
+- **RPM、TPM、配额在同一个 Lua 脚本里检查，任何一项不通过就全部不扣，被拒绝的请求不消耗 RPM**。理由：
+  1. **避免连锁拒绝**：如果 TPM 拒绝时 RPM 已经扣了，客户端按 Retry-After 重试，每次重试又消耗一个 RPM，TPM 恢复时 RPM 可能已经被这些重试耗尽，出现“因为被拒绝而继续被拒绝”。
+  2. **Retry-After 准确**：只有真正放行的请求才改变状态，客户端按 Retry-After 等待后重试时，状态与计算 Retry-After 时一致。
+  3. 被拒绝的请求单独用 `llm_ratelimit_rejections_total{dimension}` 统计。被拒绝请求本身的开销（一次 Lua 调用）很小；纯粹的请求洪泛属于连接层防护（LB、连接数限制）的职责。
+- 合并检查需要先解析 body（要知道 TPM 预扣量），所以检查点在解析之后；解析 + 认证（L1 命中）的开销是微秒级，可以接受。
+- **缓存命中的请求**（Phase 6）不经过上面的合并脚本（不花上游 token，不扣 TPM 和配额），但会单独做一次只检查 RPM 的扣减——否则命中缓存的请求完全不受限流约束。
+- `/v1/models` 不计入 RPM：它只读 L1 缓存，开销可以忽略，计入反而会让客户端的模型列表刷新挤占对话请求的额度。
+
+### 11.2 算法对比与选择
+
+| 算法 | 状态 | 任意 60s 窗口内最多放行 | 加权（一次扣 N）与退还 | 问题 |
+|---|---|---|---|---|
+| 固定窗口计数 | 1 个计数器 | **2L**，且集中在窗口边界前后的极短时间内 | 加权容易（INCRBY），退还可以但可能退到错误的窗口 | 边界突刺：59.9s 放 L 个、60.1s 再放 L 个 |
+| 滑动窗口日志 | 每个请求一条记录（ZSET） | **L**（精确） | 加权需要逐条求和，O(n)；退还要定位到原来那条记录 | 内存 O(L)；TPM 下 L 是几十万 token，不可行 |
+| 滑动窗口计数 | 2 个计数器 | 约 L（假设上一窗口内均匀分布的近似） | 加权容易；退还可能跨窗口，近似误差叠加 | 近似；突发流量下误差大 |
+| **令牌桶** | 余额 + 时间戳 | **C + r·60s**（C 为桶容量 burst，r 为补充速率） | 预扣、退还、欠账都只是对余额的加减法 | 只控制长期平均速率 + 突发上限，不保证任意滚动窗口内 ≤ L |
+
+**选择令牌桶**：TPM 的核心操作是“按估算预扣、事后多退少补”，令牌桶的状态就是一个余额，退还和欠账都是加减法；其余算法要么做不到加权退还，要么内存不可接受。
+
+**burst（桶容量 C）的语义与取值**：
+- 令牌桶里的“60 RPM”含义是**长期平均速率** r = 60/分钟，C 决定**闲置之后能瞬间用掉多少**。两个参数控制两件不同的事，而固定窗口把它们混在一起。
+- C = L（`burst_ratio = 1.0`，默认）：闲置一分钟后可以立刻发 L 个请求，符合用户对“每分钟 L 个”的直觉；代价是任意滚动 60s 内最多 2L（满桶 L + 补充 L），与固定窗口相同，但不会集中在一个瞬间。
+- C = 0.1L：流量更平滑，任意 60s 内最多 1.1L；但对 TPM 来说，**单个请求的预扣量超过 C 就永远无法通过**，大请求会被误伤。
+- 因此按维度配置：`rpm_burst_ratio`、`tpm_burst_ratio`，默认都是 1.0。TPM 保持 1.0 意味着“单请求不超过 TPM 限额”这一条与 OpenAI 的语义一致。C = max(1, ⌈L × ratio⌉)。
+- 预扣量大于 C 的请求直接返回 429 `request_too_large`，**不带 Retry-After**（等多久都不会通过）。message 写明**本次预扣量（prompt 估算 + 输出上限）、桶容量**，并提示调小 `max_tokens`，例如：`Request needs 9120 tokens (prompt ~1120 + max_tokens 8000) but the TPM bucket holds at most 8000. Reduce max_tokens.`
+
+### 11.3 TPM 预扣
+
+- 预扣量 = 估算的 prompt tokens + 输出上限。
+  - 输出上限：请求带了 `max_tokens` / `max_completion_tokens` 时取它（不超过模型的最大输出）；**没带时取 `min(模型 max_output_tokens, ratelimit.default_max_tokens)`**。不按模型上限预扣，是因为很多客户端从不传 max_tokens，按上限（可能 8k~32k）预扣会让 TPM 利用率极低；默认值是精度和利用率之间的取舍，对账会修正误差。
+- prompt 估算：`tiktoken-go`（o200k_base 编码）+ 每条消息的固定开销（与 OpenAI cookbook 的计算方式一致）。用离线 BPE 加载器把编码表 embed 进二进制——distroless 容器运行时不能、也不应该去下载编码表。
+- **DeepSeek 用自己的分词器，tiktoken 的估算对它有系统误差**（中文文本尤其明显）。估算只用于预扣，**以对账时上游返回的真实 usage 为准**。Phase 3 结束时用真实 DeepSeek key 跑一组中英文样本，记录估算值与真实值的偏差，写进 README；这是唯一需要真实上游的验证。
+
+### 11.4 对账：覆盖所有路径
+
+对账（settle）在 handler 中用 `defer` 注册，`sync.Once` 保证只执行一次。规则：
+
+| 路径 | 用于对账的实际用量 |
+|---|---|
+| 正常完成，有上游 usage | `prompt_tokens + completion_tokens` |
+| 正常完成但上游没返回 usage | 保持预扣量不变（保守） |
+| **上游生成前出错**：非 2xx、连接失败、上游限流/并发等待超时（503） | **0，全额退还** |
+| **首个 chunk 之前客户端断开、TTFT 超时** | **保留 prompt 估算量，只退还输出上限部分**：请求已经发到上游，上游可能已经处理（并计费）了 prompt |
+| **流中途断开**（客户端断开或上游出错），已收到 usage chunk | 用 usage |
+| 流中途断开，没有 usage | `估算 prompt + 已转发的内容 chunk 数`（主流上游一个内容 chunk 约等于一个 token） |
+
+- **独立 context**：客户端断开时请求 context 已经取消，用它调用 Redis 必然失败，退款就丢了。对账使用 `context.WithoutCancel(ctx)` 加 1s 短超时（`ratelimit.settle_timeout`）。
+- 退款时余额不超过 C；超额时允许欠账，余额下限为 `-max_debt`（默认 `max_debt = C`，即 `max_debt_ratio = 1.0`）。被下限截掉的部分只影响限速惩罚，配额计数按实际用量完整累加。
+- 对账写 Redis 失败：只记日志和指标，不重试。少退的令牌会随时间自然补充，不会永久损失。
+- 上游侧的令牌桶（§11.7）用同样的规则对账。
+
+### 11.5 日/月配额：先检查，事后按实际扣
+
+- **检查**：在 TPM 预扣的同一个脚本里，读取 `quota:{key_id}:d:YYYYMMDD` 和 `quota:{key_id}:m:YYYYMM`，已用量 ≥ 限额时拒绝（429，`insufficient_quota`）；**不预扣**。
+- **扣减**：对账时按实际用量 `INCRBY` 两个计数器（与 TPM 退还在同一个脚本里）。
+- **扣减写入失败时不重试**（与 TPM 退还一样，只记日志和指标）：Redis 中的配额计数可能**偏低**，即配额执行偏松。**准确用量以 PG 为准**（§11.6 的“执行与计账”）。
+- 周期按 UTC 划分，key 名由网关根据本机时间计算（Redis Lua 没有日期函数）；只有跨零点前后几秒、且实例间时钟有偏差时才会记错周期，可以忽略。TTL = 周期结束后再留 1 天。
+- **超额上限**：配额只在请求开始时检查，同一个 key 的多个并发请求可以在“已用量 < 限额”时同时通过，各自把用量加上去。因此**最大超额 = 该 key 的并发请求数 × 单请求最大用量**（单请求最大用量 = prompt + 输出上限）。对企业内部配额来说这个上限可以接受；需要精确时只能预扣。
+- **崩溃时的行为差异**（选择“事后扣”而非“预扣”的原因）：
+  - 事后扣：网关在上游返回后、扣减前崩溃，这次用量**不计入配额**（少计，最多是崩溃瞬间进行中的那些请求）。偏向用户。
+  - 预扣：崩溃时预扣**永远不会被对账**，用户的配额被凭空占用，直到周期结束（一个月！）都无法恢复。TPM 桶会随时间补充、能自愈，配额计数器不会。
+  - 两种情况下真实花费都以 Phase 7 的计量数据和上游账单为准；配额是“刹车”，不是账本。
+- Redis 数据丢失（无持久化重启）会把配额计数清零。建议开启 AOF（everysec）。
+- **后续改进（Phase 7 之后）**：计数器不存在或 Redis 恢复后，从 `usage_daily` 重建当天和当月的配额计数，消除重启、故障和写入失败带来的偏低。
+
+### 11.6 Redis 故障与降级
+
+- 每次 Redis 调用超时 **50ms**（`redis.op_timeout`，已有配置）。
+- **Redis 短路器**：连续失败 5 次后**短路 5s**——这段时间内不再调用 Redis，直接走降级逻辑，避免每个请求都白等 50ms。
+  - **调用超时计为失败**（Redis 卡住比直接拒绝连接更常见，也更伤延迟）；`redis.Nil` 这类业务结果不算失败。
+  - 冷却结束后进入半开状态，**只放行一个探测请求**，其余请求在探测返回之前继续走降级逻辑；探测成功则恢复，失败则再短路 5s。这是一个简单的“连续失败计数”短路器；Phase 4 实现的是针对上游、基于滑动窗口失败率的熔断器，两者需求不同（Redis 故障通常是全有或全无，连续失败足以判断）。
+- 降级策略（`ratelimit.on_redis_error`）：
+  - `local`（默认，RPM/TPM）：进程内令牌桶，每实例限额 = L / N，N 为配置的 `ratelimit.instances`，偏差分析见 §5.1。
+  - `open` / `closed`：放行 / 返回 503。
+- 配额（`ratelimit.quota_on_redis_error`）：**默认 `open`**。理由：closed 会让 Redis 成为整个网关的单点；而 open 期间花费仍然受本地 TPM 桶约束，**每个 key 的超额上限 = TPM × 故障持续分钟数**，是有界的。需要严格计费的部署可以改成 closed。
+- **区分“执行”和“计账”**：
+  - **执行**（Redis 中的配额计数）：决定这个请求能不能放行，是“刹车”。Redis 故障、写入失败时会放宽，可能让用户多用一些。
+  - **计账**（Phase 7：每个请求的 usage event → Kafka → metering → PG `usage_daily`）：记录实际用了多少，是“账本”。它不经过 Redis，Redis 故障期间的用量仍然完整写入 PG，**账单是准确的**。
+  - 所以“配额执行放宽”的影响是“可能多用”，而不是“多用了却查不到”；放宽的部分事后可以从 PG 精确算出。
+- 指标：
+  - `gateway_redis_op_duration_seconds{op}`：直方图，桶 0.5ms ~ 100ms，用来观察 50ms 超时是否合理（P99 接近 50ms 时说明超时设得太紧或 Redis 过载）。
+  - `llm_ratelimit_degraded`：gauge，处于降级模式时为 1（Phase 1 已注册）。
+  - `gateway_redis_breaker_state`：gauge，0=closed，1=open。
+  - `llm_ratelimit_rejections_total{dimension=rpm|tpm|request_too_large|quota_daily|quota_monthly|upstream}`。
+
+### 11.7 上游保护
+
+- **上游速率（RPM/TPM）放 Redis**：每个上游 key 两个令牌桶 `up:{provider:upkey_id}:rpm` / `:tpm`，限额来自配置（上游官方给这个 key 的额度），多实例共享，与用户侧使用同一套 Lua 脚本和对账规则。桶空时，如果 Retry-After 不超过剩余等待预算就等待，否则返回 503（Phase 4 会先尝试 Key 池里的其他 key）。
+- **上游并发限制用本地信号量**：每实例许可数 = ⌈max_concurrency / N⌉。
+- **为什么不做分布式信号量**：
+  1. **热路径开销**：每次上游调用都要多两次 Redis 往返（获取、释放）。
+  2. **许可泄漏**：实例崩溃时它持有的许可永远不会释放，只能靠租约 TTL 回收；而流式请求可能持续几分钟，租约必须定期续期（心跳），TTL 的选择是“泄漏时长”和“续期开销”之间的两难。
+  3. **故障耦合**：Redis 不可用时，分布式信号量要么阻塞全部上游调用，要么退化成本地信号量——那不如一开始就用本地的。
+  4. **够用**：并发限制是保护性的，近似即可；万一超了，上游会返回 429，由 Key 池冷却兜底。
+  - 代价：负载不均时某个实例的许可用满、其他实例空闲，实际总并发低于配置值（偏保守）；只要 N ≥ 实际实例数，就不会超过上限。
+- **打满时最多等待 2s**（`upstream.acquire_timeout`，且不超过请求剩余的超时预算），超时返回 **503** `upstream_capacity_exhausted` + `Retry-After: 1`，**而不是 429**：429 的语义是“你（这个 key）超过了你的限额”，而这里是网关/上游的容量不足，调用方没有做错任何事；返回 429 会让客户端误以为自己需要降速，也会污染用户侧的限流指标。
+- 等待用于吸收短暂尖峰；不无限等待，是为了不让请求在网关里堆积（每个等待的请求都占着一个连接和一个 goroutine）。
+
+### 11.8 响应头
+
+所有 chat 响应（成功和 429）都带 OpenAI 格式的两组响应头：
+
+```
+x-ratelimit-limit-requests: 60          x-ratelimit-limit-tokens: 150000
+x-ratelimit-remaining-requests: 59      x-ratelimit-remaining-tokens: 149000
+x-ratelimit-reset-requests: 1s          x-ratelimit-reset-tokens: 400ms
+Retry-After: 2                          （仅 429 / 503）
+```
+
+- remaining = 本次扣减后余额的下取整，欠账时为 0；reset = 桶补满所需时间 `(C − 余额) / r`，格式与 OpenAI 相同（`1s`、`6m0s`、`20ms`）。
+- Retry-After 为整数秒，向上取整：`ceil((cost − 余额) / r)`，余额为负时即“(欠账额 + 本次 cost) ÷ 补充速率”。
+- 流式请求在首个 chunk 提交时一并写出这些头（预扣在调用上游之前就完成了）。
+- 被拒绝时两组都反映**未扣减**的状态（被拒绝的请求不改变任何状态）。
+
+### 11.9 Lua 脚本
+
+- `token_bucket.lua`（单桶：上游 RPM/TPM、Phase 6 缓存命中时的 RPM）：KEYS = [桶]；ARGV = [速率(每毫秒), 容量, cost, now_ms]。
+- `reserve.lua`（RPM + TPM + 配额检查）：KEYS = [RPM 桶, TPM 桶, 日计数器, 月计数器]；ARGV = [两个桶的速率与容量, TPM cost, 日限额, 月限额, now_ms]；先全部检查、再全部扣减，任一维度不通过则不修改任何状态，并返回是哪个维度及其 Retry-After。
+- `settle.lua`（TPM 退还/补扣 + 配额累加）：KEYS 同上；ARGV = [delta, 实际用量, 容量, max_debt, 周期 TTL, now_ms]。
+- 返回值统一为 `{allowed, remaining, retry_after_ms, reset_ms, dimension}`。
+- **时间**：生产路径中 `now_ms` 传空字符串，脚本内调用 `redis.call('TIME')`（多实例共用 Redis 的时钟，避免实例间时钟漂移导致令牌凭空增减）；**测试注入 `now_ms`** 以精确验证补充、欠账、Retry-After 的数学。两条路径执行同一个脚本，只有取时间这一行不同。
+- 所有 key 带 hash tag `{key_id}`（§5.1），保证同一个脚本访问的 key 在同一 slot。
+- 脚本用 `EVALSHA` 调用，`NOSCRIPT` 时自动 `SCRIPT LOAD`（go-redis 的 `redis.Script` 已实现）。
+
+### 11.10 配置
+
+```yaml
+ratelimit:
+  instances: 3              # N：local 降级与上游并发信号量都按 1/N 分摊；应配置为最大实例数
+  rpm_burst_ratio: 1.0
+  tpm_burst_ratio: 1.0
+  max_debt_ratio: 1.0       # 欠账下限 = -C × ratio
+  default_max_tokens: 4096  # 请求没带 max_tokens 时：min(模型 max_output_tokens, 此值)
+  on_redis_error: local     # local | open | closed（RPM/TPM）
+  quota_on_redis_error: open
+  redis_breaker: { failures: 5, open_for: 5s }
+  settle_timeout: 1s
+upstream:
+  acquire_timeout: 2s
+providers:
+  - name: deepseek
+    limits: { rpm: 500, tpm: 1000000, max_concurrency: 50 }   # 对该 provider 的每个上游 key 生效
+models:
+  - name: chat-default
+    max_output_tokens: 8192
+```
+
+### 11.11 测试
+
+- **Lua 脚本在真实 Redis 上测**（集成测试，注入时间）：补充速率与容量上限；欠账下限；Retry-After 公式；cost > C 时拒绝且不带 Retry-After；TPM 与配额“全过或全不过”（配额耗尽时 TPM 不被扣减）；对账的退还不超过 C；配额计数按实际累加。
+- **多实例准确性**：3 个 Limiter（各自独立的 Redis 连接，模拟 3 个网关实例）用真实时间并发请求同一个 key，持续 T 秒。**请求压力明显大于限额**（发送速率至少为补充速率的 3 倍，且总发送量远超 C + r·T），否则下界断言没有意义——欠载时放行数本来就小于限额。断言：
+  - 放行总数 **≤ C + r·T**（上界：限流没有被并发击穿）；
+  - 放行总数 ≥ 0.9 × (C + r·T)（下界：并发竞态没有导致少放行）。
+- **降级与恢复**：用 `CLIENT PAUSE` 让 Redis 暂时不响应，验证 50ms 超时计为失败 → 连续失败 → 短路 → 本地模式（gauge = 1）→ 暂停结束后只有一个探测请求访问 Redis → 成功后恢复。
+- **单元测试**：本地令牌桶、短路器、响应头格式、token 估算，以及 handler 在各条路径上的对账（用 fake Limiter 断言 settle 的实际用量：首 chunk 前断开为 0、流中途断开为“估算 prompt + chunk 数”、上游错误为 0）。
+- **端到端**：smoke 增加“连续请求直到 429，检查响应头与 Retry-After”。多网关实例 + Nginx 的压测在 Phase 8 用 k6 完成。
+
+### 11.12 交付与提交
+
+`internal/ratelimit`（Lua 脚本 embed、Redis 实现、本地实现、短路器、Reservation）、`internal/tokenize`（tiktoken 估算）、handler 接入与响应头、上游 guard、配置、指标；按模块分几次提交，最后打 tag `phase-3`。
