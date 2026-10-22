@@ -1,0 +1,80 @@
+{
+  "fetched_at": "2026-10-22T08:45:56Z",
+  "slices": [
+    {
+      "config": "labeled_final",
+      "dataset": "google-research-datasets/paws",
+      "hf_split": "test",
+      "name": "paws_test",
+      "negatives": 4464,
+      "offset": 0,
+      "pairs": 8000,
+      "positives": 3536,
+      "sha256": "3a15fd3d14eb0dc5c3d4dd43421e72742b5ed50248cbb611af7ea2a8cf3af939"
+    },
+    {
+      "config": "labeled_final",
+      "dataset": "google-research-datasets/paws",
+      "hf_split": "validation",
+      "name": "paws_tune",
+      "negatives": 4461,
+      "offset": 0,
+      "pairs": 8000,
+      "positives": 3539,
+      "sha256": "17d02b977d0188f3341913e90b0ecdfa5ae4c653334bf66f7dadacd042673c1c"
+    },
+    {
+      "config": "zh",
+      "dataset": "google-research-datasets/paws-x",
+      "hf_split": "test",
+      "name": "pawsx_zh_test",
+      "negatives": 1106,
+      "offset": 0,
+      "pairs": 2000,
+      "positives": 894,
+      "sha256": "1634250f5e727824d322c32597a8a954bf4a8ae5976c817f164538b210f40218"
+    },
+    {
+      "config": "zh",
+      "dataset": "google-research-datasets/paws-x",
+      "hf_split": "validation",
+      "name": "pawsx_zh_tune",
+      "negatives": 1147,
+      "offset": 0,
+      "pairs": 2000,
+      "positives": 853,
+      "sha256": "2edeb0014fa312f5a224bb157402d265a1c59ee5f9e1c73d9f7b3aa20e7bbe39"
+    },
+    {
+      "config": "qqp",
+      "dataset": "nyu-mll/glue",
+      "hf_split": "train",
+      "name": "qqp_filler",
+      "questions": 27078,
+      "rows": 15000,
+      "sha256": "21a6f90b5b16bf8acc6558498db2b9fbc83410fbad6fd5e86fc62fa9a22130f8"
+    },
+    {
+      "config": "qqp",
+      "dataset": "nyu-mll/glue",
+      "hf_split": "validation",
+      "name": "qqp_test",
+      "negatives": 3827,
+      "offset": 6000,
+      "pairs": 6000,
+      "positives": 2173,
+      "sha256": "6fd35190d9a7e8bab2924fc3d5baab05b284cb4849e277baf5fe8c3a2e64ba5a"
+    },
+    {
+      "config": "qqp",
+      "dataset": "nyu-mll/glue",
+      "hf_split": "validation",
+      "name": "qqp_tune",
+      "negatives": 3836,
+      "offset": 0,
+      "pairs": 6000,
+      "positives": 2164,
+      "sha256": "635c064e4fec12d03eca198415013bb3fa720d1f0a12b953584c3a8c599c7879"
+    }
+  ]
+}
