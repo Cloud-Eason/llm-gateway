@@ -10,23 +10,60 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/redis/go-redis/v9"
+
+	"github.com/Cloud-Eason/llm-gateway/internal/admin"
 	"github.com/Cloud-Eason/llm-gateway/internal/api"
+	"github.com/Cloud-Eason/llm-gateway/internal/auth"
 	"github.com/Cloud-Eason/llm-gateway/internal/config"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider/openaicompat"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 	"github.com/Cloud-Eason/llm-gateway/internal/server"
+	"github.com/Cloud-Eason/llm-gateway/internal/store"
 )
 
 func main() {
 	cfgPath := flag.String("config", "configs/gateway.yaml", "path to the gateway config file")
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: gateway [-config path] [serve | migrate up|down|status]\n")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
-	if err := run(*cfgPath); err != nil {
+
+	var err error
+	switch args := flag.Args(); {
+	case len(args) == 0 || args[0] == "serve":
+		err = run(*cfgPath)
+	case args[0] == "migrate" && len(args) == 2:
+		err = migrate(*cfgPath, args[1])
+	default:
+		flag.Usage()
+		os.Exit(2)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "gateway:", err)
 		os.Exit(1)
 	}
+}
+
+// migrate 执行数据库迁移。compose 里由一次性容器在网关启动前运行；网关自身启动时不迁移。
+func migrate(cfgPath, command string) error {
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	st, err := store.Open(ctx, cfg.Postgres)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	return store.Migrate(ctx, st.Pool(), command, os.Stdout)
 }
 
 func run(cfgPath string) error {
@@ -40,6 +77,9 @@ func run(cfgPath string) error {
 	}
 	slog.SetDefault(logger)
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	reg, timeouts, err := buildProviders(cfg, logger)
 	if err != nil {
 		return err
@@ -49,8 +89,31 @@ func run(cfgPath string) error {
 		return err
 	}
 
+	st, err := store.Open(ctx, cfg.Postgres)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	// Redis 在启动时不可用不算致命：认证会回源 PG，go-redis 会在后台重连。
+	rdb := redis.NewClient(&redis.Options{Addr: cfg.Redis.Addr, Password: cfg.Redis.Password, DB: cfg.Redis.DB})
+	defer rdb.Close()
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		logger.Warn("redis unavailable at startup, auth falls back to postgres", slog.Any("err", err))
+	}
+
 	metrics := observability.NewMetrics()
+	l2 := auth.NewRedisCache(rdb, cfg.Redis.KeyPrefix, cfg.Redis.OpTimeout, logger)
+	authn := auth.New(st, l2, auth.Options{
+		L1Size: cfg.Auth.L1Size, L1TTL: cfg.Auth.L1TTL, L2TTL: cfg.Auth.L2TTL, NegativeTTL: cfg.Auth.NegativeTTL,
+		Metrics: metrics, Logger: logger,
+	})
+	subCtx, stopSub := context.WithCancel(context.Background())
+	defer stopSub()
+	go authn.Run(subCtx)
+
 	app := api.NewHandler(api.Options{
+		Authenticate:       authn.Middleware,
 		Router:             rt,
 		Providers:          reg,
 		MaxBodyBytes:       cfg.Server.MaxBodyBytes,
@@ -58,11 +121,25 @@ func run(cfgPath string) error {
 		StreamWriteTimeout: cfg.Server.StreamWriteTimeout,
 		Metrics:            metrics,
 	})
-	srv := server.New(cfg.Server, app, logger, server.WithMetrics(metrics.Handler()))
+	srvOpts := []server.Option{server.WithMetrics(metrics.Handler())}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	return srv.Run(ctx)
+	inv := auth.NewInvalidator(l2, authn, auth.InvalidatorOptions{RetryWindow: cfg.Auth.L2TTL, Metrics: metrics, Logger: logger})
+	if cfg.Admin.Token != "" {
+		srvOpts = append(srvOpts, server.WithAdmin(cfg.Admin.Addr, admin.NewHandler(admin.Options{
+			Store: st, Invalidator: inv, Token: cfg.Admin.Token, Metrics: metrics,
+		})))
+	} else {
+		logger.Warn("admin API disabled: admin.token is not configured")
+	}
+
+	srv := server.New(cfg.Server, app, logger, srvOpts...)
+	err = srv.Run(ctx)
+
+	// HTTP 已停止：等待失效相关的后台任务（延迟双删、重试），超时则放弃（由缓存 TTL 兜底）。
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	inv.Close(closeCtx)
+	return err
 }
 
 // buildProviders 为每个配置了 API Key 的 provider 创建适配器；没有 Key 的 provider 被禁用并告警。

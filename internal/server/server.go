@@ -18,6 +18,9 @@ type Server struct {
 	cfg        config.ServerConfig
 	log        *slog.Logger
 	httpSrv    *http.Server
+	adminSrv   *http.Server // 未配置 Admin API 时为 nil
+	adminAddr  string
+	adminBound atomic.Pointer[string] // Admin 实际监听的地址，Serve 之后可读
 	baseCancel context.CancelFunc
 	ready      atomic.Bool
 }
@@ -26,12 +29,19 @@ type Server struct {
 type Option func(*options)
 
 type options struct {
-	metrics http.Handler
+	metrics   http.Handler
+	admin     http.Handler
+	adminAddr string
 }
 
 // WithMetrics 在 GET /metrics 暴露 Prometheus 指标。
 func WithMetrics(h http.Handler) Option {
 	return func(o *options) { o.metrics = h }
+}
+
+// WithAdmin 在独立端口上提供 Admin API。与业务端口共用中间件链和优雅关闭流程。
+func WithAdmin(addr string, h http.Handler) Option {
+	return func(o *options) { o.adminAddr, o.admin = addr, h }
 }
 
 // New 用业务 handler 构建服务器。健康检查和 /metrics 不经过中间件（避免刷屏访问日志）。
@@ -76,7 +86,27 @@ func New(cfg config.ServerConfig, app http.Handler, log *slog.Logger, opts ...Op
 		BaseContext: func(net.Listener) context.Context { return baseCtx },
 		ErrorLog:    slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 	}
+	if o.admin != nil {
+		s.adminAddr = o.adminAddr
+		s.adminSrv = &http.Server{
+			Handler:           Chain(o.admin, RequestID(log.With(slog.String("listener", "admin"))), AccessLog, Recoverer),
+			ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+			ReadTimeout:       30 * time.Second, // 管理接口没有长连接流式响应，可以用整体超时
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       cfg.IdleTimeout,
+			BaseContext:       func(net.Listener) context.Context { return baseCtx },
+			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
+		}
+	}
 	return s
+}
+
+// AdminAddr 返回 Admin API 实际监听的地址（Serve 之后可用；配置 :0 时用于测试）。
+func (s *Server) AdminAddr() string {
+	if a := s.adminBound.Load(); a != nil {
+		return *a
+	}
+	return ""
 }
 
 // Ready 表示是否接受新流量（测试用）。
@@ -93,7 +123,20 @@ func (s *Server) Run(ctx context.Context) error {
 
 // Serve 在给定 listener 上服务，ctx 取消时优雅关闭。
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	if s.adminSrv != nil {
+		aln, err := net.Listen("tcp", s.adminAddr)
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("listen admin %s: %w", s.adminAddr, err)
+		}
+		bound := aln.Addr().String()
+		s.adminBound.Store(&bound)
+		go func() {
+			s.log.Info("admin API listening", slog.String("addr", aln.Addr().String()))
+			errCh <- s.adminSrv.Serve(aln)
+		}()
+	}
 	go func() {
 		s.log.Info("gateway listening", slog.String("addr", ln.Addr().String()))
 		errCh <- s.httpSrv.Serve(ln)
@@ -104,6 +147,10 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	case err := <-errCh: // 非预期退出（Shutdown 还没被调用）
 		s.ready.Store(false)
 		s.baseCancel()
+		_ = s.httpSrv.Close()
+		if s.adminSrv != nil {
+			_ = s.adminSrv.Close()
+		}
 		return err
 	case <-ctx.Done():
 	}
@@ -133,10 +180,20 @@ func (s *Server) shutdown() error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	err := s.httpSrv.Shutdown(ctx)
+	// 两个监听并行关闭，共用同一个超时。
+	adminErr := make(chan error, 1)
+	if s.adminSrv != nil {
+		go func() { adminErr <- s.adminSrv.Shutdown(ctx) }()
+	} else {
+		adminErr <- nil
+	}
+	err := errors.Join(s.httpSrv.Shutdown(ctx), <-adminErr)
 	s.baseCancel()
 	if err != nil {
 		_ = s.httpSrv.Close()
+		if s.adminSrv != nil {
+			_ = s.adminSrv.Close()
+		}
 		if errors.Is(err, context.DeadlineExceeded) {
 			return fmt.Errorf("graceful shutdown did not finish within %s, in-flight requests were aborted", timeout)
 		}

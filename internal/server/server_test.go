@@ -94,3 +94,48 @@ func TestMetricsEndpointBypassesMiddleware(t *testing.T) {
 		t.Error("/metrics must not go through the request middleware chain")
 	}
 }
+
+func TestAdminListenerIsSeparateAndShutsDownTogether(t *testing.T) {
+	app := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("app")) })
+	adminH := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("admin")) })
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := server.New(config.ServerConfig{ReadHeaderTimeout: time.Second, ShutdownTimeout: 5 * time.Second}, app, logger,
+		server.WithAdmin("127.0.0.1:0", adminH))
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ctx, ln) }()
+
+	get := func(url string) (string, error) {
+		resp, err := (&http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}).Get(url)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		return string(b), err
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for srv.AdminAddr() == "" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if body, err := get("http://" + srv.AdminAddr() + "/admin/x"); err != nil || body != "admin" {
+		t.Fatalf("admin listener: %q %v", body, err)
+	}
+	if body, _ := get("http://" + ln.Addr().String() + "/admin/x"); body != "app" {
+		t.Fatalf("business listener must not serve the admin handler, got %q", body)
+	}
+
+	adminAddr := srv.AdminAddr()
+	cancel()
+	if err := <-serveErr; err != nil {
+		t.Fatalf("Serve returned %v", err)
+	}
+	if _, err := get("http://" + adminAddr + "/admin/x"); err == nil {
+		t.Fatal("admin listener must be closed after shutdown")
+	}
+}

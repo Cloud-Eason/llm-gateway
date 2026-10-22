@@ -1,0 +1,52 @@
+package admin_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/Cloud-Eason/llm-gateway/internal/admin"
+	"github.com/Cloud-Eason/llm-gateway/internal/observability"
+)
+
+const token = "0123456789abcdef0123456789abcdef"
+
+// 这些用例都在访问数据库之前就被中间件拒绝，所以 Store 可以为 nil。
+func TestAdminTokenAndActorChecks(t *testing.T) {
+	m := observability.NewMetrics()
+	h := admin.NewHandler(admin.Options{Token: token, Metrics: m})
+	cases := []struct {
+		name, method, auth, actor string
+		status                    int
+		code                      string
+	}{
+		{"no token", http.MethodGet, "", "", 401, "invalid_admin_token"},
+		{"wrong token", http.MethodGet, "Bearer " + strings.Repeat("x", len(token)), "", 401, "invalid_admin_token"},
+		{"token prefix only", http.MethodGet, "Bearer " + token[:10], "", 401, "invalid_admin_token"},
+		{"write without actor", http.MethodPost, "Bearer " + token, "", 400, "missing_actor"},
+		{"write with bad actor", http.MethodPost, "Bearer " + token, "alice bob", 400, "missing_actor"},
+		{"write with log-injection actor", http.MethodPost, "Bearer " + token, "alice\nadmin", 400, "missing_actor"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/admin/tenants", strings.NewReader(`{"name":"x"}`))
+			if tc.auth != "" {
+				req.Header.Set("Authorization", tc.auth)
+			}
+			if tc.actor != "" {
+				req.Header[admin.HeaderActor] = []string{tc.actor}
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.code) {
+				t.Fatalf("got %d %s, want %d %s", rec.Code, rec.Body.String(), tc.status, tc.code)
+			}
+		})
+	}
+	if got := testutil.ToFloat64(m.AdminAuthFailures); got != 3 {
+		t.Errorf("admin auth failures = %v, want 3", got)
+	}
+}
