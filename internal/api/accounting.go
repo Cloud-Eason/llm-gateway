@@ -58,6 +58,9 @@ func outputCap(req *openai.ChatCompletionRequest, modelMax, defaultMax int) int 
 // actualUsage 返回用户侧对账的实际用量（DESIGN.md §11.4）。重试与 fallback 中失败的尝试不向用户计费，
 // 只看最后一次尝试：成功用 usage，失败按它进行到的阶段。
 func actualUsage(res result, promptEst, reserved int64) int64 {
+	if res.coalesced {
+		return 0 // 由另一个进行中的相同请求服务，没有消耗上游 token（§16.8）
+	}
 	if res.usage != nil {
 		return int64(res.usage.PromptTokens + res.usage.CompletionTokens)
 	}

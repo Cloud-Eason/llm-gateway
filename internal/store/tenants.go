@@ -13,18 +13,20 @@ const (
 )
 
 type Tenant struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Status    string    `json:"status"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	// SemanticCache 是租户级的语义缓存开关（别名配置为 opt_in 时生效）。
+	SemanticCache bool      `json:"semantic_cache"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
-const tenantColumns = `id, name, status, created_at, updated_at`
+const tenantColumns = `id, name, status, semantic_cache, created_at, updated_at`
 
 func scanTenant(row pgx.Row) (*Tenant, error) {
 	var t Tenant
-	if err := row.Scan(&t.ID, &t.Name, &t.Status, &t.CreatedAt, &t.UpdatedAt); err != nil {
+	if err := row.Scan(&t.ID, &t.Name, &t.Status, &t.SemanticCache, &t.CreatedAt, &t.UpdatedAt); err != nil {
 		return nil, mapErr(err)
 	}
 	return &t, nil
@@ -81,13 +83,13 @@ func (s *Store) UpdateTenant(ctx context.Context, a Actor, id string, mutate fun
 		if err := mutate(&after); err != nil {
 			return err
 		}
-		if after.Name == before.Name && after.Status == before.Status {
+		if after.Name == before.Name && after.Status == before.Status && after.SemanticCache == before.SemanticCache {
 			res.Tenant = before
 			return nil
 		}
 		res.Tenant, err = scanTenant(tx.QueryRow(ctx, `
-			UPDATE tenants SET name = $2, status = $3, updated_at = now() WHERE id = $1
-			RETURNING `+tenantColumns, id, after.Name, after.Status))
+			UPDATE tenants SET name = $2, status = $3, semantic_cache = $4, updated_at = now() WHERE id = $1
+			RETURNING `+tenantColumns, id, after.Name, after.Status, after.SemanticCache))
 		if err != nil {
 			return err
 		}

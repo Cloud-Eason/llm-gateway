@@ -346,3 +346,19 @@ func TestUpstreamGuard(t *testing.T) {
 		t.Fatalf("canceled caller: got %v, want context.Canceled", err)
 	}
 }
+
+// 缓存命中只扣 RPM：TPM 与配额不受影响，RPM 耗尽时同样被拒绝。
+func TestReserveRequestConsumesOnlyRPM(t *testing.T) {
+	l, _, _, _ := newLimiter(t, defaultCfg())
+	lim := ratelimit.Limits{RPM: 2, TPM: 1000, DailyQuota: 10}
+	if d := l.ReserveRequest(context.Background(), "key1", lim); !d.Allowed || d.Requests.Remaining != 1 || d.Tokens.Limit != 0 {
+		t.Fatalf("got %+v", d)
+	}
+	d, _ := mustReserve(t, l, lim, 100)
+	if !d.Allowed || d.Requests.Remaining != 0 || d.Tokens.Remaining != 900 {
+		t.Fatalf("full reservation after a cache hit: %+v (TPM must be untouched by the hit)", d)
+	}
+	if d := l.ReserveRequest(context.Background(), "key1", lim); d.Allowed || d.Dimension != ratelimit.DimRPM || d.RetryAfter != 30*time.Second {
+		t.Fatalf("RPM exhausted: %+v, want rpm rejection with 30s retry", d)
+	}
+}

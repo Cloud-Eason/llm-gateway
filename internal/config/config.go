@@ -43,6 +43,41 @@ type Config struct {
 	RateLimit  RateLimitConfig  `koanf:"ratelimit"`
 	Upstream   UpstreamConfig   `koanf:"upstream"`
 	Resilience ResilienceConfig `koanf:"resilience"`
+	Cache      CacheConfig      `koanf:"cache"`
+}
+
+// CacheConfig 见 DESIGN.md §16。
+type CacheConfig struct {
+	// Redis 是独立的缓存实例（maxmemory + allkeys-lru）；addr 为空时退回主实例（只用于本地开发，启动时告警）。
+	Redis     RedisConfig     `koanf:"redis"`
+	Embedding EmbeddingConfig `koanf:"embedding"`
+	// WriteQueue 是异步写入队列的长度，满了丢弃并计数。
+	WriteQueue int `koanf:"write_queue"`
+}
+
+// EmbeddingConfig 配置语义缓存的 embedding 服务（text-embeddings-inference）；URL 为空时不启用语义缓存。
+type EmbeddingConfig struct {
+	URL     string        `koanf:"url"`
+	Timeout time.Duration `koanf:"timeout"`
+	Dim     int           `koanf:"dim"`
+}
+
+// ModelCacheConfig 是别名的缓存策略。
+type ModelCacheConfig struct {
+	Exact struct {
+		Enabled                 *bool         `koanf:"enabled"` // 默认开启
+		TTL                     time.Duration `koanf:"ttl"`
+		ImplicitTemperatureZero *bool         `koanf:"implicit_temperature_zero"` // 默认开启
+	} `koanf:"exact"`
+	Semantic          string  `koanf:"semantic"` // off | opt_in | on，默认 off
+	SemanticThreshold float64 `koanf:"semantic_threshold"`
+}
+
+// PriceConfig 是每百万 token 的美元单价（DESIGN.md §16.13）。推理 token 按输出计价。
+type PriceConfig struct {
+	InputCacheHit  float64 `koanf:"input_cache_hit"`
+	InputCacheMiss float64 `koanf:"input_cache_miss"`
+	Output         float64 `koanf:"output"`
 }
 
 // ResilienceConfig 见 DESIGN.md §14。
@@ -219,7 +254,8 @@ type ModelConfig struct {
 	// MaxOutputTokens 是该别名下模型的最大输出；用于 TPM 预扣的输出上限。0 表示只用 default_max_tokens。
 	MaxOutputTokens int `koanf:"max_output_tokens"`
 	// Timeout 是整个请求（所有尝试、退避、fallback）的超时预算；0 表示取各目标 provider 总超时的最大值。
-	Timeout time.Duration `koanf:"timeout"`
+	Timeout time.Duration    `koanf:"timeout"`
+	Cache   ModelCacheConfig `koanf:"cache"`
 	// DefaultMaxTokens 覆盖 ratelimit.default_max_tokens：请求没带 max_tokens 时的预扣输出上限。
 	// 思考模式的输出（含推理过程）远长于普通对话，需要单独设置（DESIGN.md §13.1）。
 	DefaultMaxTokens int `koanf:"default_max_tokens"`
@@ -234,7 +270,8 @@ type TargetConfig struct {
 	// Capabilities 声明目标支持的能力（tools、json_mode、json_schema、vision）；不声明表示不限制。
 	Capabilities []string `koanf:"capabilities"`
 	// DropParams 是调用该目标前从请求中删除的字段（例如客户端自带的其他厂商专有参数）。
-	DropParams []string `koanf:"drop_params"`
+	DropParams []string    `koanf:"drop_params"`
+	Price      PriceConfig `koanf:"price"`
 }
 
 // KnownCapabilities 是可以在 targets[].capabilities 中声明的能力。
@@ -331,6 +368,17 @@ func (c *Config) applyDefaults() {
 	setDefault(&rl.RedisBreaker.OpenFor, 5*time.Second)
 	setDefault(&rl.SettleTimeout, time.Second)
 	setDefault(&c.Upstream.AcquireTimeout, 2*time.Second)
+	setDefault(&c.Cache.Redis.KeyPrefix, c.Redis.KeyPrefix)
+	setDefault(&c.Cache.Redis.OpTimeout, 50*time.Millisecond)
+	setDefault(&c.Cache.Embedding.Timeout, 150*time.Millisecond)
+	setDefault(&c.Cache.Embedding.Dim, 512)
+	setDefault(&c.Cache.WriteQueue, 1000)
+	for i := range c.Models {
+		mc := &c.Models[i].Cache
+		setDefault(&mc.Exact.TTL, time.Hour)
+		setDefault(&mc.Semantic, "off")
+		setDefault(&mc.SemanticThreshold, 0.95)
+	}
 	rt, br := &c.Resilience.Retry, &c.Resilience.Breaker
 	setDefault(&rt.MaxAttempts, 2)
 	setDefault(&rt.MaxKeySwitches, 2)
@@ -373,11 +421,14 @@ func setDefault[T comparable](field *T, def T) {
 
 // Warnings 返回不影响启动、但很可能是配置错误的情况。
 func (c *Config) Warnings() []string {
+	var out []string
+	if c.Cache.Redis.Addr == "" {
+		out = append(out, "cache.redis.addr is empty: the response cache shares the main Redis instance; its memory limit and eviction policy are instance-wide and cache entries can evict rate-limit state (DESIGN.md §16.2) — use a separate instance outside local development")
+	}
 	totals := make(map[string]time.Duration, len(c.Providers))
 	for _, p := range c.Providers {
 		totals[p.Name] = p.Timeouts.Total
 	}
-	var out []string
 	for _, m := range c.Models {
 		if len(m.Targets) < 2 {
 			continue
@@ -481,6 +532,16 @@ func (c *Config) Validate() error {
 	}
 	if rl.Instances < 1 || rl.RPMBurstRatio <= 0 || rl.TPMBurstRatio <= 0 || rl.MaxDebtRatio < 0 || rl.DefaultMaxTokens < 1 {
 		errs = append(errs, errors.New("ratelimit: instances, burst ratios and default_max_tokens must be positive, max_debt_ratio non-negative"))
+	}
+	for _, m := range c.Models {
+		switch m.Cache.Semantic {
+		case "off", "opt_in", "on":
+		default:
+			errs = append(errs, fmt.Errorf("model %q: cache.semantic must be off, opt_in or on", m.Name))
+		}
+		if t := m.Cache.SemanticThreshold; t <= 0 || t > 1 {
+			errs = append(errs, fmt.Errorf("model %q: cache.semantic_threshold must be within (0, 1]", m.Name))
+		}
 	}
 	if c.Auth.L1TTL > c.Auth.L2TTL {
 		errs = append(errs, errors.New("auth.l1_ttl must not exceed auth.l2_ttl"))

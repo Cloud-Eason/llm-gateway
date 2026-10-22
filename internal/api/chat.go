@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/Cloud-Eason/llm-gateway/internal/cache"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
@@ -35,6 +36,10 @@ type result struct {
 
 	firstContent time.Duration // 第一个正文 chunk（content / tool_calls）写出的时间
 	timing       timing
+	// coalesced 表示结果来自另一个进行中的相同请求（singleflight），sharedResp 是那个结果。
+	coalesced  bool
+	sharedResp *openai.ChatCompletionResponse
+	report     *router.Report // 流式：编排报告（判断是否由首选目标服务）
 }
 
 // timing 是耗时拆分（DESIGN.md §15.2），来自编排器的 Report，流式的上游耗时在流结束时补上。
@@ -87,6 +92,13 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.Status = e.Status
 		return
 	}
+	// 响应缓存（DESIGN.md §16）：命中时只扣 RPM，直接回放，不经过 TPM 预扣与编排器。
+	cc := h.lookupCache(r, w, req, route, principal)
+	if cc != nil && cc.hit != nil {
+		h.serveHit(w, r, req, principal, cc, start, &rec)
+		return
+	}
+
 	// 用户侧限流：RPM + TPM 预扣 + 配额检查，全过或全不过（DESIGN.md §11.1）。
 	promptEst := int64(h.opts.Estimator.Prompt(req.Messages))
 	defaultMax := h.opts.DefaultMaxTokens
@@ -112,9 +124,15 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	log := observability.LoggerFrom(r.Context()).With(slog.String("model", req.Model), slog.Bool("stream", req.Stream))
 	if req.Stream {
 		wantUsage := req.StreamOptions != nil && req.StreamOptions.IncludeUsage
-		res = h.serveStream(w, r, log, call, wantUsage, start)
+		res = h.serveStream(w, r, log, call, wantUsage, start, cc)
 	} else {
-		res = h.serveUnary(w, r, log, call, start)
+		res = h.serveUnary(w, r, log, call, start, cc)
+	}
+	if res.coalesced {
+		// 由进行中的相同请求服务：没有花上游 token（对账为 0，§16.8），按命中统计节省。
+		rec.CacheHit = "coalesced"
+		h.opts.Metrics.CacheCoalesced.WithLabelValues(route.Alias).Inc()
+		h.recordSaved(route.Alias, cc.primary, res.sharedResp)
 	}
 	if res.provider != "" {
 		rec.Provider = res.provider
@@ -124,7 +142,7 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if res.status < 400 {
 		rec.Recovered = res.timing.recovered
 	}
-	if res.usage != nil {
+	if res.usage != nil && !res.coalesced {
 		rec.PromptTokens, rec.CompletionTokens = res.usage.PromptTokens, res.usage.CompletionTokens
 	}
 }
@@ -202,10 +220,16 @@ func validate(req *openai.ChatCompletionRequest) *openai.HTTPError {
 	return nil
 }
 
-func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *slog.Logger, call router.Call, start time.Time) result {
-	resp, rep, err := h.opts.Executor.Unary(r.Context(), call)
+func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *slog.Logger, call router.Call, start time.Time, cc *cacheCtx) result {
+	resp, rep, err, coalesced := h.unaryCall(r, call, cc)
 	h.writeRouting(w, r, rep)
-	res := result{provider: rep.Provider, timing: timingOf(rep)}
+	res := result{provider: rep.Provider, timing: timingOf(rep), coalesced: coalesced}
+	if coalesced {
+		w.Header().Set(cache.HeaderCache, cacheCoalesced)
+		res.sharedResp = resp
+		res.status = h.writeCachedJSON(w, log, resp)
+		return res
+	}
 	if err != nil {
 		res.status, res.stage = h.fail(w, r, log, err), rep.Stage
 		return res
@@ -234,9 +258,48 @@ func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *sl
 // serveStream 转发流式响应。编排器在拿到首个 chunk（提交点）时才返回：在此之前的失败
 // 已经在编排器里重试或 fallback 过，这里只会收到最终错误，仍然可以返回正常的 HTTP 错误。
 func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *slog.Logger, call router.Call,
-	wantUsage bool, start time.Time) (res result) {
+	wantUsage bool, start time.Time, cc *cacheCtx) (res result) {
+
+	// singleflight（DESIGN.md §16.8）：有进行中的相同请求时等待它完成后回放（最多等首选目标的 TTFT 超时）；
+	// 没有时自己成为 leader，边转发边拼装，结束时把结果分发给等待者并写缓存。
+	var asm *cache.Assembler
+	if cc != nil {
+		g := h.opts.Cache.Group()
+		f, leader := g.Join(cc.lookup.Material.Key)
+		if !leader {
+			waitStart := time.Now()
+			out, err := g.Wait(r.Context(), f, cc.primary.Timeouts.TTFT)
+			if err == nil && out.Reusable {
+				w.Header().Set(cache.HeaderCache, cacheCoalesced)
+				h.writeRouting(w, r, coalescedReport(cc, time.Since(waitStart)))
+				res = h.writeReplay(w, log, out.Resp, wantUsage, start)
+				res.provider, res.coalesced, res.sharedResp = cc.primary.Provider, true, out.Resp
+				res.timing = timingOf(coalescedReport(cc, time.Since(waitStart)))
+				return res
+			}
+			if r.Context().Err() != nil {
+				res.status = statusClientClosed
+				return res
+			}
+			// 等待超时或 leader 的结果不可复用：自己调用上游（不再登记为 leader）。
+		} else {
+			asm = cache.NewAssembler()
+			var published cache.Outcome
+			defer func() { g.Publish(f, published) }()
+			defer func() {
+				if res.status != http.StatusOK || res.stage != router.StageComplete {
+					return // 错误、不完整的流不缓存、不分发（§16.6）
+				}
+				resp, err := asm.Response()
+				if err == nil {
+					published = cache.Outcome{Resp: resp, Reusable: h.storeIfReusable(r.Context(), cc, resp, res.report, nil)}
+				}
+			}()
+		}
+	}
 
 	sess, rep, err := h.opts.Executor.Stream(r.Context(), call)
+	res.report = rep
 	h.writeRouting(w, r, rep)
 	res.provider, res.timing = rep.Provider, timingOf(rep)
 	if err != nil {
@@ -270,6 +333,9 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 	for {
 		if chunk.Usage != nil {
 			res.usage = chunk.Usage
+		}
+		if asm != nil {
+			asm.Add(chunk)
 		}
 		// 网关为了计量总是向上游要 usage；客户端没要就不转发，
 		// 避免老版本 SDK 访问 choices[0] 时因空数组崩溃。

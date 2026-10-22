@@ -13,6 +13,9 @@ func (d Decision) WriteHeaders(h http.Header) {
 		return
 	}
 	set := func(kind string, b BucketState) {
+		if b.Limit == 0 {
+			return // 这一组不适用（例如缓存命中只扣 RPM）
+		}
 		h.Set("x-ratelimit-limit-"+kind, strconv.FormatInt(b.Limit, 10))
 		h.Set("x-ratelimit-remaining-"+kind, strconv.FormatInt(b.Remaining, 10))
 		h.Set("x-ratelimit-reset-"+kind, FormatReset(b.Reset))

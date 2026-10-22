@@ -16,18 +16,20 @@ const AllModels = "*"
 // Principal 是一个 key 的“授权快照”：认证缓存里存的就是它（JSON 序列化后放进 Redis）。
 // 状态字段原样保存，校验在取出快照之后进行，这样禁用、过期、租户停用能返回准确的错误码。
 type Principal struct {
-	KeyID             string     `json:"key_id"`
-	KeyPrefix         string     `json:"key_prefix"`
-	TenantID          string     `json:"tenant_id"`
-	TenantName        string     `json:"tenant_name"`
-	AllowedModels     []string   `json:"allowed_models"`
-	RPMLimit          int        `json:"rpm_limit"`
-	TPMLimit          int        `json:"tpm_limit"`
-	DailyTokenLimit   *int64     `json:"daily_token_limit,omitempty"`
-	MonthlyTokenLimit *int64     `json:"monthly_token_limit,omitempty"`
-	KeyStatus         string     `json:"key_status"`
-	TenantStatus      string     `json:"tenant_status"`
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
+	KeyID             string   `json:"key_id"`
+	KeyPrefix         string   `json:"key_prefix"`
+	TenantID          string   `json:"tenant_id"`
+	TenantName        string   `json:"tenant_name"`
+	AllowedModels     []string `json:"allowed_models"`
+	RPMLimit          int      `json:"rpm_limit"`
+	TPMLimit          int      `json:"tpm_limit"`
+	DailyTokenLimit   *int64   `json:"daily_token_limit,omitempty"`
+	MonthlyTokenLimit *int64   `json:"monthly_token_limit,omitempty"`
+	KeyStatus         string   `json:"key_status"`
+	TenantStatus      string   `json:"tenant_status"`
+	// SemanticCache 是所属租户的语义缓存开关（DESIGN.md §16.9）。
+	SemanticCache bool       `json:"semantic_cache,omitempty"`
+	ExpiresAt     *time.Time `json:"expires_at,omitempty"`
 }
 
 func principalFromRecord(ka *store.KeyAuth) *Principal {
@@ -43,6 +45,7 @@ func principalFromRecord(ka *store.KeyAuth) *Principal {
 		MonthlyTokenLimit: ka.MonthlyTokenLimit,
 		KeyStatus:         ka.Status,
 		TenantStatus:      ka.TenantStatus,
+		SemanticCache:     ka.TenantSemanticCache,
 		ExpiresAt:         ka.ExpiresAt,
 	}
 }

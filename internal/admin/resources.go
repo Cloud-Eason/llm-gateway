@@ -116,8 +116,9 @@ func (h *handler) listTenants(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) updateTenant(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name   *string `json:"name"`
-		Status *string `json:"status"`
+		Name          *string `json:"name"`
+		Status        *string `json:"status"`
+		SemanticCache *bool   `json:"semantic_cache"`
 	}
 	if err := decode(r, &body); err != nil {
 		fail(w, r, err)
@@ -136,6 +137,9 @@ func (h *handler) updateTenant(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 			t.Status = *body.Status
+		}
+		if body.SemanticCache != nil {
+			t.SemanticCache = *body.SemanticCache
 		}
 		return nil
 	})

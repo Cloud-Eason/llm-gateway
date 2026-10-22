@@ -9,6 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/Cloud-Eason/llm-gateway/internal/cache"
+	"github.com/Cloud-Eason/llm-gateway/internal/pricing"
 )
 
 // Timeouts 是某个目标的分层超时。连接超时在 provider 的 Transport 里配置。
@@ -28,6 +31,8 @@ type Target struct {
 	// Capabilities 是目标支持的能力；为空表示不限制。DropParams 是调用前删除的字段。
 	Capabilities []string
 	DropParams   []string
+	// Price 是目标的单价（DESIGN.md §16.13）。
+	Price pricing.Price
 }
 
 // ID 是目标的唯一标识（provider/model），用于熔断器、重试预算和指标。
@@ -41,6 +46,8 @@ type Route struct {
 	MaxOutputTokens int
 	// DefaultMaxTokens 覆盖全局的 default_max_tokens；0 表示使用全局值。
 	DefaultMaxTokens int
+	// Cache 是别名的缓存策略（DESIGN.md §16）。
+	Cache cache.Policy
 	// Timeout 是整个请求（所有尝试、退避、fallback）共享的超时预算；0 表示取各目标总超时的最大值。
 	// 首选目标自己的总超时应小于它，否则首选目标挂起到超时后没有时间 fallback。
 	Timeout time.Duration

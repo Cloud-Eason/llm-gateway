@@ -2,13 +2,16 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
 
 	"github.com/Cloud-Eason/llm-gateway/internal/auth"
+	"github.com/Cloud-Eason/llm-gateway/internal/cache"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
+	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
 	"github.com/Cloud-Eason/llm-gateway/internal/router"
 	"github.com/Cloud-Eason/llm-gateway/internal/tokenize"
 )
@@ -32,7 +35,10 @@ type Options struct {
 	DefaultMaxTokens int
 	Router           *router.Router
 	// Executor 编排上游调用：能力匹配、熔断、选 key、上游名额、重试、fallback。
-	Executor           *router.Executor
+	Executor *router.Executor
+	// Cache 为 nil 时不使用响应缓存；非 nil 时 ReserveRequest 必填（命中的请求只扣 RPM）。
+	Cache              *cache.Cache
+	ReserveRequest     func(ctx context.Context, keyID string, lim ratelimit.Limits) ratelimit.Decision
 	MaxBodyBytes       int64
 	BodyReadTimeout    time.Duration
 	StreamWriteTimeout time.Duration
@@ -54,6 +60,9 @@ func NewHandler(opts Options) http.Handler {
 	}
 	if opts.Authenticate == nil || opts.Reserve == nil || opts.Estimator == nil || opts.Executor == nil {
 		panic("api: Authenticate, Reserve, Estimator and Executor are required")
+	}
+	if opts.Cache != nil && opts.ReserveRequest == nil {
+		panic("api: ReserveRequest is required when Cache is set")
 	}
 	if opts.DefaultMaxTokens <= 0 {
 		opts.DefaultMaxTokens = 4096

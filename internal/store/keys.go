@@ -45,8 +45,9 @@ func equalPtr[T any](a, b *T, eq func(T, T) bool) bool {
 // KeyAuth 是认证需要的全部信息：key 本身加所属租户的状态。
 type KeyAuth struct {
 	Key
-	TenantName   string
-	TenantStatus string
+	TenantName          string
+	TenantStatus        string
+	TenantSemanticCache bool
 }
 
 const keySelect = `
@@ -183,11 +184,11 @@ func (s *Store) LookupKeyByHash(ctx context.Context, hash []byte) (*KeyAuth, err
 	k, err := scanKey(s.pool.QueryRow(ctx, `
 		SELECT k.id, k.tenant_id, k.name, k.key_prefix, k.allowed_models, k.rpm_limit, k.tpm_limit, k.status,
 		       k.expires_at, q.daily_token_limit, q.monthly_token_limit, k.created_at, k.updated_at, k.key_hash,
-		       t.name, t.status
+		       t.name, t.status, t.semantic_cache
 		FROM api_keys k
 		JOIN tenants t ON t.id = k.tenant_id
 		LEFT JOIN quotas q ON q.api_key_id = k.id
-		WHERE k.key_hash = $1`, hash), &ka.TenantName, &ka.TenantStatus)
+		WHERE k.key_hash = $1`, hash), &ka.TenantName, &ka.TenantStatus, &ka.TenantSemanticCache)
 	if err != nil {
 		return nil, err
 	}

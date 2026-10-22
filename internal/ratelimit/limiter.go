@@ -48,6 +48,7 @@ func loadScript(name string) *redis.Script {
 var (
 	reserveScript = loadScript("reserve.lua")
 	settleScript  = loadScript("settle.lua")
+	bucketScript  = loadScript("bucket.lua")
 )
 
 var errShortCircuited = errors.New("redis short-circuited")
@@ -308,6 +309,48 @@ func (l *Limiter) Reserve(ctx context.Context, keyID string, lim Limits, cost in
 		maxDebt: q.tpm.cap * l.cfg.MaxDebtRatio,
 		dayKey:  q.dayKey, monthKey: q.monthKey, dayTTL: dayTTL, monthTTL: monthTTL,
 	}
+}
+
+// ReserveRequest 只扣 1 个 RPM 令牌，用于缓存命中的请求：没有花上游 token，不扣 TPM 和配额，
+// 但仍受 RPM 约束（否则命中缓存的请求完全不受限流）。降级策略与 Reserve 相同（配额策略不适用）。
+func (l *Limiter) ReserveRequest(ctx context.Context, keyID string, lim Limits) Decision {
+	rpm := l.spec("rl:{"+keyID+"}:rpm", lim.RPM, l.cfg.RPMBurstRatio)
+	var vals []any
+	err := l.call(ctx, "reserve_request", l.opTimeout, true, func(ctx context.Context) error {
+		var err error
+		vals, err = bucketScript.Run(ctx, l.rdb, []string{rpm.key}, l.nowArg(), rpm.rate, rpm.cap, 1).Slice()
+		return err
+	})
+	var raw rawDecision
+	kind := backendRedis
+	if err == nil && len(vals) == 4 {
+		n := func(i int) int64 { v, _ := vals[i].(int64); return v }
+		l.m.RateLimitDegraded.Set(0)
+		raw = rawDecision{allowed: n(0) == 1, retry: time.Duration(n(1)) * time.Millisecond,
+			rpmRemaining: n(2), rpmReset: time.Duration(n(3)) * time.Millisecond}
+		if !raw.allowed {
+			raw.dim = DimRPM
+		}
+	} else {
+		l.m.RateLimitDegraded.Set(1)
+		switch l.cfg.OnRedisError {
+		case config.OnErrorOpen:
+			raw, kind = rawDecision{allowed: true}, backendNone
+		case config.OnErrorClosed:
+			raw, kind = rawDecision{dim: DimUnavailable}, backendNone
+		default:
+			unlimited := bucketSpec{key: l.prefix + "rl:{" + keyID + "}:unlimited", rate: unlimitedRate, cap: unlimitedCap}
+			raw, kind = l.local.reserve(rpm.scaled(l.cfg.Instances), unlimited, 0, unlimitedCap, l.now()), backendLocal
+		}
+	}
+	d := Decision{Allowed: raw.allowed, Dimension: raw.dim, RetryAfter: raw.retry, Degraded: kind != backendRedis}
+	if kind != backendNone {
+		d.Requests = BucketState{Limit: int64(lim.RPM), Remaining: raw.rpmRemaining, Reset: raw.rpmReset}
+	}
+	if !d.Allowed {
+		l.m.RateLimitRejections.WithLabelValues(d.Dimension).Inc()
+	}
+	return d
 }
 
 // Reservation 是一次放行后的预扣，Settle 按实际用量对账。

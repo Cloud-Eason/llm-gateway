@@ -119,15 +119,25 @@ func TestWarningWhenFallbackCannotHappen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := cfg.Warnings(); len(w) != 1 || !strings.Contains(w[0], "fallback cannot happen") {
-		t.Fatalf("warnings = %v, want one about fallback (primary total == default model timeout)", w)
+	if w := fallbackWarnings(cfg); len(w) != 1 {
+		t.Fatalf("warnings = %v, want one about fallback (primary total == default model timeout)", cfg.Warnings())
 	}
 	withTimeout := strings.Replace(twoTargets, "  - name: mock-chat\n", "  - name: mock-chat\n    timeout: 400s\n", 1)
 	cfg, err = config.Load(writeConfig(t, withTimeout))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := cfg.Warnings(); len(w) != 0 {
+	if w := fallbackWarnings(cfg); len(w) != 0 {
 		t.Fatalf("model timeout above the primary's total must not warn: %v", w)
 	}
+}
+
+func fallbackWarnings(cfg *config.Config) []string {
+	var out []string
+	for _, w := range cfg.Warnings() {
+		if strings.Contains(w, "fallback cannot happen") {
+			out = append(out, w)
+		}
+	}
+	return out
 }
