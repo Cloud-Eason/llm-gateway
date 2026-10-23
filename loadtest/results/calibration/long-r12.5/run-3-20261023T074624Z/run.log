@@ -1,0 +1,2 @@
+[07:46:26] k6: calibration/long-r12.5 run 3, mock stream at 12.5/s, warm-up 30s, measure 800s
+[08:00:40] done: loadtest/results/calibration/long-r12.5/run-3-20261023T074624Z
