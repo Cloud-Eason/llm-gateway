@@ -23,7 +23,9 @@ type Key struct {
 	MonthlyTokenLimit *int64     `json:"monthly_token_limit"`
 	CreatedAt         time.Time  `json:"created_at"`
 	UpdatedAt         time.Time  `json:"updated_at"`
-	Hash              []byte     `json:"-"`
+	// LastUsedAt comes from metering (DESIGN.md §17.4): it lags real use by the consumer's delay; nil before the first metered request.
+	LastUsedAt *time.Time `json:"last_used_at"`
+	Hash       []byte     `json:"-"`
 }
 
 // sameSettings compares all mutable fields, used to skip no-op updates (no audit entry, no cache invalidation).
@@ -52,13 +54,13 @@ type KeyAuth struct {
 
 const keySelect = `
 	SELECT k.id, k.tenant_id, k.name, k.key_prefix, k.allowed_models, k.rpm_limit, k.tpm_limit, k.status,
-	       k.expires_at, q.daily_token_limit, q.monthly_token_limit, k.created_at, k.updated_at, k.key_hash
+	       k.expires_at, q.daily_token_limit, q.monthly_token_limit, k.created_at, k.updated_at, k.last_used_at, k.key_hash
 	FROM api_keys k LEFT JOIN quotas q ON q.api_key_id = k.id`
 
 func scanKey(row pgx.Row, extra ...any) (*Key, error) {
 	var k Key
 	dest := append([]any{&k.ID, &k.TenantID, &k.Name, &k.KeyPrefix, &k.AllowedModels, &k.RPMLimit, &k.TPMLimit, &k.Status,
-		&k.ExpiresAt, &k.DailyTokenLimit, &k.MonthlyTokenLimit, &k.CreatedAt, &k.UpdatedAt, &k.Hash}, extra...)
+		&k.ExpiresAt, &k.DailyTokenLimit, &k.MonthlyTokenLimit, &k.CreatedAt, &k.UpdatedAt, &k.LastUsedAt, &k.Hash}, extra...)
 	if err := row.Scan(dest...); err != nil {
 		return nil, mapErr(err)
 	}
@@ -183,7 +185,7 @@ func (s *Store) LookupKeyByHash(ctx context.Context, hash []byte) (*KeyAuth, err
 	var ka KeyAuth
 	k, err := scanKey(s.pool.QueryRow(ctx, `
 		SELECT k.id, k.tenant_id, k.name, k.key_prefix, k.allowed_models, k.rpm_limit, k.tpm_limit, k.status,
-		       k.expires_at, q.daily_token_limit, q.monthly_token_limit, k.created_at, k.updated_at, k.key_hash,
+		       k.expires_at, q.daily_token_limit, q.monthly_token_limit, k.created_at, k.updated_at, k.last_used_at, k.key_hash,
 		       t.name, t.status, t.semantic_cache
 		FROM api_keys k
 		JOIN tenants t ON t.id = k.tenant_id

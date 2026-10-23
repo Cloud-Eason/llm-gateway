@@ -334,6 +334,37 @@ func (h *handler) mutateKey(w http.ResponseWriter, r *http.Request, action strin
 // ---- queries ----
 
 func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
+	from, to, err := dateRange(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	q := r.URL.Query()
+	rows, err := h.store.ListUsage(r.Context(), store.UsageFilter{TenantID: q.Get("tenant_id"), KeyID: q.Get("key_id"), From: from, To: to})
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": rows, "from": from.Format(time.DateOnly), "to": to.Format(time.DateOnly)})
+}
+
+// upstreamUsage serves the upstream-side ledger, for reconciliation against upstream bills (DESIGN.md §17.5).
+func (h *handler) upstreamUsage(w http.ResponseWriter, r *http.Request) {
+	from, to, err := dateRange(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	rows, err := h.store.ListUpstreamUsage(r.Context(), r.URL.Query().Get("provider"), from, to)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": rows, "from": from.Format(time.DateOnly), "to": to.Format(time.DateOnly)})
+}
+
+// dateRange reads from/to (YYYY-MM-DD, UTC days, inclusive); default: the 30 days ending today.
+func dateRange(r *http.Request) (from, to time.Time, err error) {
 	q := r.URL.Query()
 	parse := func(name string, def time.Time) (time.Time, error) {
 		v := q.Get(name)
@@ -347,26 +378,16 @@ func (h *handler) usage(w http.ResponseWriter, r *http.Request) {
 		return t, nil
 	}
 	today := time.Now().UTC().Truncate(24 * time.Hour)
-	to, err := parse("to", today)
-	if err != nil {
-		fail(w, r, err)
+	if to, err = parse("to", today); err != nil {
 		return
 	}
-	from, err := parse("from", to.AddDate(0, 0, -29))
-	if err != nil {
-		fail(w, r, err)
+	if from, err = parse("from", to.AddDate(0, 0, -29)); err != nil {
 		return
 	}
 	if from.After(to) {
-		fail(w, r, invalid("from must not be after to"))
-		return
+		err = invalid("from must not be after to")
 	}
-	rows, err := h.store.ListUsage(r.Context(), store.UsageFilter{TenantID: q.Get("tenant_id"), KeyID: q.Get("key_id"), From: from, To: to})
-	if err != nil {
-		fail(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": rows, "from": from.Format(time.DateOnly), "to": to.Format(time.DateOnly)})
+	return
 }
 
 func (h *handler) audit(w http.ResponseWriter, r *http.Request) {

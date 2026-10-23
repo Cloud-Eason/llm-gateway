@@ -118,6 +118,9 @@ func TestAdminKeyLifecycle(t *testing.T) {
 	if got["daily_token_limit"] != nil || got["monthly_token_limit"].(float64) != 100000 {
 		t.Fatalf("PUT quota must replace both fields: %v", got)
 	}
+	if v, ok := got["last_used_at"]; !ok || v != nil {
+		t.Fatalf("last_used_at must be present and null before the key is metered: %v", got)
+	}
 
 	f.must("PATCH", "/admin/tenants/"+tenantID, `{"status":"disabled"}`, 200)
 	f.must("POST", "/admin/keys", `{"tenant_id":"`+tenantID+`","name":"x","allowed_models":["*"],"rpm_limit":1,"tpm_limit":1}`, 409)
@@ -141,9 +144,14 @@ func TestAdminKeyLifecycle(t *testing.T) {
 
 	usage := f.must("GET", "/admin/usage?tenant_id="+tenantID, "", 200)
 	if data := usage["data"].([]any); len(data) != 0 {
-		t.Fatalf("usage must be empty before Phase 7, got %v", data)
+		t.Fatalf("usage must be empty without metered requests, got %v", data)
 	}
 	f.must("GET", "/admin/usage?from=2026-10-22&to=2026-10-01", "", 400)
+	upstream := f.must("GET", "/admin/usage/upstream?provider=deepseek", "", 200)
+	if data := upstream["data"].([]any); len(data) != 0 {
+		t.Fatalf("upstream usage must be empty without metered requests, got %v", data)
+	}
+	f.must("GET", "/admin/usage/upstream?from=bad", "", 400)
 }
 
 func TestAuditPagination(t *testing.T) {

@@ -56,6 +56,7 @@ func NewHandler(opts Options) http.Handler {
 	mux.HandleFunc("PATCH /admin/keys/{id}", h.updateKey)
 	mux.HandleFunc("PUT /admin/keys/{id}/quota", h.setQuota)
 	mux.HandleFunc("GET /admin/usage", h.usage)
+	mux.HandleFunc("GET /admin/usage/upstream", h.upstreamUsage)
 	mux.HandleFunc("GET /admin/audit", h.audit)
 	return h.requireToken(h.requireActorOnWrites(mux))
 }
