@@ -1,4 +1,4 @@
-# LLM Gateway Design Document (v0.9, confirmed: §7 reordered, §17 Phase 7a added)
+# LLM Gateway Design Document (v0.10 draft: §18 Phase 8 added, pending confirmation; v0.9 confirmed)
 
 > This document is the design baseline written before any code: overall architecture, core interfaces, data model, and key design trade-offs.
 > Once confirmed, each Phase is implemented against it; any deviation found during implementation is recorded back here.
@@ -1819,3 +1819,90 @@ A crash or failure anywhere before step 6's offset commit means the batch is del
 ### 17.10 Deliverables and commits
 
 Migration `00003_metering.sql`; `internal/metering` (event, publisher with queue and spool, consumer); event emission in the gateway's finalization; `cmd/metering`; compose profile and Prometheus scrape target; alert rules and rule tests; `/admin/usage/upstream`; dashboard check update; tests above. Several commits; after the outage and restart tests pass and the results are written into the docs, tag `phase-7a`.
+
+## 18. Phase 8 detailed design: load tests and report (v0.10 draft, pending confirmation)
+
+Goal: measure what the gateway itself costs and how it behaves under load, on one development machine, with numbers that can be reproduced and defended. Not a goal: the largest absolute QPS this machine can push (§18.2). Everything runs against the final system: metering on (§17), cache on where the scenario uses it. The hit-rate replay moved here from Phase 6 (§16.11).
+
+### 18.1 Load model: constant arrival rate
+
+- k6 (the `grafana/k6` image, pinned version) uses the **`constant-arrival-rate`** executor for every measured run: requests start at a fixed rate whatever the response times, with enough pre-allocated VUs to keep that rate. Searching for the saturation point uses `ramping-arrival-rate`, which is also open-model; closed-model executors (fixed VUs looping) are not used for measurements.
+- **Why this avoids coordinated omission**: in a closed model each VU waits for its response before sending the next request. When the system stalls, the generator sends fewer requests exactly while latency is high, so the slow period is under-sampled and the percentiles look better than what users at that arrival rate would see. With a fixed arrival rate the requests keep arriving during the stall, each one carries the stall in its latency, and the tail is measured as users would experience it.
+- **The open model's own check**: if k6 runs out of VUs it cannot start requests on time and reports `dropped_iterations`. A run with any dropped iterations did not apply the intended load; it is marked invalid and the run is repeated with more VUs (or the rate is above saturation, which is itself the result of a saturation search).
+
+### 18.2 What one machine can and cannot show
+
+- Load generator, gateway, mock upstreams and every dependency share one 4-vCPU / 7.76 GiB WSL2 VM (Ryzen 7 6800H). Absolute throughput depends on that machine and says little about production hardware, there is no real network between components, and the host (Windows, WSL2) adds noise.
+- So the **core metric is the latency the gateway adds**: the same load sent **through the gateway** and **directly to the mock upstream**, at the same arrival rate; the difference is the gateway's overhead. Rates are reported, but as the conditions of a measurement, not as the result.
+- **CPU pinning** (`cpuset`) keeps the generator, the gateway and the rest from competing for the same cores. Default allocation, stated in every report table:
+
+| Scenario | Core 0 | Cores 1–2 | Core 3 |
+|---|---|---|---|
+| Baseline, streaming, fault injection | k6 | gateway | mock upstreams, Redis ×2, PostgreSQL, Kafka, metering, Prometheus, Grafana |
+| Multi-instance rate limiting | k6 | gateway-1, gateway-2, gateway-3 (sharing the two cores) | Nginx, mock upstreams, dependencies |
+| Cache replay | k6 | gateway-1 (core 1); TEI (core 2) | TEI (shared), gateway-2, dependencies |
+
+  Core 3 is shared on purpose: the gateway's own work includes waiting on Redis and Kafka, which run there. Per-container CPU is sampled every second (`docker stats`); a run in which core 3's containers together exceed 80% of a core is flagged in the report, because the dependencies, not the gateway, may then be the bottleneck.
+
+### 18.3 Gateway overhead, measured two ways
+
+- **External**: k6 latency through the gateway minus k6 latency direct to the mock, at the same rate and mock configuration (P50, P95, P99, P99.9).
+- **Internal**: `gateway_processing_seconds` (Phase 5: total time minus upstream time minus resilience waits) over the same window.
+- The two should agree within noise. They are not identical by construction — the external difference also contains the extra HTTP hop, the gateway's upstream connection handling and Go's scheduling of the response — so a gap is reported, and a large gap is investigated before any number is used.
+
+### 18.4 The mock must not be the bottleneck
+
+Before any gateway measurement, k6 drives the mock upstream directly at increasing rates, with the same pinning and the same dependencies running. The mock passes if its latency stays within a small margin of its configured latency (non-streaming: configured latency + 5 ms at P99; streaming: configured TTFT and total duration + 5%) up to at least the highest rate used in the gateway runs. The rates and margins are in the report; a rate the mock cannot serve is not used.
+
+### 18.5 Measurement discipline
+
+- **Monotonic clocks**: durations come from k6's timers (Go monotonic clock) and the gateway's histograms, never from subtracting log or container timestamps — the WSL2 wall clock jumped 3.2 s during a 45 s window in Phase 7a (§12 item 9). Prometheus query windows are wall-clock, so they are padded and the warm-up is cut off with margin.
+- **Warm-up**: 30 s at the target rate before each measured window (connection pools, auth caches, JIT-free but cache-warm), excluded via k6 tags.
+- **Repeats**: each configuration runs **at least 3 times**; the report shows the **median** and the **range (min–max)** of each statistic over the runs. With 3 runs this is a spread, not a confidence interval, and is labelled as such.
+- **Manifest per run** (JSON, next to the raw results): git commit and dirty flag, Go, k6, Docker and image versions, CPU model, `nproc`, cpuset and memory limit of each container, gateway config overrides, mock config, k6 options, scenario, run index, start and end times.
+- **Health checks in every run**: no dropped iterations; `gateway_metering_stalls_total` stays 0 and no metering event is dropped (the stall watchdog must not fire on a busy but healthy Kafka, §17.3); after the run the metering consumer's lag returns to 0 and **`usage_daily` holds exactly as many requests as k6 completed for the run's tenant** — a metering-exactness check under load in every scenario.
+
+### 18.6 Memory budget and profiles
+
+Docker gets 7.76 GiB; the budget leaves at least 1 GiB for the VM, dockerd and page cache. Limits (MiB) per scenario; the gateway, mocks and metering service get limits for the first time:
+
+| Container | Baseline / fault | Streaming | Multi-instance | Cache replay |
+|---|---:|---:|---:|---:|
+| k6 | 1024 | 1536 | 1024 | 512 |
+| gateway (each) | 512 | 768 | 384 ×3 | 384 ×2 |
+| Nginx | — | — | 64 | 64 |
+| mockllm, mockllm-b | 128 ×2 | 128 ×2 | 128 ×2 | 128 ×2 |
+| PostgreSQL | 384 | 384 | 384 | 384 |
+| Redis (main) | 256 | 256 | 256 | 256 |
+| Redis (cache) | 512 | 512 | 512 | 512 |
+| Kafka | 1024 | 1024 | 1024 | 1024 |
+| metering | 128 | 128 | 128 | 128 |
+| Prometheus | 512 | 512 | 512 | 512 |
+| Grafana | 256 | 256 | 256 | — (started after the runs for screenshots) |
+| TEI (embedding) | — | — | — | 2048 |
+| **Total** | **4864** | **5632** | **5568** | **6464** |
+
+- Profiles: every scenario uses `metering,obs` plus a `loadtest` overlay (`deploy/docker-compose.loadtest.yml`: k6, cpusets, memory limits, and for multi-instance Nginx and gateway-2/-3 with their own spool volumes, §17.7). **TEI (`embedding`) runs only in the cache-replay scenario.**
+- k6 memory grows with VUs (one per in-flight request); the streaming scenario, with up to 1,000 open streams, gets the most.
+
+### 18.7 Scenarios
+
+Mock configuration unless stated: non-streaming fixed latency 50 ms, no jitter; streaming TTFT 200 ms, 20 ms between chunks, 50 tokens. Measured windows are 120 s after the warm-up.
+
+1. **Baseline** (single instance): non-streaming and streaming, cache off (no `temperature: 0`), metering on. A `ramping-arrival-rate` search finds the knee (the rate where through-gateway P99 starts to rise); measured runs at 25%, 50% and 75% of it, each through the gateway and direct to the mock. Reports overhead (§18.3), throughput, CPU and memory per container.
+2. **Streaming under concurrency**: long streams (500 tokens at 20 ms, about 10 s each) at arrival rates that hold about 250, 500 and 1,000 streams open (Little's law: rate = streams / duration). Reports gateway RSS, `go_memstats_heap_inuse_bytes`, `go_goroutines` and open file descriptors during the plateau, and whether each returns to its pre-run baseline within 60 s after the last stream closes (goroutines and descriptors back to baseline ±5%; heap in use back within 10%; RSS may stay higher because the Go runtime returns memory to the OS lazily, so it is reported but not judged). TTFT comes from the gateway's TTFT histogram: k6's HTTP client reads a streamed response only when it completes, so it measures the whole stream.
+3. **Multi-instance rate-limiting accuracy through Nginx**: three gateway instances behind Nginx (round robin, keep-alive, `proxy_buffering off` for SSE), `ratelimit.instances: 3`, embedding cap divided by instances. One key with RPM 600 driven at 100 requests/s for 3 minutes, then one key with a TPM limit and token-heavy requests. Reports admitted requests (and tokens) against the theoretical bound (rate × time + burst), and the 429 rate per instance.
+4. **Fault injection**: the primary mock with 50% errors (`error_rate: 0.5`), then separately 50% hangs (`hang_rate: 0.5`, timeouts), changed at runtime mid-run; the backup mock healthy. Reports client-visible success rate, latency by outcome, retries and fallbacks, breaker state over time, which alerts fired, and time to recover after the fault is removed. The upstream ledger (`upstream_usage_daily`) must show the failed attempts.
+5. **Cache replay** (moved from Phase 6, §16.11): a pool of K questions (the self-built English evaluation questions, with their paraphrases), requests chosen by uniform, Zipf s = 1.0 and Zipf s = 1.2 distributions, a stated paraphrase ratio and `temperature: 0`; two gateway instances with `max_in_flight` 4 each (8 divided by 2). TEI is pinned to fewer cores than in Phase 6, so its capacity is re-measured first (`cachereplay -mode budget`) and the arrival rate is kept below it. Reports exact, semantic and total hit rate per distribution, latency of hits vs misses, `skipped_busy` and embedding timeouts, with the note that real traffic's hit rate has to be observed in production.
+
+### 18.8 Results, report and what goes on a résumé
+
+- **Layout**: `loadtest/` holds the k6 scripts, the compose overlay, Nginx config and a runner (`loadtest/run.sh <scenario> <run>`) that applies the configuration, runs k6, and collects into `loadtest/results/<scenario>/<run-id>/`: the k6 summary (`--summary-export`, with P50/P90/P95/P99/P99.9/max), k6's per-request output (CSV, gzipped), Prometheus extracts for the run window (a fixed list of PromQL queries saved as JSON), the `docker stats` samples and the manifest.
+- **What is committed**: scripts, configs, manifests, k6 summaries, Prometheus extracts, `docker stats` samples and the generated report. The per-request CSVs are large (on the order of 100 MB for all runs compressed) and stay out of git; they are attached as an archive to the `phase-8` release. The report is generated only from the committed files, so it can be regenerated by anyone.
+- **Report generator**: `tools/loadreport` reads the results tree and writes `docs/loadtest-report.md` — one table per scenario with median and range over runs, the cross-check of §18.3, the health checks of §18.5 per run, and the environment from the manifests. No number in the report is typed by hand.
+- **Screenshots**: Grafana panels for each scenario's best run, rendered through the Grafana image renderer from the stored Prometheus data after the runs (the renderer does not run during measurements), saved under `docs/loadtest/`.
+- **Last section, "Numbers for a résumé"**: each number with its conditions next to it — for example "gateway overhead P99 *x* ms at *r* requests/s, single instance on 2 pinned vCPUs, measured as through-gateway minus direct-to-mock latency and cross-checked with the gateway's processing-time histogram, median of 3 runs". A number without its conditions is not listed.
+
+### 18.9 Deliverables and commits
+
+`deploy/docker-compose.loadtest.yml`, Nginx config, k6 scripts per scenario, `loadtest/run.sh`, `tools/loadreport`, the mock calibration, the five scenarios with 3+ runs each, `docs/loadtest-report.md` and screenshots, README summary. Several commits; tag `phase-8` after the report is generated from committed results.
