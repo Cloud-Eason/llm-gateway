@@ -2,7 +2,7 @@
 
 # llm-gateway
 
-高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 6 —— 响应缓存：精确缓存、singleflight 与语义缓存，阈值经实测评估**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API；Phase 3：分布式限流与上游保护；Phase 4：Key 池、熔断、重试与 Fallback；Phase 5：指标、SLO 告警与 Grafana dashboard）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
+高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 7a —— 经 Kafka 写入 PostgreSQL 账本的用量计量**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API；Phase 3：分布式限流与上游保护；Phase 4：Key 池、熔断、重试与 Fallback；Phase 5：指标、SLO 告警与 Grafana dashboard；Phase 6：响应缓存——精确缓存、singleflight 与语义缓存，阈值经实测评估）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 快速开始
 
@@ -17,11 +17,13 @@ make test-integration   # 集成测试：testcontainers 启动 PG/Redis（需要
 export ADMIN_TOKEN=$(openssl rand -hex 32)   # 不设置则不启动 Admin API
 make up                    # 后台运行；make logs 查看日志，make down 停止全部
 make up PROFILES=obs       # 再加 Prometheus(:9090) + Grafana(:3000)
+make up PROFILES=metering  # 再加 Kafka + 计量消费服务；网关随之开始记录用量
 make smoke                 # 冒烟测试：通过 Admin API 建租户和 key，再验证认证、流式、故障注入等
+make metering-e2e          # 有破坏性：暂停 Kafka、给网关发 SIGTERM，检查每个请求恰好计一次
 
 # make down 保留数据卷：租户和 key（Postgres）、配额用量、上游 key 冷却和去重状态（主 Redis，AOF）、
 # Prometheus 数据，下次 make up 都会延续。响应缓存（redis-cache）不持久化。
-make reset                 # 从干净状态开始：删除 Postgres、Redis、Prometheus 数据卷，
+make reset                 # 从干净状态开始：删除 Postgres、Redis、Prometheus、Kafka 和计量磁盘缓冲数据卷，
                            # 保留已下载的 embedding 模型
 make reset-all             # 删除全部数据卷，包括 embedding 模型缓存（下次启动需重新下载约 470MB）
 
@@ -47,7 +49,12 @@ curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer sk-gw-..." 
   -d '{"model":"mock-chat","messages":[{"role":"user","content":"hi"}]}'
 ```
 
-Admin API：`/admin/tenants`、`/admin/keys`、`/admin/keys/{id}/quota`、`/admin/usage`、`/admin/audit`，详见 DESIGN.md §10.5。
+Admin API：`/admin/tenants`、`/admin/keys`、`/admin/keys/{id}/quota`、`/admin/usage`、`/admin/usage/upstream`、`/admin/audit`，详见 DESIGN.md §10.5。
+
+用量计量（DESIGN.md §17）：每个进入缓存查询或路由的请求都产生一个用量事件，以不阻塞请求的方式发往 Kafka；`cmd/metering` 把它们累加进 `usage_daily`（按 key、模型和单价快照）和 `upstream_usage_daily`（按上游 key 记录每次上游尝试，用来和上游账单对账）。
+- 恰好计一次：事件带网关生成的 `event_id`（不用客户端的 `X-Request-ID`，它可能重复）；消费端在一个 PostgreSQL 事务里完成整批的去重和累加，事务提交后才提交 Kafka offset。
+- Kafka 不可用时：事件写入数据卷上的磁盘缓冲（每个实例 1 GiB），Kafka 恢复后补发；broker 挂起而不是拒绝连接时，看门狗同样会把事件转入磁盘缓冲。关闭时，队列里的事件在关闭超时内发出，发不出的写入磁盘缓冲。
+- 已用真实的 Kafka 和 PostgreSQL 验证：发送过程中 broker 挂起、消费者在事务提交后、offset 提交前被杀、内存里还有事件时收到 SIGTERM——每个请求都恰好计一次。
 禁用 key 后亚秒级生效；Pub/Sub 消息丢失时最坏 30s（L1 TTL），Redis 删除失败时最坏 5min（L2 TTL），见 §10.3。
 
 限流（DESIGN.md §11）：每个 key 的 RPM、TPM 与日/月 token 配额在一个 Redis Lua 脚本里原子检查，被拒绝的请求不消耗任何额度。
@@ -95,6 +102,7 @@ dashboard 由 `tools/dashgen` 生成（`make dashboards`），`go run ./tools/da
 | `tools/dashgen` | 生成 Grafana dashboard JSON，并检查面板表达式与数据 |
 | `deploy/prometheus/rules`、`tests` | SLO 记录规则与告警、promtool 规则测试 |
 | `tools/tokencheck` | 对比 tiktoken 估算与上游真实 prompt_tokens（需要真实 API key） |
+| `internal/metering`、`cmd/metering` | 用量事件：带磁盘缓冲的发送端（网关侧）、批量写入 PostgreSQL 账本的消费端 |
 | `internal/cache` | 响应缓存：精确缓存、singleflight、语义缓存（RediSearch HNSW、TEI 向量、语言白名单、embedding 并发上限） |
 | `tools/semeval` | 语义缓存阈值评测：数据集下载与生成、句对与检索评测、语言识别检查 |
 | `tools/cachereplay` | 负载下的 embedding 延迟、放弃请求与并发上限实验 |

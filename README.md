@@ -2,7 +2,7 @@
 
 # llm-gateway
 
-A high-performance LLM inference gateway and observability platform (Go). Current status: **Phase 6 — response cache: exact, singleflight and semantic, with a measured threshold** (Phase 1: OpenAI-compatible API, streaming proxy, mock upstream, metrics framework; Phase 2: multi-tenancy, API key authentication, Admin API; Phase 3: distributed rate limiting and upstream protection; Phase 4: key pools, circuit breaking, retries and fallback; Phase 5: metrics, SLO alerting and Grafana dashboard). See [docs/DESIGN.md](docs/DESIGN.md) for the design document.
+A high-performance LLM inference gateway and observability platform (Go). Current status: **Phase 7a — usage metering through Kafka into a PostgreSQL ledger** (Phase 1: OpenAI-compatible API, streaming proxy, mock upstream, metrics framework; Phase 2: multi-tenancy, API key authentication, Admin API; Phase 3: distributed rate limiting and upstream protection; Phase 4: key pools, circuit breaking, retries and fallback; Phase 5: metrics, SLO alerting and Grafana dashboard; Phase 6: response cache — exact, singleflight and semantic, with a measured threshold). See [docs/DESIGN.md](docs/DESIGN.md) for the design document.
 
 ## Quick start
 
@@ -17,12 +17,14 @@ make test-integration   # integration tests: testcontainers starts PG/Redis (req
 export ADMIN_TOKEN=$(openssl rand -hex 32)   # if unset, the Admin API is not started
 make up                    # run in the background; make logs to view logs, make down to stop everything
 make up PROFILES=obs       # additionally start Prometheus (:9090) + Grafana (:3000)
+make up PROFILES=metering  # additionally start Kafka + the metering consumer; the gateway then records usage
 make smoke                 # smoke test: create a tenant and key via the Admin API, then verify auth, streaming, fault injection, etc.
+make metering-e2e          # disruptive: pauses Kafka, sends SIGTERM to the gateway, checks every request is counted once
 
 # make down keeps the volumes: tenants and keys (Postgres), quota usage, upstream key cooldowns and dedupe state
 # (main Redis, AOF), and Prometheus data all survive the next make up. The response cache (redis-cache) is not persisted.
-make reset                 # start from a clean state: delete the Postgres, Redis and Prometheus volumes,
-                           # keep the downloaded embedding model
+make reset                 # start from a clean state: delete the Postgres, Redis, Prometheus, Kafka and
+                           # metering spool volumes, keep the downloaded embedding model
 make reset-all             # delete every volume, including the embedding model cache (about 470 MB is
                            # downloaded again on the next start)
 
@@ -48,7 +50,12 @@ curl -s localhost:8080/v1/chat/completions -H "Authorization: Bearer sk-gw-..." 
   -d '{"model":"mock-chat","messages":[{"role":"user","content":"hi"}]}'
 ```
 
-Admin API: `/admin/tenants`, `/admin/keys`, `/admin/keys/{id}/quota`, `/admin/usage`, `/admin/audit`; see DESIGN.md §10.5.
+Admin API: `/admin/tenants`, `/admin/keys`, `/admin/keys/{id}/quota`, `/admin/usage`, `/admin/usage/upstream`, `/admin/audit`; see DESIGN.md §10.5.
+
+Usage metering (DESIGN.md §17): every request that reaches the cache or routing produces one usage event, published to Kafka without blocking the request; `cmd/metering` adds them to `usage_daily` (per key, model and price snapshot) and `upstream_usage_daily` (every upstream attempt per upstream key, to reconcile against upstream bills).
+- Exactly-once counting: events carry a gateway-generated `event_id` (not the client's `X-Request-ID`, which can repeat); the consumer deduplicates and adds up a whole batch in one PostgreSQL transaction and commits Kafka offsets only after it.
+- Kafka unavailable: events go to a disk spool on a volume (1 GiB per instance) and are replayed when Kafka is back; a watchdog also spools events when a broker hangs instead of refusing connections. On shutdown, queued events are sent within the shutdown timeout, the rest spooled.
+- Verified against real Kafka and PostgreSQL: a hung broker during publishing, a consumer killed between its transaction and its offset commit, SIGTERM with events still in memory — each request counted exactly once.
 Disabling a key takes effect in under a second; if the Pub/Sub message is lost, the worst case is 30s (L1 TTL), and if the Redis delete fails, the worst case is 5min (L2 TTL); see §10.3.
 
 Rate limiting (DESIGN.md §11): each key's RPM, TPM and daily/monthly token quotas are checked atomically in a single Redis Lua script; rejected requests consume no allowance.
@@ -96,6 +103,7 @@ Using a real upstream: `export DEEPSEEK_API_KEY=...` before starting, and use th
 | `tools/dashgen` | Generates the Grafana dashboard JSON and checks panel expressions and data |
 | `deploy/prometheus/rules`, `tests` | SLO recording rules and alerts, promtool rule tests |
 | `tools/tokencheck` | Compares tiktoken estimates with the upstream's actual prompt_tokens (requires a real API key) |
+| `internal/metering`, `cmd/metering` | Usage events: publisher with disk spool (gateway side), batch consumer into the PostgreSQL ledger |
 | `internal/cache` | Response cache: exact cache, singleflight, semantic cache (RediSearch HNSW, TEI embeddings, language whitelist, embedding in-flight cap) |
 | `tools/semeval` | Semantic cache threshold evaluation: dataset fetch and generation, pairwise and retrieval evaluation, language-detector check |
 | `tools/cachereplay` | Embedding latency under load, abandoned-request and in-flight cap experiments |
