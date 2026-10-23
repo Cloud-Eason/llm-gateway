@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Cloud-Eason/llm-gateway/internal/mockllm"
 )
@@ -46,6 +47,20 @@ func TestStreamFormat(t *testing.T) {
 	}
 	if !strings.Contains(s, `"usage":{"prompt_tokens"`) {
 		t.Errorf("include_usage requested but no usage chunk:\n%s", s)
+	}
+}
+
+// Timer overshoot must not accumulate over the chunks of a long stream.
+func TestStreamPacingDoesNotDrift(t *testing.T) {
+	_, ts := newServer(t, mockllm.Config{TTFT: mockllm.Duration(10 * time.Millisecond), ChunkInterval: mockllm.Duration(2 * time.Millisecond), CompletionTokens: 200})
+	start := time.Now()
+	resp := post(t, ts.URL, `{"model":"mock-1","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if _, err := io.ReadAll(resp.Body); err != nil {
+		t.Fatal(err)
+	}
+	want := 10*time.Millisecond + 199*2*time.Millisecond
+	if got := time.Since(start); got < want || got > want+30*time.Millisecond {
+		t.Fatalf("stream took %v, want %v plus at most 30ms", got, want)
 	}
 }
 

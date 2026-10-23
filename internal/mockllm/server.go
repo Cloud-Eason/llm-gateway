@@ -246,7 +246,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, cfg *Config, req
 	}
 	abort := func() { s.canceled.Add(1) }
 
-	if !sleep(ctx, time.Duration(cfg.TTFT)) {
+	// Chunks are paced against absolute deadlines from the start, so timer overshoot does not accumulate over a long
+	// stream: the total stays TTFT + (tokens-1) x interval plus one overshoot, a constant reference for load tests.
+	start := time.Now()
+	if !sleep(ctx, time.Until(start.Add(time.Duration(cfg.TTFT)))) {
 		abort()
 		return
 	}
@@ -255,7 +258,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, cfg *Config, req
 		return
 	}
 	for i := 0; i < usage.CompletionTokens; i++ {
-		if i > 0 && !sleep(ctx, time.Duration(cfg.ChunkInterval)) {
+		if i > 0 && !sleep(ctx, time.Until(start.Add(time.Duration(cfg.TTFT)+time.Duration(i)*time.Duration(cfg.ChunkInterval)))) {
 			abort()
 			return
 		}
