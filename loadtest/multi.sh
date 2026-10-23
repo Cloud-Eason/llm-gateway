@@ -3,7 +3,7 @@
 # ratelimit.instances 3. Part rpm: one key with RPM 600 driven at 100 requests/s for 3 minutes. Part tpm: one key with a
 # TPM limit and token-heavy requests (PROMPT_WORDS words, max_tokens MAX_TOKENS) at the same rate. No warm-up: the
 # bound counts from the first request. Writes per_instance.json (requests by instance and status) next to run.sh's
-# files. Brings the multi-instance stack up first and the single-instance stack back at the end.
+# files. Brings the multi-instance stack up first and the single-instance stack back at the end, restarting Prometheus.
 #
 # Usage: PART=rpm|tpm loadtest/multi.sh   (ADMIN_TOKEN required; RUNS default 3, FIRST_RUN 1; KEEP_STACK=1 skips the
 #   restore, for running both parts back to back)
@@ -24,6 +24,9 @@ restore() {
   "${COMPOSE[@]}" --profile multi stop gateway-2 gateway-3 nginx >/dev/null
   "${COMPOSE[@]}" --profile multi rm -f gateway-2 gateway-3 nginx >/dev/null
   RATELIMIT_INSTANCES=1 "${COMPOSE[@]}" up -d --wait gateway >/dev/null
+  # Prometheus keeps a DNS-discovered target after its name stops resolving: without a restart the removed instances
+  # stay as down targets and raise GatewayDown (DESIGN.md §12 item 17).
+  "${COMPOSE[@]}" restart prometheus >/dev/null
 }
 trap restore EXIT
 
