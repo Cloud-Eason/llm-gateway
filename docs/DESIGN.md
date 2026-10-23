@@ -614,8 +614,9 @@ Environment variable overrides: `GW_SERVER__ADDR=:9090` (a double underscore den
 | 4 | KeyPool + circuit breaker + retry + fallback + fault injection | mockllm fault injection is **adjustable at runtime** via an admin endpoint (switch faults mid-load-test) |
 | 5 | Dashboards + alert rules | Mostly Grafana JSON |
 | 6 | Exact cache + singleflight + semantic cache + threshold evaluation | Depends on the embedding choice (TBD) |
-| 7 | Kafka metering + RabbitMQ batch processing | The largest Phase; may be split into 7a/7b |
+| 7a | Kafka usage metering (§17) | Split from Phase 7 and done **before Phase 8**: publishing a usage event is part of every request's finalization, so it adds to request overhead; it must be in place before the load tests, or their numbers would not represent the final system and would have to be measured again |
 | 8 | k6, multi-instance, report, README; cache hit-rate replay (§16.11, moved from Phase 6) | OTel/Jaeger optional, left for last. Multi-instance runs divide the embedding `max_in_flight` among the gateway instances (§16.11) |
+| 7b | RabbitMQ batch processing (§5.6) | After Phase 8, if time allows. It is a separate API path (`/v1/gateway/batches`) that the online request path does not depend on, so adding it later does not invalidate the load-test numbers |
 
 **About numbers**: every metric comes only from reproducible script runs under `loadtest/`, and the report records hardware, container CPU limits, mock latency configuration, k6 parameters and the git commit. Metrics that have not been measured are not reported.
 
@@ -1615,7 +1616,7 @@ Findings:
 - **Pooled English**: bge-small-en hits a little more, but the intervals touch, so the difference is not established; its test bad-hit rate (1.03%) lands just over the 1% target that its tune split met — the usual tune/test variation, at the edge of the limit.
 - **PAWS**: bge-small-en separates word-order and role swaps much better (8.2% false hits at 0.999 vs 24.8%), though still no threshold meets 1%.
 - Contamination caveat as above: BGE's training data includes Quora duplicate pairs too.
-- **Implication for the default model** (not changed here): with the language whitelist at `[en]`, the multilingual model's only advantage — Chinese — is not used by the semantic cache. bge-small-en is smaller (33M parameters, 133 MB vs 118M, 471 MB) and at least as good on every English set. Switching would mean: `EMBEDDING_MODEL=BAAI/bge-small-en-v1.5`, `prefix: ""`, `semantic_threshold: 0.988`, updating `cache.EvaluatedModel`/`EvaluatedPrefix`, and re-running the latency and cap measurements (§16.11) on it. A Chinese deployment would need its own model and evaluation either way (§5.5.1).
+- **Decision: the default stays multilingual-e5-small; bge-small-en-v1.5 is recorded as a candidate, not adopted.** bge-small-en is stronger on the self-built set and on PAWS, and with the language whitelist at `[en]` the multilingual model's Chinese support is not used by the semantic cache, while bge-small-en is smaller (33M parameters, 133 MB vs 118M, 471 MB). But the threshold chosen on its tune split (0.988) gives 1.03% bad hits on the test split, over the 1% limit. Moving the threshold to make the test split pass would be tuning on the test set, so the evaluation does not support switching. A future switch needs a fresh, untouched test split (or more data) on which the tune-split threshold meets the limit; then: `EMBEDDING_MODEL=BAAI/bge-small-en-v1.5`, `prefix: ""`, its own `semantic_threshold`, `cache.EvaluatedModel`/`EvaluatedPrefix`, and re-running the latency and cap measurements (§16.11). A Chinese deployment needs its own model and evaluation either way (§5.5.1).
 
 ### 16.11 Hit rate on a replay dataset
 
