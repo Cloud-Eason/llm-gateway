@@ -91,8 +91,9 @@ func TestUsageEventPerOutcome(t *testing.T) {
 		}}
 	}
 	type attempt struct {
-		outcome string
-		prompt  int
+		outcome    string
+		prompt     int
+		completion int
 	}
 	cases := []struct {
 		name     string
@@ -104,17 +105,17 @@ func TestUsageEventPerOutcome(t *testing.T) {
 		attempts []attempt
 	}{
 		{"success", sequence(), unary, 200, true,
-			metering.Usage{Prompt: 5, CachedPrompt: 3, Completion: 2, Source: metering.UsageReported}, []attempt{{"ok", 5}}},
+			metering.Usage{Prompt: 5, CachedPrompt: 3, Completion: 2, Source: metering.UsageReported}, []attempt{{"ok", 5, 2}}},
 		{"retry then success: the failed attempt may still have been billed", sequence(upstreamErr(502)), unary, 200, true,
-			metering.Usage{Prompt: 5, CachedPrompt: 3, Completion: 2, Source: metering.UsageReported}, []attempt{{"502", prompt}, {"ok", 5}}},
+			metering.Usage{Prompt: 5, CachedPrompt: 3, Completion: 2, Source: metering.UsageReported}, []attempt{{"502", prompt, 0}, {"ok", 5, 2}}},
 		{"every attempt fails: the user is not charged, the upstream ledger keeps the estimates", sequence(upstreamErr(500), upstreamErr(500)), unary, 502, false,
-			metering.Usage{Source: metering.UsageNone}, []attempt{{"500", prompt}, {"500", prompt}}},
+			metering.Usage{Source: metering.UsageNone}, []attempt{{"500", prompt, 0}, {"500", prompt, 0}}},
 		{"upstream 4xx: rejected before processing, nothing billed", sequence(upstreamErr(400)), unary, 400, false,
-			metering.Usage{Source: metering.UsageNone}, []attempt{{"400", 0}}},
-		{"mid-stream failure: prompt estimate plus chunks", streamFake(
+			metering.Usage{Source: metering.UsageNone}, []attempt{{"400", 0, 0}}},
+		{"mid-stream failure: prompt estimate plus forwarded chunks, recorded as partial", streamFake(
 			providertest.Step{Chunk: providertest.ContentChunk("a")}, providertest.Step{Chunk: providertest.ContentChunk("b")},
 			providertest.Step{Err: &provider.UpstreamError{Kind: provider.KindConnection}}), stream, 200, true,
-			metering.Usage{Prompt: prompt, Completion: 2, Source: metering.UsageEstimated}, []attempt{{"ok", prompt}}},
+			metering.Usage{Prompt: prompt, Completion: 2, Source: metering.UsageEstimated}, []attempt{{"partial", prompt, 2}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,7 +156,7 @@ func TestUsageEventPerOutcome(t *testing.T) {
 			}
 			for i, a := range tc.attempts {
 				got := e.Attempts[i]
-				if got.Outcome != a.outcome || got.Usage.Prompt != a.prompt || got.KeyID != "k0" || got.UpstreamModel != "up-model" ||
+				if got.Outcome != a.outcome || got.Usage.Prompt != a.prompt || got.Usage.Completion != a.completion || got.KeyID != "k0" || got.UpstreamModel != "up-model" ||
 					math.Abs(got.EstCostUSD-metering.Cost(got.Usage, got.Price)) > 1e-15 {
 					t.Fatalf("attempt %d: %+v, want %+v", i, got, a)
 				}

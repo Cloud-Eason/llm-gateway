@@ -46,13 +46,19 @@ func (h *ChatHandler) meterRequest(r *http.Request, p *auth.Principal, alias str
 			continue
 		}
 		last = a
-		u := failedAttemptUsage(a.Outcome, promptEst)
+		outcome, u := a.Outcome, failedAttemptUsage(a.Outcome, promptEst)
 		if a.Outcome == router.OutcomeOK {
+			// The attempt that served the request carries its usage. A stream cut off after its first chunk (upstream
+			// failure, idle timeout, client gone) is recorded as partial: the prompt estimate plus the forwarded
+			// chunks, the same estimate as user-side settlement (§11.4).
 			u = e.Usage
+			if res.stage == router.StagePartial {
+				outcome = outcomePartial
+			}
 		}
 		price := priceOf(a.Price)
 		e.Attempts = append(e.Attempts, metering.Attempt{Provider: a.Provider, UpstreamModel: a.Model, KeyID: a.KeyID,
-			Outcome: a.Outcome, Usage: u, Price: price, EstCostUSD: metering.Cost(u, price)})
+			Outcome: outcome, Usage: u, Price: price, EstCostUSD: metering.Cost(u, price)})
 	}
 	if rep.Served == nil && last != nil {
 		e.Price = priceOf(last.Price) // a failed request's estimated usage is priced at the target that was tried last
@@ -91,6 +97,9 @@ func (h *ChatHandler) publish(alias string, p *auth.Principal, e metering.Event)
 	}
 	h.opts.Metering.Publish(e)
 }
+
+// outcomePartial marks, in the upstream ledger, the attempt of a stream that ended before completion.
+const outcomePartial = "partial"
 
 // eventUsage is the usage billed to the user, by the same rules as user-side settlement (actualUsage, §11.4), so the
 // ledger and the quota charge agree: the upstream's usage when it came back, otherwise an estimate by how far the request got.
