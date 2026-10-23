@@ -1,4 +1,4 @@
-# LLM Gateway Design Document (v0.10 draft: §18 Phase 8 added, pending confirmation; v0.9 confirmed)
+# LLM Gateway Design Document (v0.10, confirmed: §18 Phase 8 added)
 
 > This document is the design baseline written before any code: overall architecture, core interfaces, data model, and key design trade-offs.
 > Once confirmed, each Phase is implemented against it; any deviation found during implementation is recorded back here.
@@ -1820,7 +1820,7 @@ A crash or failure anywhere before step 6's offset commit means the batch is del
 
 Migration `00003_metering.sql`; `internal/metering` (event, publisher with queue and spool, consumer); event emission in the gateway's finalization; `cmd/metering`; compose profile and Prometheus scrape target; alert rules and rule tests; `/admin/usage/upstream`; dashboard check update; tests above. Several commits; after the outage and restart tests pass and the results are written into the docs, tag `phase-7a`.
 
-## 18. Phase 8 detailed design: load tests and report (v0.10 draft, pending confirmation)
+## 18. Phase 8 detailed design: load tests and report (v0.10, confirmed)
 
 Goal: measure what the gateway itself costs and how it behaves under load, on one development machine, with numbers that can be reproduced and defended. Not a goal: the largest absolute QPS this machine can push (§18.2). Everything runs against the final system: metering on (§17), cache on where the scenario uses it. The hit-rate replay moved here from Phase 6 (§16.11).
 
@@ -1843,12 +1843,17 @@ Goal: measure what the gateway itself costs and how it behaves under load, on on
 | Cache replay | k6 | gateway-1 (core 1); TEI (core 2) | TEI (shared), gateway-2, dependencies |
 
   Core 3 is shared on purpose: the gateway's own work includes waiting on Redis and Kafka, which run there. Per-container CPU is sampled every second (`docker stats`); a run in which core 3's containers together exceed 80% of a core is flagged in the report, because the dependencies, not the gateway, may then be the bottleneck.
+- **Core 3 is expected to be the bottleneck often.** One core serves the mocks, both Redis instances, PostgreSQL, Kafka, the metering consumer and Prometheus, so the saturation point found here is very likely theirs. The report says so plainly: **the measured limits are limits of this whole machine, not of the gateway**, and the gateway's own cost is read from its overhead (§18.3), not from where the curve bends.
+- **Pinning inside WSL2 does not isolate the host**: `cpuset` binds containers to the VM's vCPUs, but those vCPUs are scheduled by Windows alongside every Windows process. Background activity on the host can still slow a run; repeats (§18.5) and the requirement that the machine is idle (§18.5) limit this but cannot exclude it, and the report states it.
 
 ### 18.3 Gateway overhead, measured two ways
 
 - **External**: k6 latency through the gateway minus k6 latency direct to the mock, at the same rate and mock configuration (P50, P95, P99, P99.9).
 - **Internal**: `gateway_processing_seconds` (Phase 5: total time minus upstream time minus resilience waits) over the same window.
-- The two should agree within noise. They are not identical by construction — the external difference also contains the extra HTTP hop, the gateway's upstream connection handling and Go's scheduling of the response — so a gap is reported, and a large gap is investigated before any number is used.
+- **What each one means.** Percentiles do not subtract: the P99 through the gateway minus the P99 direct to the mock is the gateway's effect on the overall P99, **not the P99 of the gateway's overhead** — the slowest gateway requests need not coincide with the slowest mock responses, and the two runs are separate samples. So:
+  - **the gateway's overhead percentiles come from the internal histogram** `gateway_processing_seconds` (per-request time spent in the gateway itself), taken over the measured window as `histogram_quantile` of the bucket increases. Its resolution is the bucket layout (0.1 ms up to 5 ms, then 7.5, 10, 20, 50 ms, §15): each percentile is reported with the bucket it falls in, not with false precision;
+  - **the external difference is reported as the overall impact** on the latency a client sees (P50, P95, P99, P99.9 through the gateway vs direct);
+  - the two are **cross-checked only for order of magnitude**: the external difference also contains the extra HTTP hop, the gateway's upstream connection handling and the scheduling of the response, so they are not expected to match. A difference of an order of magnitude is investigated before any number is used. The report states this distinction next to the numbers.
 
 ### 18.4 The mock must not be the bottleneck
 
@@ -1858,6 +1863,7 @@ Before any gateway measurement, k6 drives the mock upstream directly at increasi
 
 - **Monotonic clocks**: durations come from k6's timers (Go monotonic clock) and the gateway's histograms, never from subtracting log or container timestamps — the WSL2 wall clock jumped 3.2 s during a 45 s window in Phase 7a (§12 item 9). Prometheus query windows are wall-clock, so they are padded and the warm-up is cut off with margin.
 - **Warm-up**: 30 s at the target rate before each measured window (connection pools, auth caches, JIT-free but cache-warm), excluded via k6 tags.
+- **Idle machine, confirmed by the author**: before each group of latency measurements (the mock calibration and every scenario), the author is notified and the group starts only after the author confirms the computer is otherwise idle. Short low-rate runs that only check that scripts and wiring work are not measurements and produce no report numbers.
 - **Repeats**: each configuration runs **at least 3 times**; the report shows the **median** and the **range (min–max)** of each statistic over the runs. With 3 runs this is a spread, not a confidence interval, and is labelled as such.
 - **Manifest per run** (JSON, next to the raw results): git commit and dirty flag, Go, k6, Docker and image versions, CPU model, `nproc`, cpuset and memory limit of each container, gateway config overrides, mock config, k6 options, scenario, run index, start and end times.
 - **Health checks in every run**: no dropped iterations; `gateway_metering_stalls_total` stays 0 and no metering event is dropped (the stall watchdog must not fire on a busy but healthy Kafka, §17.3); after the run the metering consumer's lag returns to 0 and **`usage_daily` holds exactly as many requests as k6 completed for the run's tenant** — a metering-exactness check under load in every scenario.
@@ -1887,7 +1893,9 @@ Docker gets 7.76 GiB; the budget leaves at least 1 GiB for the VM, dockerd and p
 
 ### 18.7 Scenarios
 
-Mock configuration unless stated: non-streaming fixed latency 50 ms, no jitter; streaming TTFT 200 ms, 20 ms between chunks, 50 tokens. Measured windows are 120 s after the warm-up.
+Mock configuration unless stated: non-streaming **fixed latency 50 ms with no jitter** (overhead measurements need a constant reference, so that any spread in the external numbers comes from the gateway or the machine, not from the mock); streaming TTFT 200 ms, 20 ms between chunks, 50 tokens.
+
+**Sample sizes**: every percentile in the report carries its sample count *n*. A measured window must hold **n ≥ 100,000 requests, so that at least 1,000 samples lie above the P99** (and 100 above the P99.9); its length is therefore max(120 s, 100,000 / rate) — e.g. 500 s at 200 requests/s, 120 s from about 830 requests/s. The internal histogram's count over the window is reported the same way. Windows that end up below that are reported with their *n* and marked as such.
 
 1. **Baseline** (single instance): non-streaming and streaming, cache off (no `temperature: 0`), metering on. A `ramping-arrival-rate` search finds the knee (the rate where through-gateway P99 starts to rise); measured runs at 25%, 50% and 75% of it, each through the gateway and direct to the mock. Reports overhead (§18.3), throughput, CPU and memory per container.
 2. **Streaming under concurrency**: long streams (500 tokens at 20 ms, about 10 s each) at arrival rates that hold about 250, 500 and 1,000 streams open (Little's law: rate = streams / duration). Reports gateway RSS, `go_memstats_heap_inuse_bytes`, `go_goroutines` and open file descriptors during the plateau, and whether each returns to its pre-run baseline within 60 s after the last stream closes (goroutines and descriptors back to baseline ±5%; heap in use back within 10%; RSS may stay higher because the Go runtime returns memory to the OS lazily, so it is reported but not judged). TTFT comes from the gateway's TTFT histogram: k6's HTTP client reads a streamed response only when it completes, so it measures the whole stream.
