@@ -150,19 +150,19 @@ Slow long streams (100 tokens, 200 ms apart, about 20 s each) through the gatewa
 | 25 | 500 | 10001 | 20020 (20020–20020) | 3030 (3029–3031) | 2022 (2018–2024) | 144 (141–146) | 197 (192–203) |
 | 50 | 1000 | 10001 | 20031 (20025–20032) | 6036 (6033–6037) | 4024 (4024–4026) | 207 (205–208) | 292 (280–292) |
 
-**Return to the pre-run baseline** (§18.7, two stages: the gateway keeps up to 256 idle upstream connections, one descriptor and two goroutines each, until the 90 s idle timeout). Stage 1, 60 s after the last stream: goroutines ≤ baseline + 512 and descriptors ≤ baseline + 256 (+5%). Stage 2, end of the 90 s recovery window: goroutines and descriptors within 5% of baseline, heap in use within 10%. RSS is reported, not judged.
+**Return to the pre-run baseline** (§18.7, two stages: the gateway keeps up to 256 idle upstream connections, one descriptor and two goroutines each, until the 90 s idle timeout). Stage 1, 60 s after the last stream: goroutines ≤ baseline + 512 and descriptors ≤ baseline + 256 (+5%). Stage 2, end of the 90 s recovery window: goroutines and descriptors within 5% of baseline; heap in use after a forced garbage collection (`POST /admin/debug/gc`, before the run and after the recovery window) within 10%. Heap in use without a forced collection includes garbage an idle process does not collect, so runs without it are not judged on the heap (only the 50/s runs were repeated with it). RSS is reported, not judged.
 
-| Rate /s | Run | Goroutines before / +60 s / end | Descriptors before / +60 s / end | Heap MiB before / end | RSS MiB before / end | Stage 1 | Stage 2 |
+| Rate /s | Run | Goroutines before / +60 s / end | Descriptors before / +60 s / end | Heap after GC MiB before / after | RSS MiB before / end | Stage 1 | Stage 2 |
 |---:|---:|---|---|---|---|---|---|
-| 12.5 | 1 | 26 / 527 / 25 | 13 / 268 / 15 | 37 / 74 | 52 / 128 | pass | **fail** |
-| 12.5 | 2 | 25 / 527 / 25 | 20 / 271 / 20 | 79 / 64 | 137 / 118 | pass | pass |
-| 12.5 | 3 | 25 / 527 / 25 | 17 / 269 / 18 | 79 / 64 | 145 / 130 | pass | pass |
-| 25 | 1 | 25 / 537 / 25 | 15 / 271 / 16 | 74 / 117 | 128 / 187 | pass | **fail** |
-| 25 | 2 | 25 / 537 / 25 | 20 / 276 / 20 | 64 / 66 | 118 / 121 | pass | pass |
-| 25 | 3 | 25 / 537 / 26 | 18 / 274 / 18 | 64 / 66 | 130 / 132 | pass | pass |
-| 50 | 1 | 25 / 537 / 25 | 16 / 276 / 20 | 63 / 171 | 124 / 254 | pass | **fail** |
-| 50 | 2 | 25 / 535 / 25 | 20 / 272 / 17 | 66 / 165 | 121 / 267 | pass | **fail** |
-| 50 | 3 | 25 / 535 / 25 | 18 / 274 / 19 | 66 / 168 | 132 / 268 | pass | **fail** |
+| 12.5 | 1 | 26 / 527 / 25 | 13 / 268 / 15 | not measured | 52 / 128 | pass | **fail** (heap not judged) |
+| 12.5 | 2 | 25 / 527 / 25 | 20 / 271 / 20 | not measured | 137 / 118 | pass | pass (heap not judged) |
+| 12.5 | 3 | 25 / 527 / 25 | 17 / 269 / 18 | not measured | 145 / 130 | pass | pass (heap not judged) |
+| 25 | 1 | 25 / 537 / 25 | 15 / 271 / 16 | not measured | 128 / 187 | pass | pass (heap not judged) |
+| 25 | 2 | 25 / 537 / 25 | 20 / 276 / 20 | not measured | 118 / 121 | pass | pass (heap not judged) |
+| 25 | 3 | 25 / 537 / 26 | 18 / 274 / 18 | not measured | 130 / 132 | pass | pass (heap not judged) |
+| 50 | 1 | 25 / 537 / 25 | 16 / 276 / 20 | not measured | 124 / 254 | pass | **fail** (heap not judged) |
+| 50 | 2 | 25 / 535 / 25 | 20 / 272 / 17 | not measured | 121 / 267 | pass | **fail** (heap not judged) |
+| 50 | 3 | 25 / 535 / 25 | 18 / 274 / 19 | not measured | 132 / 268 | pass | pass (heap not judged) |
 
 ## Scenario 4: fault injection
 

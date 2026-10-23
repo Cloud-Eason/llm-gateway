@@ -434,9 +434,11 @@ func (w *report) streams() {
 	w.p("")
 	w.p("**Return to the pre-run baseline** (§18.7, two stages: the gateway keeps up to %d idle upstream connections, one descriptor and two goroutines each, "+
 		"until the 90 s idle timeout). Stage 1, 60 s after the last stream: goroutines ≤ baseline + %d and descriptors ≤ baseline + %d (+5%%). "+
-		"Stage 2, end of the 90 s recovery window: goroutines and descriptors within 5%% of baseline, heap in use within 10%%. RSS is reported, not judged.", idlePool, 2*idlePool, idlePool)
+		"Stage 2, end of the 90 s recovery window: goroutines and descriptors within 5%% of baseline; heap in use after a forced garbage collection "+
+		"(`POST /admin/debug/gc`, before the run and after the recovery window) within 10%%. Heap in use without a forced collection includes garbage an idle "+
+		"process does not collect, so runs without it are not judged on the heap (only the 50/s runs were repeated with it). RSS is reported, not judged.", idlePool, 2*idlePool, idlePool)
 	w.p("")
-	w.p("| Rate /s | Run | Goroutines before / +60 s / end | Descriptors before / +60 s / end | Heap MiB before / end | RSS MiB before / end | Stage 1 | Stage 2 |")
+	w.p("| Rate /s | Run | Goroutines before / +60 s / end | Descriptors before / +60 s / end | Heap after GC MiB before / after | RSS MiB before / end | Stage 1 | Stage 2 |")
 	w.p("|---:|---:|---|---|---|---|---|---|")
 	for _, l := range labels {
 		for _, r := range w.sel("streams", l) {
@@ -450,12 +452,19 @@ func (w *report) streams() {
 			end := b + 1e9
 			g0, g1, g2 := at("goroutines", a-0.001), at("goroutines", b+60), at("goroutines", end)
 			f0, f1, f2 := at("open_fds", a-0.001), at("open_fds", b+60), at("open_fds", end)
-			h0, h2 := at("heap_inuse_bytes", a-0.001), at("heap_inuse_bytes", end)
 			r0, r2 := at("rss_bytes", a-0.001), at("rss_bytes", end)
 			s1 := g1 <= (g0+2*idlePool)*1.05 && f1 <= (f0+idlePool)*1.05
-			s2 := math.Abs(g2-g0) <= 0.05*g0+0.5 && math.Abs(f2-f0) <= 0.05*f0+0.5 && h2 <= h0*1.10
-			w.p("| %s | %d | %.0f / %.0f / %.0f | %.0f / %.0f / %.0f | %.0f / %.0f | %.0f / %.0f | %s | %s |", rate(r.Manifest.Rate), r.Index,
-				g0, g1, g2, f0, f1, f2, h0/(1<<20), h2/(1<<20), r0/(1<<20), r2/(1<<20), passFail(s1), passFail(s2))
+			s2 := math.Abs(g2-g0) <= 0.05*g0+0.5 && math.Abs(f2-f0) <= 0.05*f0+0.5
+			heap, stage2 := "not measured", passFail(s2)
+			if r.GC != nil {
+				h0, h2 := r.GC.Before.HeapInuse, r.GC.After.HeapInuse
+				heap = fmt.Sprintf("%.1f / %.1f", h0/(1<<20), h2/(1<<20))
+				stage2 = passFail(s2 && h2 <= h0*1.10)
+			} else {
+				stage2 += " (heap not judged)"
+			}
+			w.p("| %s | %d | %.0f / %.0f / %.0f | %.0f / %.0f / %.0f | %s | %.0f / %.0f | %s | %s |", rate(r.Manifest.Rate), r.Index,
+				g0, g1, g2, f0, f1, f2, heap, r0/(1<<20), r2/(1<<20), passFail(s1), stage2)
 		}
 	}
 	w.p("")

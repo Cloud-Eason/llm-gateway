@@ -27,6 +27,7 @@ type run struct {
 	Alerts               []promSeries
 	Ledger               *ledger
 	PerInstance          []promSample
+	GC                   *gcCheck
 	Stats                []statSample
 }
 
@@ -141,6 +142,16 @@ type phases struct {
 	Phases map[string]phaseStats `json:"phases"`
 }
 
+// gcCheck is the heap after a forced collection before the run and after its recovery window (loadtest/streams.sh).
+type gcCheck struct {
+	Before struct {
+		HeapInuse float64 `json:"heap_inuse_bytes"`
+	} `json:"before"`
+	After struct {
+		HeapInuse float64 `json:"heap_inuse_bytes"`
+	} `json:"after"`
+}
+
 type faultTimes struct {
 	Kind    string  `json:"kind"`
 	Applied float64 `json:"applied"`
@@ -237,7 +248,7 @@ func loadRun(dir string) (*run, error) {
 		dst  any
 	}{
 		{"metering.json", &r.Metering}, {"knee.json", &r.Knee}, {"phases.json", &r.Phases}, {"fault.json", &r.Fault},
-		{"alerts.json", &r.Alerts}, {"upstream_usage.json", &r.Ledger}, {"per_instance.json", &r.PerInstance},
+		{"alerts.json", &r.Alerts}, {"upstream_usage.json", &r.Ledger}, {"per_instance.json", &r.PerInstance}, {"gc.json", &r.GC},
 	}
 	for _, o := range optional {
 		if err := readJSON(filepath.Join(dir, o.name), o.dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
