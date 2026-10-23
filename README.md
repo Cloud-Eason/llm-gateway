@@ -96,6 +96,9 @@ Using a real upstream: `export DEEPSEEK_API_KEY=...` before starting, and use th
 | `tools/dashgen` | Generates the Grafana dashboard JSON and checks panel expressions and data |
 | `deploy/prometheus/rules`, `tests` | SLO recording rules and alerts, promtool rule tests |
 | `tools/tokencheck` | Compares tiktoken estimates with the upstream's actual prompt_tokens (requires a real API key) |
+| `internal/cache` | Response cache: exact cache, singleflight, semantic cache (RediSearch HNSW, TEI embeddings, language whitelist, embedding in-flight cap) |
+| `tools/semeval` | Semantic cache threshold evaluation: dataset fetch and generation, pairwise and retrieval evaluation, language-detector check |
+| `tools/cachereplay` | Embedding latency under load, abandoned-request and in-flight cap experiments |
 | `internal/testinfra` | testcontainers for integration tests (separate schema / Redis prefix per test) |
 | `migrations/` | goose SQL migrations, embedded into the binary |
 
@@ -128,5 +131,7 @@ multilingual-e5-small, test split, threshold chosen on the tune split; a 20k-ent
 - PAWS is excluded from the English threshold: e5-small cannot tell apart sentences that only swap roles or word order, a known limitation.
 - The self-built set was reviewed blind by an LLM, cross-checked by a second LLM session and confirmed by the author (96.6% agreement on 89 pairs in the last round); it is not a human-reviewed dataset.
 - QQP wrong hits are pessimistic: 37 of the 38 at the chosen thresholds hit a question with the same meaning that QQP did not label as a duplicate (reviewed by an LLM, not cross-checked; numbers not adjusted).
+- **bge-small-en-v1.5** (English-only alternative, threshold 0.988): pooled English correct hits 22.4% with 1.03% bad hits; self-built 52.2% correct hits (vs 44.7% for e5); PAWS false hits 8.2% at 0.999 (vs 24.8%). Thresholds differ per model and must be evaluated for each. Details: DESIGN.md §16.10.
+- **Embedding latency** (multilingual-e5-small on text-embeddings-inference, CPU only, 4 vCPUs): about 15ms per question; throughput saturates near 90 embeddings/s. P99 stays within the 150ms lookup budget up to about 50 lookups/s. The default cap of 8 embedding calls in flight per gateway instance kept timeouts at or under 0.6% up to 120 lookups/s (vs 97% timed out without a cap); lookups over the cap skip the semantic cache at once. Details: DESIGN.md §16.11, [`tools/cachereplay/results/`](tools/cachereplay/results/).
 
 ![Retrieval rates against the threshold](tools/semeval/results/intfloat_multilingual-e5-small_retrieval.svg)

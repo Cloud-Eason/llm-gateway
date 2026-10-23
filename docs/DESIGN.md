@@ -1591,6 +1591,25 @@ Findings:
 - **Self-built vs public**: the self-built set yields the most hits (44.7%) at almost no wrong hits — its paraphrases are close rewrites of short questions — while its false hits (1.7%) are higher than QQP's (0.7%): hard negatives that change one entity, number or unit are harder than QQP's "related but different" questions. QQP, which e5 saw in training (contamination caveat above), has a much lower hit rate (6.8%) at 20k, because many QQP paraphrases are loose ("What are ways I can make money online?" vs "What's the easiest way to make money online?").
 - **QQP wrong-hit audit**: every QQP wrong hit at the chosen thresholds (38 at 5k and 20k; fewer than the planned sample of 50, so all were audited) was judged against one question: is the entry that was hit the same question as the query? **37/38 were the same question** (30/31 distinct pairs), differing only in wording ("How can I upload my profile picture in Quora?" vs "How do I upload my profile picture on Quora?"); one asked for more ("Who is better … and why?"). Reviewed by an LLM (Claude) looking only at the query and the hit, not cross-checked; verdicts with text hashes in `tools/semeval/data/qqp_wrong_hit_audit.tsv`. This is reported as a bias note only — QQP's labels are incomplete, so its wrong-hit rate is pessimistic — and **no number above is adjusted**.
 
+**Comparison: bge-small-en-v1.5** (English only; no prefix, CLS pooling; same data, method and hardware; full report `tools/semeval/results/BAAI_bge-small-en-v1.5.md`). Thresholds are not comparable across models — each model has its own similarity scale — so each is chosen on its own tune split:
+
+| English, 20k index (test split) | multilingual-e5-small | bge-small-en-v1.5 |
+|---|---|---|
+| QQP + self-built pooled: threshold | 0.993 | 0.988 |
+| — correct hits | 19.6% [18.2, 21.0] | 22.4% [21.0, 23.9] |
+| — wrong hits / false hits | 0.9% / 0.9% | 1.2% / 0.9% |
+| — bad hits / all | 0.92% (73/7,972) | 1.03% (82/7,972) |
+| QQP: correct hits / bad hits | 6.8% / 0.9% | 7.3% / 1.1% |
+| Self-built: correct hits / false hits | 44.7% / 1.7% | 52.2% [49.2, 55.1] / 1.5% |
+| PAWS: false hits at 0.999 | 24.8% | 8.2% |
+| Pairwise, QQP + self-built: hit / false hit | 22.1% / 0.9% | 26.0% / 0.8% |
+
+- **Self-built**: bge-small-en hits significantly more (52.2% vs 44.7%; the intervals do not overlap) at a similar false-hit rate; entity negatives are its weakest category (pairwise 4/480 false hits vs 0/480 for e5).
+- **Pooled English**: bge-small-en hits a little more, but the intervals touch, so the difference is not established; its test bad-hit rate (1.03%) lands just over the 1% target that its tune split met — the usual tune/test variation, at the edge of the limit.
+- **PAWS**: bge-small-en separates word-order and role swaps much better (8.2% false hits at 0.999 vs 24.8%), though still no threshold meets 1%.
+- Contamination caveat as above: BGE's training data includes Quora duplicate pairs too.
+- **Implication for the default model** (not changed here): with the language whitelist at `[en]`, the multilingual model's only advantage — Chinese — is not used by the semantic cache. bge-small-en is smaller (33M parameters, 133 MB vs 118M, 471 MB) and at least as good on every English set. Switching would mean: `EMBEDDING_MODEL=BAAI/bge-small-en-v1.5`, `prefix: ""`, `semantic_threshold: 0.988`, updating `cache.EvaluatedModel`/`EvaluatedPrefix`, and re-running the latency and cap measurements (§16.11) on it. A Chinese deployment would need its own model and evaluation either way (§5.5.1).
+
 ### 16.11 Hit rate on a replay dataset
 
 - Hit rate depends entirely on the request distribution, so **no single number is reported**. The replay experiment (mock upstream, `tools/cachereplay`) states its assumptions explicitly:

@@ -95,6 +95,9 @@ dashboard 由 `tools/dashgen` 生成（`make dashboards`），`go run ./tools/da
 | `tools/dashgen` | 生成 Grafana dashboard JSON，并检查面板表达式与数据 |
 | `deploy/prometheus/rules`、`tests` | SLO 记录规则与告警、promtool 规则测试 |
 | `tools/tokencheck` | 对比 tiktoken 估算与上游真实 prompt_tokens（需要真实 API key） |
+| `internal/cache` | 响应缓存：精确缓存、singleflight、语义缓存（RediSearch HNSW、TEI 向量、语言白名单、embedding 并发上限） |
+| `tools/semeval` | 语义缓存阈值评测：数据集下载与生成、句对与检索评测、语言识别检查 |
+| `tools/cachereplay` | 负载下的 embedding 延迟、放弃请求与并发上限实验 |
 | `internal/testinfra` | 集成测试用的 testcontainers（每个测试独立 schema / Redis 前缀） |
 | `migrations/` | goose SQL 迁移，embed 进二进制 |
 
@@ -127,5 +130,7 @@ multilingual-e5-small，test 划分，阈值在 tune 划分上选定；索引为
 - 英文阈值不计入 PAWS：e5-small 分不开只交换了角色或语序的句子，这是已知局限。
 - 自建数据为 LLM 盲审，另一 LLM 会话交叉复核，作者确认（最后一轮 89 对一致率 96.6%），不是人工审核的数据集。
 - QQP 的错误命中偏悲观：所选阈值下的 38 条中有 37 条命中的是同义但 QQP 未标为重复的问题（LLM 审核，未交叉复核；数字未据此调整）。
+- **bge-small-en-v1.5**（仅英文的备选模型，阈值 0.988）：英文合并正确命中 22.4%，错误类命中 1.03%；自建集正确命中 52.2%（e5 为 44.7%）；PAWS 在 0.999 时误命中 8.2%（e5 为 24.8%）。阈值因模型而异，每个模型都要单独评测。详见 DESIGN.md §16.10。
+- **Embedding 延迟**（multilingual-e5-small，text-embeddings-inference 纯 CPU，4 vCPU）：单个问题约 15ms，吞吐上限约 90 次/秒；语义查找在 50 次/秒以内时 P99 不超过 150ms 预算。默认每个网关实例最多 8 个 embedding 调用同时在途：到 120 次/秒时超时率仍 ≤ 0.6%（不设上限时 97% 超时），超出上限的查找立即跳过语义缓存。详见 DESIGN.md §16.11 与 [`tools/cachereplay/results/`](tools/cachereplay/results/)。
 
 ![检索评测：各比率随阈值的变化](tools/semeval/results/intfloat_multilingual-e5-small_retrieval.svg)
