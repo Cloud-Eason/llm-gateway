@@ -65,6 +65,11 @@ type EmbeddingConfig struct {
 	// exact cache only (DESIGN.md §16.9). Default ["en"]: the only language for which the evaluation found a safe threshold
 	// (§16.10); a language that was not evaluated cannot be shown safe either.
 	SemanticLanguages *[]string `koanf:"semantic_languages"`
+	// MaxInFlight caps embedding calls in flight per gateway instance; a lookup over the cap skips the semantic cache at
+	// once instead of waiting out the timeout (DESIGN.md §16.11). Default 8: measured with tools/cachereplay, it keeps
+	// timeouts at or under 0.6% up to 120 lookups/s; 12 (from Little's law, 90/s × 150ms) let up to 12.7% time out.
+	// With several gateway instances sharing one embedding service, divide it among them. -1: no cap.
+	MaxInFlight int `koanf:"max_in_flight"`
 }
 
 // ModelCacheConfig is an alias's cache policy.
@@ -377,6 +382,7 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Cache.Redis.OpTimeout, 50*time.Millisecond)
 	setDefault(&c.Cache.Embedding.Timeout, 150*time.Millisecond)
 	setDefault(&c.Cache.Embedding.Dim, 384)
+	setDefault(&c.Cache.Embedding.MaxInFlight, 8)
 	if c.Cache.Embedding.SemanticLanguages == nil {
 		c.Cache.Embedding.SemanticLanguages = &[]string{"en"}
 	}

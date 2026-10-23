@@ -121,9 +121,13 @@ func (c *Cache) Get(ctx context.Context, l Lookup) (*Hit, []float32) {
 		c.m.CacheLookups.WithLabelValues(LayerSemantic, "skipped_language").Inc()
 		return nil, nil
 	}
-	vec := c.embed(ctx, l.Material.Query)
+	vec, result := c.embed(ctx, l.Material.Query)
 	if vec == nil {
-		c.m.CacheLookups.WithLabelValues(LayerSemantic, "skipped").Inc()
+		skipped := "skipped"
+		if result == "busy" {
+			skipped = "skipped_busy"
+		}
+		c.m.CacheLookups.WithLabelValues(LayerSemantic, skipped).Inc()
 		return nil, nil
 	}
 	key, sim, found, err := c.index.Search(ctx, vec, Filter{Tenant: l.Tenant, Alias: l.Alias, Ctx: l.Material.CtxHash, Version: current})
@@ -180,20 +184,23 @@ func (c *Cache) languageAllowed(query string) bool {
 }
 
 // embed computes the embedding under a short timeout; on timeout or error it returns nil (skip the semantic cache without affecting the request).
-func (c *Cache) embed(ctx context.Context, text string) []float32 {
+// result is ok, timeout, error, or busy (the embedder's in-flight cap was reached; not observed as a latency).
+func (c *Cache) embed(ctx context.Context, text string) ([]float32, string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), c.embedTO)
 	defer cancel()
 	start := time.Now()
 	vec, err := c.embedder.Embed(ctx, text)
 	result := "ok"
 	switch {
+	case errors.Is(err, ErrEmbedBusy):
+		return nil, "busy"
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 		result, vec = "timeout", nil
 	case err != nil:
 		result, vec = "error", nil
 	}
 	c.m.CacheEmbedding.WithLabelValues(result).Observe(time.Since(start).Seconds())
-	return vec
+	return vec, result
 }
 
 // ObserveVersion records the version of a successful response from the primary target (cacheable or not).
@@ -237,7 +244,7 @@ func (c *Cache) writer() {
 		}
 		vec := job.vec
 		if vec == nil { // no embedding computed at lookup time (e.g. refresh mode doesn't read the cache)
-			if vec = c.embed(ctx, l.Material.Query); vec == nil {
+			if vec, _ = c.embed(ctx, l.Material.Query); vec == nil {
 				c.m.CacheWriteDropped.WithLabelValues(LayerSemantic).Inc()
 				continue
 			}

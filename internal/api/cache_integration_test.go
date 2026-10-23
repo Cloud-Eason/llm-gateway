@@ -460,3 +460,34 @@ func TestSemanticCacheLanguages(t *testing.T) {
 		t.Fatalf("semantic documents = %d, want 1 (only the English query is indexed)", len(keys))
 	}
 }
+
+// Over the embedding in-flight cap, a lookup skips the semantic cache at once (DESIGN.md §16.11) and is counted as skipped_busy.
+func TestSemanticCacheSkipsWhenEmbeddingBusy(t *testing.T) {
+	emb := &fakeEmbedder{vecs: map[string][]float32{
+		"How far is Beijing from Shanghai?": {0, 0, 1, 0},
+		"How far is Shanghai from Beijing?": {0, 0, 0.99, 0.14},
+	}, delay: 80 * time.Millisecond}
+	var calls atomic.Int64
+	f := newCacheFixture(t, fixtureOpts{primary: countingUnary(&calls, func() *openai.ChatCompletionResponse { return upstreamResp("about 1200 km", "stop", "") }, 0),
+		embedder: cache.LimitEmbedder(emb, 1), semantic: cache.SemanticOn})
+	q := func(text string) string {
+		return `{"model":"test-model","temperature":0,"messages":[{"role":"user","content":"` + text + `"}]}`
+	}
+	first := make(chan struct{})
+	go func() {
+		defer close(first)
+		f.do(q("How far is Beijing from Shanghai?"))
+	}()
+	time.Sleep(20 * time.Millisecond) // the first lookup holds the only slot for 80ms
+	start := time.Now()
+	if rec := f.do(q("How far is Shanghai from Beijing?")); rec.Code != 200 || rec.Header().Get(cache.HeaderCache) != "MISS" {
+		t.Fatalf("second lookup: %d %s, want 200 MISS", rec.Code, rec.Header().Get(cache.HeaderCache))
+	}
+	if d := time.Since(start); d > 60*time.Millisecond {
+		t.Errorf("the busy lookup took %s: it must not wait for the embedding service", d)
+	}
+	<-first
+	if got := testutil.ToFloat64(f.m.CacheLookups.WithLabelValues("semantic", "skipped_busy")); got != 1 {
+		t.Fatalf("semantic skipped_busy = %v, want 1", got)
+	}
+}

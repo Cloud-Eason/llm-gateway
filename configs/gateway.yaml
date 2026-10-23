@@ -59,6 +59,7 @@ cache:
     timeout: 150ms             # skip the semantic cache on timeout
     dim: 384                   # intfloat/multilingual-e5-small (also bge-small-en-v1.5)
     prefix: "query: "          # E5 expects "query: "; use "" for bge-small-en-v1.5
+    max_in_flight: 8           # embedding calls in flight per instance; over it, skip the semantic cache at once (DESIGN.md §16.11); -1: no cap
     semantic_languages: [en]   # only these languages (en, zh) use the semantic cache, all others the exact cache only: evaluated languages only (DESIGN.md §16.10)
   write_queue: 1000
 

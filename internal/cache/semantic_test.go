@@ -3,10 +3,12 @@ package cache_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Cloud-Eason/llm-gateway/internal/cache"
 )
@@ -61,5 +63,49 @@ func TestTEIModelIDAndEvaluationWarning(t *testing.T) {
 	}
 	if w := cache.EvaluationWarning(cache.EvaluatedModel, cache.EvaluatedPrefix); w != "" {
 		t.Errorf("the evaluated model and prefix: unexpected warning %q", w)
+	}
+}
+
+type blockingEmbedder struct{ entered, release chan struct{} }
+
+func (b *blockingEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	b.entered <- struct{}{}
+	<-b.release
+	return []float32{1}, nil
+}
+
+func TestLimitEmbedderFailsFastOverTheCap(t *testing.T) {
+	b := &blockingEmbedder{entered: make(chan struct{}, 2), release: make(chan struct{})}
+	e := cache.LimitEmbedder(b, 2)
+	done := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { _, err := e.Embed(context.Background(), "q"); done <- err }()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-b.entered:
+		case <-time.After(time.Second):
+			t.Fatal("calls under the cap did not reach the embedder")
+		}
+	}
+	start := time.Now()
+	if _, err := e.Embed(context.Background(), "q"); !errors.Is(err, cache.ErrEmbedBusy) {
+		t.Fatalf("a call over the cap: %v, want ErrEmbedBusy", err)
+	}
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Errorf("a call over the cap took %s: it must fail at once", d)
+	}
+	close(b.release)
+	for i := 0; i < 2; i++ {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	b.entered = make(chan struct{}, 1)
+	if _, err := e.Embed(context.Background(), "q"); err != nil {
+		t.Fatalf("after the calls returned, the slots must be free: %v", err)
+	}
+	if cache.LimitEmbedder(b, 0) != cache.Embedder(b) {
+		t.Error("n <= 0 must not wrap the embedder")
 	}
 }

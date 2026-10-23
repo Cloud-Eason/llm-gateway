@@ -23,6 +23,34 @@ type Embedder interface {
 	Embed(ctx context.Context, text string) ([]float32, error)
 }
 
+// ErrEmbedBusy is returned by an embedder from LimitEmbedder when its limit of calls in flight is reached.
+var ErrEmbedBusy = errors.New("embedding service: too many calls in flight")
+
+// LimitEmbedder caps the embedding calls in flight at n (n <= 0: no cap). A call over the cap fails at once with
+// ErrEmbedBusy instead of queueing: a semantic lookup that would wait past its budget is skipped without the wait,
+// and the calls that are sent stay within budget (DESIGN.md §16.9, §16.11).
+func LimitEmbedder(e Embedder, n int) Embedder {
+	if n <= 0 {
+		return e
+	}
+	return &limitEmbedder{e: e, sem: make(chan struct{}, n)}
+}
+
+type limitEmbedder struct {
+	e   Embedder
+	sem chan struct{}
+}
+
+func (l *limitEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	select {
+	case l.sem <- struct{}{}:
+	default:
+		return nil, ErrEmbedBusy
+	}
+	defer func() { <-l.sem }()
+	return l.e.Embed(ctx, text)
+}
+
 // EvaluatedModel and EvaluatedPrefix are the embedding model and input prefix that the default semantic_threshold and
 // semantic_languages were evaluated with (DESIGN.md §16.10); with any other model they need a new evaluation.
 const (

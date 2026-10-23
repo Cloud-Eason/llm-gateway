@@ -298,13 +298,14 @@ func buildCache(cfg *config.Config, main *redis.Client, metrics *observability.M
 	}
 	if cc.Embedding.URL != "" {
 		tei := cache.NewTEI(cc.Embedding.URL, cc.Embedding.Prefix)
-		opts.Embedder, opts.EmbedTimeout = tei, cc.Embedding.Timeout
+		opts.Embedder, opts.EmbedTimeout = cache.LimitEmbedder(tei, cc.Embedding.MaxInFlight), cc.Embedding.Timeout
 		checkEmbeddingModel(log, tei)
 		opts.SemanticLanguages = append([]string{}, *cc.Embedding.SemanticLanguages...) // non-nil: [] allows no language
 		// Vector writes and queries need a longer timeout than ordinary operations: HNSW inserts are slower than GET/SET.
 		opts.Index = cache.NewIndex(rdb, cc.Redis.KeyPrefix, cc.Embedding.Dim, max(cc.Redis.OpTimeout, 200*time.Millisecond))
 		log.Info("semantic cache available", slog.String("embedding", cc.Embedding.URL), slog.Int("dim", cc.Embedding.Dim),
-			slog.Any("semantic_languages", opts.SemanticLanguages))
+			slog.Any("semantic_languages", opts.SemanticLanguages),
+			slog.Int("max_in_flight", cc.Embedding.MaxInFlight))
 	}
 	c := cache.New(opts)
 	return c, func() {
