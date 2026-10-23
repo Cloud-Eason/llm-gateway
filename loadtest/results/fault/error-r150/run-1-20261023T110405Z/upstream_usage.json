@@ -1,0 +1,270 @@
+{
+ "before": [
+  {
+   "data": [
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m0",
+     "outcome": "429",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 1,
+     "prompt_tokens": 0,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 0,
+     "est_cost_usd": "0.00000000"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m0",
+     "outcome": "500",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 130,
+     "prompt_tokens": 2320,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 0,
+     "est_cost_usd": "0.00232000"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m0",
+     "outcome": "ok",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 389260,
+     "prompt_tokens": 5368792,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 21910900,
+     "est_cost_usd": "49.19059200"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m0",
+     "outcome": "partial",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 1,
+     "prompt_tokens": 8,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 15,
+     "est_cost_usd": "0.00003800"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m1",
+     "outcome": "500",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 116,
+     "prompt_tokens": 2068,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 0,
+     "est_cost_usd": "0.00206800"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m1",
+     "outcome": "ok",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 389284,
+     "prompt_tokens": 5368972,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 21912000,
+     "est_cost_usd": "49.19297200"
+    }
+   ],
+   "from": "2026-09-24",
+   "to": "2026-10-23"
+  },
+  {
+   "data": [
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock-b",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "b0",
+     "outcome": "500",
+     "price_input_cache_hit": "0.00000000",
+     "price_input_cache_miss": "0.00000000",
+     "price_output": "0.00000000",
+     "attempts": 2,
+     "prompt_tokens": 16,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 0,
+     "est_cost_usd": "0.00000000"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock-b",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "b0",
+     "outcome": "ok",
+     "price_input_cache_hit": "0.00000000",
+     "price_input_cache_miss": "0.00000000",
+     "price_output": "0.00000000",
+     "attempts": 104,
+     "prompt_tokens": 1348,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 5200,
+     "est_cost_usd": "0.00000000"
+    }
+   ],
+   "from": "2026-09-24",
+   "to": "2026-10-23"
+  }
+ ],
+ "after": [
+  {
+   "data": [
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m0",
+     "outcome": "429",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 1,
+     "prompt_tokens": 0,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 0,
+     "est_cost_usd": "0.00000000"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m0",
+     "outcome": "500",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 573,
+     "prompt_tokens": 10622,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 0,
+     "est_cost_usd": "0.01062200"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m0",
+     "outcome": "ok",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 404682,
+     "prompt_tokens": 5581450,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 22682000,
+     "est_cost_usd": "50.94545000"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m0",
+     "outcome": "partial",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 1,
+     "prompt_tokens": 8,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 15,
+     "est_cost_usd": "0.00003800"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m1",
+     "outcome": "500",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 601,
+     "prompt_tokens": 11168,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 0,
+     "est_cost_usd": "0.01116800"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "m1",
+     "outcome": "ok",
+     "price_input_cache_hit": "0.10000000",
+     "price_input_cache_miss": "1.00000000",
+     "price_output": "2.00000000",
+     "attempts": 404652,
+     "prompt_tokens": 5580883,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 22680400,
+     "est_cost_usd": "50.94168300"
+    }
+   ],
+   "from": "2026-09-24",
+   "to": "2026-10-23"
+  },
+  {
+   "data": [
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock-b",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "b0",
+     "outcome": "500",
+     "price_input_cache_hit": "0.00000000",
+     "price_input_cache_miss": "0.00000000",
+     "price_output": "0.00000000",
+     "attempts": 2,
+     "prompt_tokens": 16,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 0,
+     "est_cost_usd": "0.00000000"
+    },
+    {
+     "day": "2026-10-23T00:00:00Z",
+     "provider": "mock-b",
+     "upstream_model": "mock-1",
+     "upstream_key_id": "b0",
+     "outcome": "ok",
+     "price_input_cache_hit": "0.00000000",
+     "price_input_cache_miss": "0.00000000",
+     "price_output": "0.00000000",
+     "attempts": 18816,
+     "prompt_tokens": 263316,
+     "cached_prompt_tokens": 0,
+     "completion_tokens": 940800,
+     "est_cost_usd": "0.00000000"
+    }
+   ],
+   "from": "2026-09-24",
+   "to": "2026-10-23"
+  }
+ ]
+}
