@@ -137,16 +137,27 @@ func (c *Consumer) EnsureTopic(ctx context.Context) error {
 	if err != nil && !errors.Is(err, kerr.TopicAlreadyExists) {
 		return fmt.Errorf("create topic %s: %w", c.o.Topic, err)
 	}
-	configs, err := c.admin.DescribeTopicConfigs(ctx, c.o.Topic)
-	if err != nil {
-		return err
-	}
-	rc, err := configs.On(c.o.Topic, nil)
-	if err != nil {
-		return err
-	}
-	if rc.Err != nil {
-		return rc.Err
+	// A topic created a moment ago may not be in the metadata yet: retry briefly.
+	var rc kadm.ResourceConfig
+	for attempt := 0; ; attempt++ {
+		configs, err := c.admin.DescribeTopicConfigs(ctx, c.o.Topic)
+		if err == nil {
+			rc, err = configs.On(c.o.Topic, nil)
+		}
+		if err == nil {
+			err = rc.Err
+		}
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, kerr.UnknownTopicOrPartition) || attempt == 20 {
+			return fmt.Errorf("describe topic %s: %w", c.o.Topic, err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 	retention := time.Duration(-1)
 	for _, cfg := range rc.Configs {

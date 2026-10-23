@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/twmb/franz-go/pkg/kgo"
@@ -48,8 +48,11 @@ type KafkaOptions struct {
 	SpoolMaxBytes int64         // default 1 GiB
 	SpoolMaxAge   time.Duration // spooled events older than this are not replayed (default 3 days, §17.6)
 	ReplayEvery   time.Duration // how often to try replaying the spool (default 5s)
-	Metrics       *observability.Metrics
-	Logger        *slog.Logger
+	// StallTimeout: when records are buffered but Kafka has acknowledged nothing for this long, they are moved to the
+	// spool (default 15s). See watchStall.
+	StallTimeout time.Duration
+	Metrics      *observability.Metrics
+	Logger       *slog.Logger
 	// ExtraOpts are appended to the client options (tests shorten timeouts).
 	ExtraOpts []kgo.Opt
 }
@@ -58,7 +61,8 @@ type KafkaOptions struct {
 // what Kafka cannot take to disk.
 type KafkaPublisher struct {
 	opts   KafkaOptions
-	client *kgo.Client
+	kopts  []kgo.Opt
+	client atomic.Pointer[kgo.Client] // replaced when Kafka stalls (watchStall)
 	spool  *Spool
 	m      *observability.Metrics
 	log    *slog.Logger
@@ -67,9 +71,13 @@ type KafkaPublisher struct {
 	closed bool
 	queue  chan []byte
 
+	lastAck  atomic.Int64   // unix nanos of the last acknowledgement (or of the last client replacement)
+	retiring sync.WaitGroup // stalled clients being closed; their records are still being spooled
+
 	loopDone   chan struct{}
 	stopReplay context.CancelFunc
 	replayDone chan struct{}
+	stallDone  chan struct{}
 }
 
 func NewKafkaPublisher(o KafkaOptions) (*KafkaPublisher, error) {
@@ -87,6 +95,9 @@ func NewKafkaPublisher(o KafkaOptions) (*KafkaPublisher, error) {
 	}
 	if o.ReplayEvery <= 0 {
 		o.ReplayEvery = 5 * time.Second
+	}
+	if o.StallTimeout <= 0 {
+		o.StallTimeout = 15 * time.Second
 	}
 	if o.Metrics == nil {
 		o.Metrics = observability.NewMetrics()
@@ -114,13 +125,16 @@ func NewKafkaPublisher(o KafkaOptions) (*KafkaPublisher, error) {
 		_ = spool.Close()
 		return nil, err
 	}
-	p := &KafkaPublisher{opts: o, client: client, spool: spool, m: o.Metrics, log: o.Logger,
-		queue: make(chan []byte, o.QueueSize), loopDone: make(chan struct{}), replayDone: make(chan struct{})}
+	p := &KafkaPublisher{opts: o, kopts: opts, spool: spool, m: o.Metrics, log: o.Logger,
+		queue: make(chan []byte, o.QueueSize), loopDone: make(chan struct{}), replayDone: make(chan struct{}), stallDone: make(chan struct{})}
+	p.client.Store(client)
+	p.lastAck.Store(time.Now().UnixNano())
 	p.m.MeteringSpoolBytes.Set(float64(spool.Bytes()))
 	var ctx context.Context
 	ctx, p.stopReplay = context.WithCancel(context.Background())
 	go p.loop()
 	go p.replayLoop(ctx)
+	go p.watchStall(ctx)
 	return p, nil
 }
 
@@ -155,7 +169,7 @@ func (p *KafkaPublisher) loop() {
 	defer close(p.loopDone)
 	for b := range p.queue {
 		p.m.MeteringQueue.Set(float64(len(p.queue)))
-		p.client.TryProduce(context.Background(), recordOf(b), p.onProduced)
+		p.client.Load().TryProduce(context.Background(), recordOf(b), p.onProduced)
 	}
 }
 
@@ -171,10 +185,48 @@ func recordOf(b []byte) *kgo.Record {
 // retries, or aborted on shutdown. A failed record goes to the spool.
 func (p *KafkaPublisher) onProduced(r *kgo.Record, err error) {
 	if err == nil {
+		p.lastAck.Store(time.Now().UnixNano())
 		p.m.MeteringEvents.WithLabelValues(resultSent).Inc()
 		return
 	}
 	p.toSpool(r.Value, err)
+}
+
+// watchStall moves buffered records to the spool when Kafka stops acknowledging without refusing connections (a hung
+// broker, a network partition). The idempotent producer never fails a record that is in flight without a response — it
+// cannot know whether the broker wrote it, so it keeps retrying with the same sequence number — and neither the delivery
+// timeout nor AbortBufferedRecords (which waits for a safe point) releases such records while the broker hangs. So the
+// stalled client is replaced by a new one (a new producer session) and closed, which fails every record it holds; their
+// callbacks write them to the spool. A record the broker did write is then sent twice and deduplicated by event_id (§17.3).
+func (p *KafkaPublisher) watchStall(ctx context.Context) {
+	defer close(p.stallDone)
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		cur := p.client.Load()
+		if cur.BufferedProduceRecords() == 0 || time.Since(time.Unix(0, p.lastAck.Load())) < p.opts.StallTimeout {
+			continue
+		}
+		next, err := kgo.NewClient(p.kopts...)
+		if err != nil {
+			p.log.Error("metering: cannot create a new Kafka client", slog.Any("err", err))
+			continue
+		}
+		p.log.Warn("metering: Kafka has not acknowledged events; moving the buffered ones to the spool",
+			slog.Duration("stalled_for", p.opts.StallTimeout), slog.Int64("buffered", cur.BufferedProduceRecords()))
+		p.client.Store(next)
+		p.lastAck.Store(time.Now().UnixNano()) // the next replacement waits another StallTimeout
+		p.retiring.Add(1)
+		go func() {
+			defer p.retiring.Done()
+			cur.Close()
+		}()
+	}
 }
 
 func (p *KafkaPublisher) toSpool(b []byte, cause error) {
@@ -223,7 +275,7 @@ func (p *KafkaPublisher) replay(ctx context.Context) error {
 			if len(batch) == 0 {
 				return nil
 			}
-			if err := p.client.ProduceSync(ctx, batch...).FirstErr(); err != nil {
+			if err := p.client.Load().ProduceSync(ctx, batch...).FirstErr(); err != nil {
 				return err
 			}
 			p.m.MeteringEvents.WithLabelValues(resultReplayed).Add(float64(len(batch)))
@@ -281,6 +333,7 @@ func (p *KafkaPublisher) Close(ctx context.Context) error {
 
 	p.stopReplay()
 	<-p.replayDone
+	<-p.stallDone
 	<-p.loopDone // every queued event is now in the producer or the spool
 
 	flushCtx := ctx
@@ -289,19 +342,15 @@ func (p *KafkaPublisher) Close(ctx context.Context) error {
 		flushCtx, cancel = context.WithDeadline(ctx, dl.Add(-spoolReserve))
 		defer cancel()
 	}
-	var errs []error
-	if err := p.client.Flush(flushCtx); err != nil {
-		// Fail what is still buffered: each failed record's promise writes it to the spool. A record that reached
-		// Kafka but whose acknowledgement was lost is then sent twice, and deduplicated by event_id.
-		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), spoolReserve)
-		if err := p.client.AbortBufferedRecords(abortCtx); err != nil {
-			errs = append(errs, fmt.Errorf("abort buffered records: %w", err))
-		}
-		cancel()
-		p.log.Warn("metering: Kafka did not acknowledge every event before shutdown; the rest were spooled",
-			slog.Int64("spool_bytes", p.spool.Bytes()))
+	client := p.client.Load()
+	if err := client.Flush(flushCtx); err != nil {
+		p.log.Warn("metering: Kafka did not acknowledge every event before shutdown; spooling the rest",
+			slog.Int64("buffered", client.BufferedProduceRecords()))
 	}
-	p.client.Close()
+	// Closing fails whatever is still buffered or in flight; each failed record's callback writes it to the spool. A record
+	// that reached Kafka but whose acknowledgement was lost is then sent twice, and deduplicated by event_id.
+	client.Close()
+	p.retiring.Wait()
 	p.m.MeteringSpoolBytes.Set(float64(p.spool.Bytes()))
-	return errors.Join(append(errs, p.spool.Close())...)
+	return p.spool.Close()
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +22,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/api"
 	"github.com/Cloud-Eason/llm-gateway/internal/auth"
 	"github.com/Cloud-Eason/llm-gateway/internal/cache"
+	"github.com/Cloud-Eason/llm-gateway/internal/metering"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 	"github.com/Cloud-Eason/llm-gateway/internal/pricing"
@@ -61,6 +63,7 @@ type fixtureOpts struct {
 	embedder        cache.Embedder
 	semantic        cache.SemanticMode
 	semanticLangs   []string
+	metering        metering.Publisher
 	timeouts        router.Timeouts
 	tenant          string
 }
@@ -97,7 +100,7 @@ func newCacheFixture(t *testing.T, o fixtureOpts) *cacheFixture {
 		tenant = "t1"
 	}
 	f := &cacheFixture{t: t, rdb: rdb, prefix: prefix, m: m, c: c, limiter: &fakeLimiter{}, tenant: tenant}
-	f.h = api.NewHandler(withLimits(reg, api.Options{Router: rt, Metrics: m, Cache: c, Reserve: f.limiter.reserve,
+	f.h = api.NewHandler(withLimits(reg, api.Options{Router: rt, Metrics: m, Cache: c, Reserve: f.limiter.reserve, Metering: o.metering,
 		ReserveRequest: func(context.Context, string, ratelimit.Limits) ratelimit.Decision {
 			f.rpmCalls.Add(1)
 			return ratelimit.Decision{Allowed: true, Requests: ratelimit.BucketState{Limit: 60, Remaining: 59}}
@@ -489,5 +492,31 @@ func TestSemanticCacheSkipsWhenEmbeddingBusy(t *testing.T) {
 	<-first
 	if got := testutil.ToFloat64(f.m.CacheLookups.WithLabelValues("semantic", "skipped_busy")); got != 1 {
 		t.Fatalf("semantic skipped_busy = %v, want 1", got)
+	}
+}
+
+// A cache hit is metered with no upstream tokens and the cost it saved; the miss before it is metered as usual (§17.1, §17.2).
+func TestCacheHitIsMetered(t *testing.T) {
+	var calls atomic.Int64
+	pub := &recordingPublisher{}
+	f := newCacheFixture(t, fixtureOpts{primary: countingUnary(&calls, func() *openai.ChatCompletionResponse { return upstreamResp("ok", "stop", "") }, 0),
+		metering: pub})
+	f.do(zeroBody)
+	f.waitKeys("cache:", 1)
+	if rec := f.do(zeroBody); rec.Header().Get(cache.HeaderCache) != "HIT-EXACT" {
+		t.Fatalf("second request: %s, want HIT-EXACT", rec.Header().Get(cache.HeaderCache))
+	}
+	events := pub.all()
+	if len(events) != 2 {
+		t.Fatalf("%d events, want 2", len(events))
+	}
+	miss, hit := events[0], events[1]
+	// 10 prompt × 1 + 20 completion × 2 = 50 per million tokens at the primary target's price
+	if miss.Cache != "" || miss.Usage.Prompt != 10 || math.Abs(miss.CostUSD-0.00005) > 1e-15 {
+		t.Fatalf("miss event %+v", miss)
+	}
+	if hit.Cache != metering.CacheExact || hit.Usage.Source != metering.UsageNone || hit.CostUSD != 0 || math.Abs(hit.CostSavedUSD-0.00005) > 1e-15 ||
+		len(hit.Attempts) != 0 || hit.Provider == "" {
+		t.Fatalf("hit event %+v", hit)
 	}
 }
