@@ -27,8 +27,9 @@ const OK_STATUS = env('OK_STATUS', '200').split(',').map(Number);
 
 const phase = (name, start, duration) => ({
   executor: 'constant-arrival-rate',
-  rate: RATE,
-  timeUnit: '1s',
+  // k6 takes an integer rate per time unit: a fractional rate (12.5/s) runs as a count per 100 s.
+  rate: Number.isInteger(RATE) ? RATE : Math.round(RATE * 100),
+  timeUnit: Number.isInteger(RATE) ? '1s' : '100s',
   duration: `${duration}s`,
   startTime: `${start}s`,
   preAllocatedVUs: VUS,

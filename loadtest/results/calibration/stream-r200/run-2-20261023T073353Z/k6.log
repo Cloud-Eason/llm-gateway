@@ -1,0 +1,81 @@
+ Container llm-gateway-k6-run-5375db09c171 Creating 
+ Container llm-gateway-k6-run-5375db09c171 Created 
+
+
+  █ THRESHOLDS 
+
+    checks{phase:measure}
+    ✓ 'rate>=0' rate=100.00%
+
+    dropped_iterations{scenario:measure}
+    ✓ 'count>=0' count=0
+
+    http_req_duration{phase:measure}
+    ✓ 'max>=0' max=1.43s
+
+    http_req_failed{phase:measure}
+    ✓ 'rate>=0' rate=0.00%
+
+    http_req_waiting{phase:measure}
+    ✓ 'max>=0' max=254.59ms
+
+    http_reqs{phase:measure,status:200}
+    ✓ 'count>=0' count=24001
+
+    http_reqs{phase:measure,status:429}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:502}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:503}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:504}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure}
+    ✓ 'count>=0' count=24001
+
+    http_reqs{status:429}
+    ✓ 'count>=0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 60004   396.937856/s
+    checks_succeeded...: 100.00% 60004 out of 60004
+    checks_failed......: 0.00%   0 out of 60004
+
+    ✓ expected status
+    ✓ stream completed
+
+    HTTP
+    http_req_duration................: min=1.17s med=1.18s avg=1.18s p(90)=1.2s  p(95)=1.22s p(99)=1.3s  p(99.9)=1.4s  max=1.48s count=30002
+      { expected_response:true }.....: min=1.17s med=1.18s avg=1.18s p(90)=1.2s  p(95)=1.22s p(99)=1.3s  p(99.9)=1.4s  max=1.48s count=30002
+      { phase:measure }..............: min=1.17s med=1.18s avg=1.18s p(90)=1.19s p(95)=1.22s p(99)=1.29s p(99.9)=1.38s max=1.43s count=24001
+    http_req_failed..................: 0.00%  0 out of 30002
+      { phase:measure }..............: 0.00%  0 out of 24001
+    http_reqs........................: 30002  198.468928/s
+      { phase:measure,status:200 }...: 24001  158.771173/s
+      { phase:measure,status:429 }...: 0      0/s
+      { phase:measure,status:502 }...: 0      0/s
+      { phase:measure,status:503 }...: 0      0/s
+      { phase:measure,status:504 }...: 0      0/s
+      { phase:measure }..............: 24001  158.771173/s
+      { status:429 }.................: 0      0/s
+
+    EXECUTION
+    dropped_iterations...............: 0      0/s
+      { scenario:measure }...........: 0      0/s
+    iteration_duration...............: min=1.18s med=1.18s avg=1.18s p(90)=1.2s  p(95)=1.22s p(99)=1.3s  p(99.9)=1.4s  max=1.48s count=30002
+    iterations.......................: 30002  198.468928/s
+    vus..............................: 143    min=95         max=256
+    vus_max..........................: 708    min=708        max=708
+
+    NETWORK
+    data_received....................: 313 MB 2.1 MB/s
+    data_sent........................: 8.0 MB 53 kB/s
+
+
+

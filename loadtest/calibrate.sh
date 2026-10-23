@@ -10,7 +10,7 @@
 # Usage: loadtest/calibrate.sh [unary|stream|long ...]   (default: all three groups)
 #   unary   50 ms, rates UNARY_RATES (default 100 200 400 800)
 #   stream  50 tokens (baseline streaming), rates STREAM_RATES (default 100 200 400)
-#   long    500 tokens, ~10 s streams (scenario 2), rates LONG_RATES (default 25 50 100: ~250, 500, 1000 open streams)
+#   long    100 tokens at 200 ms, ~20 s streams (scenario 2), rates LONG_RATES (default 12.5 25 50: ~250, 500, 1000 open)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -51,11 +51,12 @@ one() {
   judge "$dir" "$group" "$rate" "$bound"
 }
 
+# Unary VUs are sized for a 200 ms tail: sized for 50 ms, iterations were dropped at 400/s.
 for g in "${GROUPS_[@]}"; do
   case "$g" in
-    unary)  for r in ${UNARY_RATES:-100 200 400 800}; do one unary "$r" 55 0.05; done ;;
+    unary)  for r in ${UNARY_RATES:-100 200 400 800}; do one unary "$r" 55 0.2; done ;;
     stream) for r in ${STREAM_RATES:-100 200 400}; do MEM_K6=1536m one stream "$r" 1239 1.18; done ;;
-    long)   for r in ${LONG_RATES:-25 50 100}; do MEM_K6=2048m one long "$r" 10689 10.18 '{"completion_tokens":500}'; done ;;
+    long)   for r in ${LONG_RATES:-12.5 25 50}; do MEM_K6=2048m one long "$r" 21000 20.0 '{"completion_tokens":100,"chunk_interval":"200ms"}'; done ;;
     *) echo "unknown group $g" >&2; exit 2 ;;
   esac
 done

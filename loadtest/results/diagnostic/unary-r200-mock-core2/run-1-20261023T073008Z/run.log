@@ -1,0 +1,2 @@
+[07:30:10] k6: diagnostic/unary-r200-mock-core2 run 1, mock unary at 200/s, warm-up 30s, measure 120s
+[07:32:43] done: loadtest/results/diagnostic/unary-r200-mock-core2/run-1-20261023T073008Z

@@ -2,6 +2,7 @@
 //
 //	go run ./tools/clockcheck -ratio 60s   # rate of the VM's monotonic clock against the Windows host clock
 //	go run ./tools/clockcheck -steps 120s  # steps of the wall clock against the monotonic clock (NTP corrections)
+//	taskset -c 2 clockcheck -stalls 200s   # every wake-up at least 5 ms late on this core, as "epoch_us late_us" lines
 //
 // A ratio near 1.000 means the VM keeps time; k6 computes request durations from wall-clock timestamps, so any wall-clock
 // step during a run corrupts the requests in flight.
@@ -19,7 +20,13 @@ import (
 func main() {
 	ratio := flag.Duration("ratio", 0, "measure the VM/host clock ratio over this long (two samples)")
 	steps := flag.Duration("steps", 0, "watch for wall-clock steps for this long")
+	stalls := flag.Duration("stalls", 0, "watch for late wake-ups (scheduling stalls) for this long")
+	threshold := flag.Duration("threshold", 5*time.Millisecond, "with -stalls: report wake-ups at least this late")
 	flag.Parse()
+	if *stalls > 0 {
+		watchStalls(*stalls, *threshold)
+		return
+	}
 	if *ratio == 0 && *steps == 0 {
 		flag.Usage()
 		os.Exit(2)
@@ -93,4 +100,24 @@ func watchSteps(d time.Duration) {
 		prev, prevDrift = now, drift
 	}
 	fmt.Printf("%s watched: %d wall-clock steps, %d stalls\n", d, steps, stalls)
+}
+
+// watchStalls wakes every millisecond and prints each wake-up at least threshold late: the time the thread was ready but
+// did not run (another task on the core, or the vCPU not scheduled by the host). Pin it to a core with taskset; the
+// timestamps (wall clock, end of the stall) line up with k6's per-request times.
+func watchStalls(d, threshold time.Duration) {
+	start := time.Now()
+	prev := start
+	n, total := 0, time.Duration(0)
+	for time.Since(start) < d {
+		time.Sleep(time.Millisecond)
+		now := time.Now()
+		if late := now.Sub(prev) - time.Millisecond; late >= threshold {
+			n++
+			total += late
+			fmt.Printf("%d %d\n", now.UnixMicro(), late.Microseconds())
+		}
+		prev = now
+	}
+	fmt.Fprintf(os.Stderr, "%s watched: %d stalls >= %s, %s in total\n", d, n, threshold, total.Round(time.Millisecond))
 }

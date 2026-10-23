@@ -1,0 +1,233 @@
+ Container llm-gateway-k6-run-d976d11a9ba4 Creating 
+ Container llm-gateway-k6-run-d976d11a9ba4 Created 
+time="2026-10-23T07:03:18Z" level=warning msg="Insufficient VUs, reached 3054 active VUs and cannot initialize more" executor=constant-arrival-rate scenario=measure
+time="2026-10-23T07:04:14Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:14Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:15Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:15Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:16Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:16Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:17Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:17Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:17Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:17Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:19Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:19Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:19Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:19Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:19Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:20Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:20Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:20Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:20Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:20Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:21Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:21Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:21Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:21Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:21Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:23Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:23Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:24Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:24Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:24Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:24Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:24Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:24Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:24Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:25Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:25Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:25Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:25Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:25Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:26Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:26Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:26Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:26Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:26Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:26Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:27Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:29Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:29Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:29Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:30Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:30Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:30Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:30Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:30Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:31Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:32Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:32Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:34Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:34Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:34Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:34Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:34Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:34Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:34Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:35Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:35Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:35Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:36Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:36Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:36Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:36Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:37Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:37Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:37Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:37Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:37Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:38Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:39Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:39Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:39Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:42Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:42Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:42Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:42Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:42Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T07:04:43Z" level=warning msg="Request Failed" error="request timeout"
+
+
+  █ THRESHOLDS 
+
+    checks{phase:measure}
+    ✓ 'rate>=0' rate=98.71%
+
+    dropped_iterations{scenario:measure}
+    ✓ 'count>=0' count=4954
+
+    http_req_duration{phase:measure}
+    ✓ 'max>=0' max=1m59s
+
+    http_req_failed{phase:measure}
+    ✓ 'rate>=0' rate=2.56%
+
+    http_req_waiting{phase:measure}
+    ✓ 'max>=0' max=1m35s
+
+    http_reqs{phase:measure,status:200}
+    ✓ 'count>=0' count=5694
+
+    http_reqs{phase:measure,status:429}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:502}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:503}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:504}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure}
+    ✓ 'count>=0' count=5844
+
+    http_reqs{status:429}
+    ✓ 'count>=0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 16020  88.796673/s
+    checks_succeeded...: 99.06% 15870 out of 16020
+    checks_failed......: 0.93%  150 out of 16020
+
+    ✗ expected status
+      ↳  98% — ✓ 7860 / ✗ 150
+    ✓ stream completed
+
+    HTTP
+    http_req_duration................: min=10.17s med=32.31s avg=40.31s p(90)=1m23s p(95)=1m37s p(99)=1m59s p(99.9)=1m59s max=1m59s count=8011
+      { expected_response:true }.....: min=10.17s med=31.71s avg=38.79s p(90)=1m18s p(95)=1m31s p(99)=1m48s p(99.9)=1m55s max=1m59s count=7861
+      { phase:measure }..............: min=10.18s med=40.5s  avg=47.53s p(90)=1m30s p(95)=1m44s p(99)=1m59s p(99.9)=1m59s max=1m59s count=5844
+    http_req_failed..................: 1.87%  150 out of 8011
+      { phase:measure }..............: 2.56%  150 out of 5844
+    http_reqs........................: 8011   44.403879/s
+      { phase:measure,status:200 }...: 5694   31.561065/s
+      { phase:measure,status:429 }...: 0      0/s
+      { phase:measure,status:502 }...: 0      0/s
+      { phase:measure,status:503 }...: 0      0/s
+      { phase:measure,status:504 }...: 0      0/s
+      { phase:measure }..............: 5844   32.392494/s
+      { status:429 }.................: 0      0/s
+
+    EXECUTION
+    dropped_iterations...............: 5288   29.310662/s
+      { scenario:measure }...........: 4954   27.459346/s
+    iteration_duration...............: min=10.18s med=32.31s avg=40.31s p(90)=1m23s p(95)=1m37s p(99)=2m0s  p(99.9)=2m0s  max=2m0s  count=8011
+    iterations.......................: 8011   44.403879/s
+    vus..............................: 1222   min=0           max=3054
+    vus_max..........................: 4915   min=1141        max=4915
+
+    NETWORK
+    data_received....................: 859 MB 4.8 MB/s
+    data_sent........................: 2.6 MB 14 kB/s
+
+
+
