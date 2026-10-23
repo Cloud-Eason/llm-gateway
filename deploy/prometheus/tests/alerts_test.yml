@@ -102,3 +102,140 @@ tests:
           - exp_labels: {job: gateway, instance: "10.0.0.1:8080", severity: critical}
             exp_annotations:
               summary: "Gateway instance 10.0.0.1:8080 is down"
+
+  # ---- metering (DESIGN.md §17.3) ----
+  - name: dropped usage events alert at once; sent and spooled ones do not
+    interval: 1m
+    input_series:
+      - series: 'gateway_metering_events_total{result="sent",instance="a"}'
+        values: '0+100x10'
+      - series: 'gateway_metering_events_total{result="spooled",instance="a"}'
+        values: '0+5x10'
+      - series: 'gateway_metering_events_total{result="dropped_spool_full",instance="b"}'
+        values: '0x5 3x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: MeteringEventsDropped
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: MeteringEventsDropped
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: "Usage events were dropped"
+              description: "The ledger is short by the dropped count (queue full, spool full, or spooled too long). Check Kafka and the gateway's spool."
+
+  - name: spooling for 5 minutes warns; over half full is critical
+    interval: 1m
+    input_series:
+      - series: 'gateway_metering_spool_bytes{instance="a"}'
+        values: '0 1000x5 600000000x5'
+      - series: 'gateway_metering_spool_limit_bytes{instance="a"}'
+        values: '1073741824x11'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: MeteringSpooling
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: MeteringSpooling
+        exp_alerts:
+          - exp_labels: {instance: a, severity: warning}
+            exp_annotations:
+              summary: "Gateway a is spooling usage events to disk"
+              description: "Kafka is not taking events from this instance; they are replayed once it is reachable again."
+      - eval_time: 5m
+        alertname: MeteringSpoolFilling
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: MeteringSpoolFilling
+        exp_alerts:
+          - exp_labels: {instance: a, severity: critical}
+            exp_annotations:
+              summary: "Metering spool of a is over half full"
+              description: "When it is full, new usage events are dropped. Restore Kafka or raise metering.spool_max_bytes."
+
+  - name: consumer lag alerts when far behind, or when not committing while events wait
+    interval: 1m
+    input_series:
+      - series: 'metering_consumer_lag'
+        values: '20000x15'
+      - series: 'metering_last_commit_timestamp_seconds'
+        values: '0+60x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: MeteringConsumerLag
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: MeteringConsumerLag
+        exp_alerts:
+          - exp_annotations:
+              summary: "The metering consumer is behind"
+              description: "usage_daily and /admin/usage lag behind real usage. Check cmd/metering and PostgreSQL."
+            exp_labels: {severity: warning}
+
+  - name: a small lag with regular commits does not alert
+    interval: 1m
+    input_series:
+      - series: 'metering_consumer_lag'
+        values: '50x15'
+      - series: 'metering_last_commit_timestamp_seconds'
+        values: '0+60x15'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: MeteringConsumerLag
+        exp_alerts: []
+
+  - name: stalled commits with waiting events alert
+    interval: 1m
+    input_series:
+      - series: 'metering_consumer_lag'
+        values: '50x20'
+      - series: 'metering_last_commit_timestamp_seconds'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MeteringConsumerLag
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: MeteringConsumerLag
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The metering consumer is behind"
+              description: "usage_daily and /admin/usage lag behind real usage. Check cmd/metering and PostgreSQL."
+
+  - name: rejected events warn
+    interval: 1m
+    input_series:
+      - series: 'metering_events_total{result="new"}'
+        values: '0+100x10'
+      - series: 'metering_events_total{result="rejected"}'
+        values: '0x5 1x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: MeteringRejectedEvents
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: MeteringRejectedEvents
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: "The metering consumer rejected usage events"
+              description: "They are kept in metering_rejected with the reason (invalid, or outside the dedup window) for manual reconciliation."
+
+  - name: consumer down for 2 minutes
+    interval: 1m
+    input_series:
+      - series: 'up{job="metering",instance="metering:9101"}'
+        values: '1 1 0x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: MeteringConsumerDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: MeteringConsumerDown
+        exp_alerts:
+          - exp_labels: {job: metering, instance: "metering:9101", severity: critical}
+            exp_annotations:
+              summary: "The metering consumer is down"
+              description: "Usage events accumulate in Kafka (retention 3 days); usage_daily stops advancing."

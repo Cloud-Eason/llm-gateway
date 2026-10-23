@@ -130,6 +130,7 @@ func NewKafkaPublisher(o KafkaOptions) (*KafkaPublisher, error) {
 	p.client.Store(client)
 	p.lastAck.Store(time.Now().UnixNano())
 	p.m.MeteringSpoolBytes.Set(float64(spool.Bytes()))
+	p.m.MeteringSpoolLimit.Set(float64(o.SpoolMaxBytes))
 	var ctx context.Context
 	ctx, p.stopReplay = context.WithCancel(context.Background())
 	go p.loop()

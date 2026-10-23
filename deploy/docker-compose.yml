@@ -2,7 +2,9 @@
 #
 #   (no profile)  gateway + mockllm + postgres + redis-stack + migrate (one-off)  always started
 #   obs           prometheus + grafana                   since Phase 1
-#   mq            kafka(KRaft, KAFKA_HEAP_OPTS=-Xmx512m) + rabbitmq   added in Phase 7
+#   metering      kafka(KRaft, KAFKA_HEAP_OPTS=-Xmx512m) + metering consumer   Phase 7a; also set METERING_BROKERS=kafka:9092
+#                 for the gateway (make up PROFILES=metering does it)
+#   mq            rabbitmq                               Phase 7b
 #   embedding     text-embeddings-inference(multilingual-e5-small); set EMBEDDING_URL=http://embedding:80 when enabling the semantic cache
 #   tracing       jaeger                                 optional
 #   loadtest      k6 (cpuset pinned to different cores than gateway/mock)   added in Phase 8
@@ -118,10 +120,15 @@ services:
       REDIS_ADDR: redis:6379
       CACHE_REDIS_ADDR: redis-cache:6379
       EMBEDDING_URL: ${EMBEDDING_URL:-}
+      METERING_BROKERS: ${METERING_BROKERS:-}
+      METERING_SPOOL_DIR: /var/lib/gateway/spool
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       # Inside the container it must listen on all addresses; on the host side it is mapped only to 127.0.0.1.
       # Note: other containers on the compose network can still reach gateway:8081; port isolation is only an extra layer, the real defense is the token.
       GATEWAY_ADMIN__ADDR: ":8081"
+    # Usage events Kafka could not take survive restarts here (DESIGN.md §17.3). One directory per instance: the gateway
+    # locks it, so `--scale gateway=N` with this shared volume fails to start; multiple instances need a volume each.
+    volumes: [gateway-spool:/var/lib/gateway/spool]
     ports:
       - "${GATEWAY_HOST_PORT:-8080}:8080"
       - "127.0.0.1:${ADMIN_HOST_PORT:-8081}:8081"
@@ -132,6 +139,50 @@ services:
       redis-cache: { condition: service_healthy }
       migrate: { condition: service_completed_successfully }
     stop_grace_period: 40s   # > drain_delay + shutdown_timeout
+
+  # Usage metering (DESIGN.md §17.7): single-node KRaft broker. Topics are not auto-created: cmd/metering creates
+  # usage-events with a 3-day retention, which the dedup window depends on (§17.6); an auto-created topic would get 7 days.
+  kafka:
+    profiles: [metering]
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:${KAFKA_HOST_PORT:-29092}
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xmx512m -Xms512m
+    volumes: [kafka-data:/var/lib/kafka/data]
+    ports: ["127.0.0.1:${KAFKA_HOST_PORT:-29092}:29092"]   # for debugging tools on the host
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    mem_limit: 1g
+
+  metering:
+    profiles: [metering]
+    build: { <<: *go-build, args: { CMD: metering } }
+    image: llm-gateway/metering:dev
+    command: ["-config", "/configs/gateway.yaml"]
+    environment:
+      PG_DSN: *pg-dsn
+      METERING_BROKERS: kafka:9092
+    ports: ["127.0.0.1:${METERING_HOST_PORT:-9101}:9101"]   # /metrics and /healthz
+    depends_on:
+      kafka: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    restart: unless-stopped
 
   prometheus:
     profiles: [obs]
@@ -167,3 +218,5 @@ volumes:
   postgres-data: { name: llm-gateway_postgres-data }
   redis-data: { name: llm-gateway_redis-data }
   embedding-models: { name: llm-gateway_embedding-models }
+  kafka-data: { name: llm-gateway_kafka-data }
+  gateway-spool: { name: llm-gateway_gateway-spool }

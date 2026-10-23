@@ -52,6 +52,7 @@ type Metrics struct {
 	MeteringEvents     *prometheus.CounterVec // gateway_metering_events_total{result}
 	MeteringQueue      prometheus.Gauge       // gateway_metering_queue_events
 	MeteringSpoolBytes prometheus.Gauge       // gateway_metering_spool_bytes
+	MeteringSpoolLimit prometheus.Gauge       // gateway_metering_spool_limit_bytes (spool_max_bytes, for the alert ratio)
 
 	// The following metrics are instrumented in later phases.
 	CostUSD               *prometheus.CounterVec   // llm_cost_usd_total{model, tenant} (Phase 7)
@@ -179,6 +180,9 @@ func NewMetrics() *Metrics {
 		})).(prometheus.Gauge),
 		MeteringSpoolBytes: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "gateway_metering_spool_bytes", Help: "Bytes of usage events in the disk spool, waiting for Kafka.",
+		})).(prometheus.Gauge),
+		MeteringSpoolLimit: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "gateway_metering_spool_limit_bytes", Help: "Configured size cap of the metering spool (metering.spool_max_bytes).",
 		})).(prometheus.Gauge),
 		AuthRequests: f.counter("gateway_auth_requests_total", "API key authentication outcomes.",
 			"result"),

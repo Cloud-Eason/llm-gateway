@@ -3,6 +3,10 @@
 # Extra compose profiles to enable, comma-separated, e.g. make up PROFILES=obs,data
 PROFILES ?=
 COMPOSE = COMPOSE_PROFILES=$(PROFILES) docker compose -f deploy/docker-compose.yml
+# With the metering profile, the gateway publishes usage events to the compose Kafka (DESIGN.md §17.7).
+ifneq (,$(findstring metering,$(PROFILES)))
+export METERING_BROKERS ?= kafka:9092
+endif
 
 tidy:
 	go mod tidy
@@ -50,10 +54,12 @@ up:
 down:
 	COMPOSE_PROFILES='*' docker compose -f deploy/docker-compose.yml down
 
-# Clean state: delete the data volumes (Postgres, main Redis, Prometheus) but keep the embedding model cache.
+# Clean state: delete the data volumes (Postgres, main Redis, Prometheus, Kafka, the gateway's metering spool) but keep
+# the embedding model cache. Kafka and the spool go with Postgres: their events and offsets belong to the ledger.
 # The volume names are set explicitly in deploy/docker-compose.yml.
 reset: down
-	docker volume rm -f llm-gateway_postgres-data llm-gateway_redis-data llm-gateway_prometheus-data
+	docker volume rm -f llm-gateway_postgres-data llm-gateway_redis-data llm-gateway_prometheus-data \
+		llm-gateway_kafka-data llm-gateway_gateway-spool
 
 # Delete every volume, including the embedding model cache (about 470 MB is downloaded again).
 reset-all:

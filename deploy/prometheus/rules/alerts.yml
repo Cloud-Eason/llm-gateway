@@ -52,3 +52,62 @@ groups:
           severity: critical
         annotations:
           summary: "Gateway instance {{ $labels.instance }} is down"
+
+  # Usage metering (DESIGN.md §17.3, §17.4). Gateway-side series are per instance; the consumer runs once.
+  - name: metering-alerts
+    rules:
+      - alert: MeteringEventsDropped
+        expr: sum(increase(gateway_metering_events_total{result=~"dropped_.*"}[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Usage events were dropped"
+          description: "The ledger is short by the dropped count (queue full, spool full, or spooled too long). Check Kafka and the gateway's spool."
+
+      - alert: MeteringSpooling
+        expr: max by (instance) (gateway_metering_spool_bytes) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gateway {{ $labels.instance }} is spooling usage events to disk"
+          description: "Kafka is not taking events from this instance; they are replayed once it is reachable again."
+
+      - alert: MeteringSpoolFilling
+        expr: max by (instance) (gateway_metering_spool_bytes / gateway_metering_spool_limit_bytes) > 0.5
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Metering spool of {{ $labels.instance }} is over half full"
+          description: "When it is full, new usage events are dropped. Restore Kafka or raise metering.spool_max_bytes."
+
+      - alert: MeteringConsumerLag
+        # Behind by many events, or not committing while events wait.
+        expr: |
+          max(metering_consumer_lag) > 10000
+          or
+          (time() - max(metering_last_commit_timestamp_seconds) > 300 and max(metering_consumer_lag) > 0)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The metering consumer is behind"
+          description: "usage_daily and /admin/usage lag behind real usage. Check cmd/metering and PostgreSQL."
+
+      - alert: MeteringRejectedEvents
+        expr: sum(increase(metering_events_total{result="rejected"}[1h])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The metering consumer rejected usage events"
+          description: "They are kept in metering_rejected with the reason (invalid, or outside the dedup window) for manual reconciliation."
+
+      - alert: MeteringConsumerDown
+        expr: up{job="metering"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The metering consumer is down"
+          description: "Usage events accumulate in Kafka (retention 3 days); usage_daily stops advancing."
