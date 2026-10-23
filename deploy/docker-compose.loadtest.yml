@@ -66,12 +66,12 @@ services:
     working_dir: /loadtest
     restart: "no"
 
-  mockllm:
+  mockllm:   # 128m was reached at 500+ open long streams (§12 item 13)
     <<: *deps
-    mem_limit: 128m
+    mem_limit: 256m
   mockllm-b:
     <<: *deps
-    mem_limit: 128m
+    mem_limit: 256m
   postgres:
     <<: *deps
     mem_limit: 384m
@@ -82,6 +82,11 @@ services:
     <<: *deps
   kafka:
     <<: *deps
+    # The base check starts a JVM (2.9 CPU-seconds, ~4 s) every 5 s on core 3, next to the mocks (§12 item 13). Here the
+    # real check runs only until it first succeeds; afterwards a marker file answers. A restarted broker would keep the
+    # marker, so this stays out of the base file.
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /tmp/loadtest-ready || { /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1 && touch /tmp/loadtest-ready; }"]
   metering:
     <<: *deps
     mem_limit: 128m

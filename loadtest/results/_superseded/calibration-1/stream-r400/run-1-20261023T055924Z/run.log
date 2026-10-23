@@ -1,0 +1,2 @@
+[05:59:27] k6: calibration/stream-r400 run 1, mock stream at 400/s, warm-up 30s, measure 120s
+[06:02:05] done: loadtest/results/calibration/stream-r400/run-1-20261023T055924Z

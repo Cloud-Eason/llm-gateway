@@ -1,0 +1,2 @@
+[05:51:35] k6: calibration/unary-r800 run 1, mock unary at 800/s, warm-up 30s, measure 120s
+[05:54:10] done: loadtest/results/calibration/unary-r800/run-1-20261023T055133Z

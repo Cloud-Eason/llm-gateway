@@ -1105,6 +1105,8 @@ Problems discovered during implementation and testing that were not anticipated 
 
 12. **The mock's stream timing drifted** (Phase 8, calibration wiring run). Each chunk slept the interval after the previous one, so every timer's overshoot (about 0.9 ms in the VM) added up: 50 chunks took 1,224 ms instead of 1,180, 500 chunks 10,634 ms instead of 10,180 — failing §18.4's +5% bound at 5 requests/s, with no load. Chunks are now paced against absolute deadlines from the start of the stream (1,181.5 and 10,179.6 ms after the fix); a unit test with 200 chunks fails without it.
 
+13. **The first mock calibration failed because of core 3, not the mock** (Phase 8). Kafka's compose healthcheck (`kafka-broker-api-versions.sh`) starts a JVM every 5 s; one run takes 2.9 CPU-seconds and 4.1 s, so on the single shared core it kept core 3 busy more than half the time with no traffic at all (Kafka sampled at 1% between checks and 60–90% during them). The mock, on the same core, missed its bounds from the lowest rates: unary P99 55.3 ms at 100 requests/s (bound 55) with the mock itself at 4% CPU, 50-token streams failing at 200/s, 500-token streams at 25/s. The load-test overlay now runs the real check only until it first succeeds and then answers from a marker file (Kafka idles at a few percent). The same run showed the mock reaching its 128 MiB limit at 500+ open long streams; its limit is now 256 MiB (§18.6). The first calibration's results are kept under `loadtest/results/_superseded/calibration-1/` and are not used by the report.
+
 ## 13. DeepSeek integration adjustments: model name and thinking mode
 
 - Upstream model: `chat-default`'s primary target changes to `deepseek-flash`, with base_url changed to `https://api.deepseek.com` (official docs). `deepseek-flash` is a rolling name that upgrades automatically; its impact on caching is recorded in the Phase 6 to-do list in §5.5.
@@ -1883,7 +1885,7 @@ Docker gets 7.76 GiB; the budget leaves at least 1 GiB for the VM, dockerd and p
 | k6 | 1024 | 1536 | 1024 | 512 |
 | gateway (each) | 512 | 768 | 384 ×3 | 384 ×2 |
 | Nginx | — | — | 64 | 64 |
-| mockllm, mockllm-b | 128 ×2 | 128 ×2 | 128 ×2 | 128 ×2 |
+| mockllm, mockllm-b | 256 ×2 | 256 ×2 | 256 ×2 | 256 ×2 |
 | PostgreSQL | 384 | 384 | 384 | 384 |
 | Redis (main) | 256 | 256 | 256 | 256 |
 | Redis (cache) | 512 | 512 | 512 | 512 |
@@ -1892,7 +1894,7 @@ Docker gets 7.76 GiB; the budget leaves at least 1 GiB for the VM, dockerd and p
 | Prometheus | 512 | 512 | 512 | 512 |
 | Grafana | 256 | 256 | 256 | — (started after the runs for screenshots) |
 | TEI (embedding) | — | — | — | 2048 |
-| **Total** | **4864** | **5632** | **5568** | **6464** |
+| **Total** | **5120** | **5888** | **5824** | **6720** |
 
 - Profiles: every scenario uses `metering,obs` plus a `loadtest` overlay (`deploy/docker-compose.loadtest.yml`: k6, cpusets, memory limits, and for multi-instance Nginx and gateway-2/-3 with their own spool volumes, §17.7). **TEI (`embedding`) runs only in the cache-replay scenario.**
 - k6 memory grows with VUs (one per in-flight request); the streaming scenario, with up to 1,000 open streams, gets the most.

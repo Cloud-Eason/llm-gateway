@@ -1,0 +1,83 @@
+ Container llm-gateway-k6-run-f375ad9dab0b Creating 
+ Container llm-gateway-k6-run-f375ad9dab0b Created 
+time="2026-10-23T05:59:45Z" level=warning msg="Insufficient VUs, reached 1416 active VUs and cannot initialize more" executor=constant-arrival-rate scenario=warmup
+time="2026-10-23T06:00:05Z" level=warning msg="Insufficient VUs, reached 1416 active VUs and cannot initialize more" executor=constant-arrival-rate scenario=measure
+
+
+  █ THRESHOLDS 
+
+    checks{phase:measure}
+    ✓ 'rate>=0' rate=100.00%
+
+    dropped_iterations{scenario:measure}
+    ✓ 'count>=0' count=16590
+
+    http_req_duration{phase:measure}
+    ✓ 'max>=0' max=24.84s
+
+    http_req_failed{phase:measure}
+    ✓ 'rate>=0' rate=0.00%
+
+    http_req_waiting{phase:measure}
+    ✓ 'max>=0' max=17.21s
+
+    http_reqs{phase:measure,status:200}
+    ✓ 'count>=0' count=31411
+
+    http_reqs{phase:measure,status:429}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:502}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:503}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:504}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure}
+    ✓ 'count>=0' count=31411
+
+    http_reqs{status:429}
+    ✓ 'count>=0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 81418   531.451112/s
+    checks_succeeded...: 100.00% 81418 out of 81418
+    checks_failed......: 0.00%   0 out of 81418
+
+    ✓ expected status
+    ✓ stream completed
+
+    HTTP
+    http_req_duration................: min=1.18s med=4.34s avg=5.01s p(90)=9.44s p(95)=10.96s p(99)=16.08s p(99.9)=20.23s max=24.84s count=40709
+      { expected_response:true }.....: min=1.18s med=4.34s avg=5.01s p(90)=9.44s p(95)=10.96s p(99)=16.08s p(99.9)=20.23s max=24.84s count=40709
+      { phase:measure }..............: min=1.18s med=4.54s avg=5.23s p(90)=9.75s p(95)=11.45s p(99)=16.68s p(99.9)=20.44s max=24.84s count=31411
+    http_req_failed..................: 0.00%  0 out of 40709
+      { phase:measure }..............: 0.00%  0 out of 31411
+    http_reqs........................: 40709  265.725556/s
+      { phase:measure,status:200 }...: 31411  205.033419/s
+      { phase:measure,status:429 }...: 0      0/s
+      { phase:measure,status:502 }...: 0      0/s
+      { phase:measure,status:503 }...: 0      0/s
+      { phase:measure,status:504 }...: 0      0/s
+      { phase:measure }..............: 31411  205.033419/s
+      { status:429 }.................: 0      0/s
+
+    EXECUTION
+    dropped_iterations...............: 19293  125.9339/s
+      { scenario:measure }...........: 16590  108.29023/s
+    iteration_duration...............: min=1.18s med=4.34s avg=5.01s p(90)=9.44s p(95)=10.96s p(99)=16.08s p(99.9)=20.23s max=24.85s count=40709
+    iterations.......................: 40709  265.725556/s
+    vus..............................: 2      min=0          max=1891
+    vus_max..........................: 2832   min=1337       max=2832
+
+    NETWORK
+    data_received....................: 425 MB 2.8 MB/s
+    data_sent........................: 11 MB  71 kB/s
+
+
+

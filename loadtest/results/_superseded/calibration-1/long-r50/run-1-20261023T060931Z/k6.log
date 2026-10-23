@@ -1,0 +1,144 @@
+ Container llm-gateway-k6-run-2a50fb4ed7a1 Creating 
+ Container llm-gateway-k6-run-2a50fb4ed7a1 Created 
+time="2026-10-23T06:11:17Z" level=warning msg="Insufficient VUs, reached 1528 active VUs and cannot initialize more" executor=constant-arrival-rate scenario=measure
+time="2026-10-23T06:12:07Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:08Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:10Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:13Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:15Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:15Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:17Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:20Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:20Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:21Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:23Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:23Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:28Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:33Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:36Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:37Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:39Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:40Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:40Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:40Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:41Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:42Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:43Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:46Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:46Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:46Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:53Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:54Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:55Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:12:57Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:03Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:05Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:05Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:05Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:06Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:13Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:14Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:15Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:15Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:15Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:16Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:18Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:18Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:19Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:20Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:21Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:21Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:21Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:22Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:23Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:31Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:31Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:32Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:34Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:34Z" level=warning msg="Request Failed" error="request timeout"
+time="2026-10-23T06:13:46Z" level=warning msg="Request Failed" error="request timeout"
+
+
+  █ THRESHOLDS 
+
+    checks{phase:measure}
+    ✓ 'rate>=0' rate=99.58%
+
+    dropped_iterations{scenario:measure}
+    ✓ 'count>=0' count=2524
+
+    http_req_duration{phase:measure}
+    ✓ 'max>=0' max=1m59s
+
+    http_req_failed{phase:measure}
+    ✓ 'rate>=0' rate=0.82%
+
+    http_req_waiting{phase:measure}
+    ✓ 'max>=0' max=1m40s
+
+    http_reqs{phase:measure,status:200}
+    ✓ 'count>=0' count=7363
+
+    http_reqs{phase:measure,status:429}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:502}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:503}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:504}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure}
+    ✓ 'count>=0' count=7424
+
+    http_reqs{status:429}
+    ✓ 'count>=0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 17554  67.517783/s
+    checks_succeeded...: 99.65% 17493 out of 17554
+    checks_failed......: 0.34%  61 out of 17554
+
+    ✗ expected status
+      ↳  99% — ✓ 8716 / ✗ 61
+    ✓ stream completed
+
+    HTTP
+    http_req_duration................: min=10.18s med=28.77s avg=35.13s p(90)=1m5s p(95)=1m22s p(99)=1m51s p(99.9)=1m59s max=1m59s count=8777
+      { expected_response:true }.....: min=10.18s med=28.62s avg=34.54s p(90)=1m4s p(95)=1m18s p(99)=1m41s p(99.9)=1m55s max=1m59s count=8716
+      { phase:measure }..............: min=10.18s med=32.73s avg=38.33s p(90)=1m9s p(95)=1m26s p(99)=1m54s p(99.9)=1m59s max=1m59s count=7424
+    http_req_failed..................: 0.69%  61 out of 8777
+      { phase:measure }..............: 0.82%  61 out of 7424
+    http_reqs........................: 8777   33.758891/s
+      { phase:measure,status:200 }...: 7363   28.320237/s
+      { phase:measure,status:429 }...: 0      0/s
+      { phase:measure,status:502 }...: 0      0/s
+      { phase:measure,status:503 }...: 0      0/s
+      { phase:measure,status:504 }...: 0      0/s
+      { phase:measure }..............: 7424   28.55486/s
+      { status:429 }.................: 0      0/s
+
+    EXECUTION
+    dropped_iterations...............: 2610   10.038818/s
+      { scenario:measure }...........: 2524   9.708037/s
+    iteration_duration...............: min=10.18s med=28.78s avg=35.13s p(90)=1m5s p(95)=1m22s p(99)=1m51s p(99.9)=2m0s  max=2m0s  count=8777
+    iterations.......................: 8777   33.758891/s
+    vus..............................: 53     min=0          max=1528
+    vus_max..........................: 2378   min=1109       max=2378
+
+    NETWORK
+    data_received....................: 878 MB 3.4 MB/s
+    data_sent........................: 2.4 MB 9.1 kB/s
+
+
+
