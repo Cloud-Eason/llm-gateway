@@ -1,6 +1,7 @@
 package admin_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,5 +49,23 @@ func TestAdminTokenAndActorChecks(t *testing.T) {
 	}
 	if got := testutil.ToFloat64(m.AdminAuthFailures); got != 3 {
 		t.Errorf("admin auth failures = %v, want 3", got)
+	}
+}
+
+// The debug endpoint collects garbage and reports the heap; it touches no database.
+func TestDebugGC(t *testing.T) {
+	h := admin.NewHandler(admin.Options{Token: token})
+	req := httptest.NewRequest(http.MethodPost, "/admin/debug/gc", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(admin.HeaderActor, "loadtest")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var got struct {
+		HeapInuse  uint64 `json:"heap_inuse_bytes"`
+		Goroutines int    `json:"goroutines"`
+		NumGC      uint32 `json:"num_gc"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); rec.Code != 200 || err != nil || got.HeapInuse == 0 || got.Goroutines == 0 || got.NumGC == 0 {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
 	}
 }

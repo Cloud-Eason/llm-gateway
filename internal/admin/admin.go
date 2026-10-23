@@ -58,6 +58,7 @@ func NewHandler(opts Options) http.Handler {
 	mux.HandleFunc("GET /admin/usage", h.usage)
 	mux.HandleFunc("GET /admin/usage/upstream", h.upstreamUsage)
 	mux.HandleFunc("GET /admin/audit", h.audit)
+	mux.HandleFunc("POST /admin/debug/gc", h.debugGC)
 	return h.requireToken(h.requireActorOnWrites(mux))
 }
 
