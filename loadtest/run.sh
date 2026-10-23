@@ -6,7 +6,7 @@
 # Optional: WARMUP (30), DURATION (default max(120, 10000/RATE): n >= 10,000, so about 100 samples lie above P99, §18.7),
 #   VUS, MAX_VUS, TEMPERATURE, OK_STATUS, SCRIPT (k6/chat.js), MOCK_CONFIG / MOCK_B_CONFIG (JSON merged into the mocks'
 #   runtime config), KEY_RPM / KEY_TPM (limits of the run's key), RECOVERY (seconds to keep sampling after k6 ends),
-#   EXTRA_K6_ENV (space-separated NAME=value passed to k6).
+#   EXTRA_K6_ENV (space-separated NAME=value passed to k6), TENANT_SEMANTIC (1: enable the run's tenant's semantic cache).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -42,6 +42,8 @@ esac
 TENANT_ID="" API_KEY=mock
 if [ "$TARGET" != mock ]; then
   TENANT_ID=$(admin POST /admin/tenants "{\"name\":\"lt-$SCENARIO-$LABEL-$RUN-$STAMP\"}" | json 'd["tenant"]["id"]')
+  # TENANT_SEMANTIC=1: the alias's semantic cache is opt_in per tenant (cache replay, §18.7 scenario 5).
+  [ "${TENANT_SEMANTIC:-}" = 1 ] && admin PATCH "/admin/tenants/$TENANT_ID" '{"semantic_cache":true}' >/dev/null
   API_KEY=$(admin POST /admin/keys "{\"tenant_id\":\"$TENANT_ID\",\"name\":\"loadtest\",\"allowed_models\":[\"*\"],\"rpm_limit\":${KEY_RPM:-10000000},\"tpm_limit\":${KEY_TPM:-2000000000}}" | json 'd["api_key"]')
 fi
 
