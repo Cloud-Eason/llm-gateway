@@ -161,12 +161,19 @@ func (c *Consumer) EnsureTopic(ctx context.Context) error {
 	return CheckRetention(retention, c.o.SpoolMaxAge, c.o.DedupRetention)
 }
 
+// RetentionError means the topic's retention breaks §17.6; retrying cannot fix it.
+type RetentionError struct{ Retention, SpoolMaxAge, DedupRetention time.Duration }
+
+func (e *RetentionError) Error() string {
+	return fmt.Sprintf("the usage topic's retention (%s) plus the gateways' spool_max_age (%s) must be shorter than the "+
+		"dedup retention (%s), or an event could be counted twice (DESIGN.md §17.6)", e.Retention, e.SpoolMaxAge, e.DedupRetention)
+}
+
 // CheckRetention enforces §17.6: retention < 0 (unlimited) or retention + spoolMaxAge >= dedupRetention could let a
 // duplicate arrive after its dedup partition has been dropped, and be counted twice.
 func CheckRetention(retention, spoolMaxAge, dedupRetention time.Duration) error {
 	if retention < 0 || retention+spoolMaxAge >= dedupRetention {
-		return fmt.Errorf("the usage topic's retention (%s) plus the gateways' spool_max_age (%s) must be shorter than the "+
-			"dedup retention (%s), or an event could be counted twice (DESIGN.md §17.6)", retention, spoolMaxAge, dedupRetention)
+		return &RetentionError{retention, spoolMaxAge, dedupRetention}
 	}
 	return nil
 }
