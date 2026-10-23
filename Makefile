@@ -1,4 +1,4 @@
-.PHONY: tidy test test-race test-integration test-rules dashboards lint run-mock run-gateway migrate up down reset reset-all logs smoke
+.PHONY: tidy test test-race test-integration test-rules dashboards lint run-mock run-gateway migrate up down reset reset-all logs smoke metering-e2e
 
 # Extra compose profiles to enable, comma-separated, e.g. make up PROFILES=obs,data
 PROFILES ?=
@@ -70,3 +70,7 @@ logs:
 
 smoke:
 	./scripts/smoke.sh
+
+# Disruptive: pauses Kafka and restarts the gateway (DESIGN.md §17.8). Needs make up PROFILES=metering.
+metering-e2e:
+	./scripts/metering_e2e.sh

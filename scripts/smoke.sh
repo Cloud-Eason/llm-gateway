@@ -123,4 +123,18 @@ check "concurrent identical request is coalesced" "$([ "$second" = COALESCED ] |
 
 echo "== 11. Audit log"
 check "audit actions for the key" "$(admin GET "/admin/audit?target_id=$KEY_ID" | json '",".join(e["action"] for e in d["data"])')" "key.update,key.create"
+
+echo "== 12. Usage metering (only with the metering profile; the outage scenario is scripts/metering_e2e.sh)"
+if curl -fsS "${METERING:-http://localhost:9101}/healthz" >/dev/null 2>&1; then
+  deadline=$(( $(date +%s) + 60 ))
+  until [ "$(admin GET "/admin/usage?tenant_id=$TENANT" | json 'sum(r["request_count"] for r in d["data"])')" -gt 0 ]; do
+    [ "$(date +%s)" -gt "$deadline" ] && { echo "FAIL no usage for the smoke tenant after 60s"; exit 1; }
+    sleep 1
+  done
+  check "usage_daily has the smoke tenant's requests" "$(admin GET "/admin/usage?tenant_id=$TENANT" | json 'sum(r["request_count"] for r in d["data"]) > 0')" True
+  check "cache hits are counted" "$(admin GET "/admin/usage?tenant_id=$TENANT" | json 'sum(r["cache_hit_count"] for r in d["data"]) > 0')" True
+  check "upstream ledger has attempts" "$(admin GET "/admin/usage/upstream" | json 'sum(r["attempts"] for r in d["data"]) > 0')" True
+else
+  echo "SKIP metering is not running"
+fi
 echo "all smoke checks passed"
