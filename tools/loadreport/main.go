@@ -33,6 +33,12 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
+	if err := os.WriteFile(*out, []byte(render(runs, cal)), 0o644); err != nil {
+		fail(err)
+	}
+}
+
+func render(runs []*run, cal []calibrationRow) string {
 	var b strings.Builder
 	w := &report{b: &b, runs: runs}
 	w.header()
@@ -44,9 +50,7 @@ func main() {
 	w.multi()
 	w.health()
 	w.resume()
-	if err := os.WriteFile(*out, []byte(b.String()), 0o644); err != nil {
-		fail(err)
-	}
+	return b.String()
 }
 
 func fail(err error) {
