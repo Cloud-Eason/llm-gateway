@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/Cloud-Eason/llm-gateway/internal/auth"
 	"github.com/Cloud-Eason/llm-gateway/internal/cache"
 	"github.com/Cloud-Eason/llm-gateway/internal/config"
+	"github.com/Cloud-Eason/llm-gateway/internal/metering"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/pricing"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
@@ -88,6 +90,12 @@ func run(cfgPath string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	var signaled atomic.Pointer[time.Time] // when shutdown began: later steps share the shutdown timeout
+	go func() {
+		<-ctx.Done()
+		t := time.Now()
+		signaled.Store(&t)
+	}()
 
 	reg, timeouts, upstreamKeys, err := buildProviders(cfg, logger)
 	if err != nil {
@@ -171,6 +179,11 @@ func run(cfgPath string) error {
 	responseCache, closeCache := buildCache(cfg, rdb, metrics, logger)
 	defer closeCache()
 
+	publisher, err := buildPublisher(cfg, metrics, logger)
+	if err != nil {
+		return err
+	}
+
 	app := api.NewHandler(api.Options{
 		Authenticate:       authn.Middleware,
 		Reserve:            api.LimiterReserve(limiter),
@@ -185,6 +198,7 @@ func run(cfgPath string) error {
 		StreamWriteTimeout: cfg.Server.StreamWriteTimeout,
 		ExposeAttempts:     cfg.Server.ExposeAttemptsHeader,
 		Metrics:            metrics,
+		Metering:           publisher,
 	})
 	srvOpts := []server.Option{server.WithMetrics(metrics.Handler())}
 
@@ -200,11 +214,58 @@ func run(cfgPath string) error {
 	srv := server.New(cfg.Server, app, logger, srvOpts...)
 	err = srv.Run(ctx)
 
-	// HTTP has stopped: wait for invalidation-related background tasks (delayed double delete, retries); give up on timeout (cache TTLs are the backstop).
+	// HTTP has stopped, so every request's usage event is queued. The publisher sends them to Kafka within what is left
+	// of the shutdown timeout and spools the rest (DESIGN.md §17.3).
+	pubCtx, cancelPub := context.WithDeadline(context.Background(), shutdownDeadline(signaled.Load(), cfg.Server, time.Now()))
+	if perr := publisher.Close(pubCtx); perr != nil {
+		logger.Error("metering publisher did not close cleanly", slog.Any("err", perr))
+	}
+	cancelPub()
+
+	// Wait for invalidation-related background tasks (delayed double delete, retries); give up on timeout (cache TTLs are the backstop).
 	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	inv.Close(closeCtx)
 	return err
+}
+
+// buildPublisher creates the usage-event publisher (DESIGN.md §17.3); without brokers metering is disabled.
+func buildPublisher(cfg *config.Config, metrics *observability.Metrics, log *slog.Logger) (metering.Publisher, error) {
+	mc := cfg.Metering
+	brokers := mc.BrokerList()
+	if len(brokers) == 0 {
+		log.Warn("config warning", slog.String("warning", "metering.brokers is empty: usage events are not recorded and /admin/usage stays empty"))
+		return metering.Nop{}, nil
+	}
+	p, err := metering.NewKafkaPublisher(metering.KafkaOptions{
+		Brokers: brokers, Topic: mc.Topic, QueueSize: mc.BufferEvents,
+		SpoolDir: mc.SpoolDir, SpoolMaxBytes: mc.SpoolMaxBytes, SpoolMaxAge: mc.SpoolMaxAge,
+		Metrics: metrics, Logger: log,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("metering: %w", err)
+	}
+	log.Info("metering enabled", slog.Any("brokers", brokers), slog.String("topic", mc.Topic), slog.String("spool_dir", mc.SpoolDir))
+	return p, nil
+}
+
+// shutdownDeadline is when the metering publisher must be done: the end of the shutdown timeout that started at the
+// signal (drain delay + shutdown timeout, as in server.shutdown), but never less than spoolFloor from now, so the
+// events still in memory can at least be written to the spool. Without a signal (the server failed), a full timeout.
+func shutdownDeadline(signaled *time.Time, sc config.ServerConfig, now time.Time) time.Time {
+	const spoolFloor = 1500 * time.Millisecond
+	timeout := sc.ShutdownTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	end := now.Add(timeout)
+	if signaled != nil {
+		end = signaled.Add(sc.DrainDelay + timeout)
+	}
+	if floor := now.Add(spoolFloor); end.Before(floor) {
+		return floor
+	}
+	return end
 }
 
 // buildProviders creates an adapter for every provider configured with an API key and returns each provider's upstream key list;

@@ -33,6 +33,7 @@ type result struct {
 	stage    router.Stage // for settlement: how far the request got
 	chunks   int          // number of chunks forwarded to the client
 	provider string       // provider of the last attempt (for metrics)
+	errCode  string       // error code returned to the client, for metering
 
 	firstContent time.Duration // time the first content chunk (content / tool_calls) was written
 	timing       timing
@@ -95,7 +96,9 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Response cache (DESIGN.md §16): a hit only charges RPM and is replayed directly, bypassing the TPM reservation and the executor.
 	cc := h.lookupCache(r, w, req, route, principal)
 	if cc != nil && cc.hit != nil {
-		h.serveHit(w, r, req, principal, cc, start, &rec)
+		if h.serveHit(w, r, req, principal, cc, start, &rec) {
+			h.meterHit(r, principal, route.Alias, req.Stream, start, rec.Status, rec.TTFT, cc)
+		}
 		return
 	}
 
@@ -115,8 +118,10 @@ func (h *ChatHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.Status = e.Status
 		return
 	}
-	// From here on, every return path must settle; res is filled in by the upstream call below.
+	// From here on, every return path must settle and be metered; res is filled in by the upstream call below.
+	// Defers run last-in first-out: settlement first, then the usage event (DESIGN.md §17.1).
 	var res result
+	defer func() { h.meterRequest(r, principal, route.Alias, req.Stream, start, res, promptEst, reserved, cc) }()
 	defer func() { settler.Settle(actualUsage(res, promptEst, reserved)) }()
 
 	// Capability matching, circuit breaking, key selection, upstream slots, retries, and fallback all live in the executor (DESIGN.md §14).
@@ -223,7 +228,7 @@ func validate(req *openai.ChatCompletionRequest) *openai.HTTPError {
 func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *slog.Logger, call router.Call, start time.Time, cc *cacheCtx) result {
 	resp, rep, err, coalesced := h.unaryCall(r, call, cc)
 	h.writeRouting(w, r, rep)
-	res := result{provider: rep.Provider, timing: timingOf(rep), coalesced: coalesced}
+	res := result{provider: rep.Provider, timing: timingOf(rep), coalesced: coalesced, report: rep}
 	if coalesced {
 		w.Header().Set(cache.HeaderCache, cacheCoalesced)
 		res.sharedResp = resp
@@ -231,7 +236,8 @@ func (h *ChatHandler) serveUnary(w http.ResponseWriter, r *http.Request, log *sl
 		return res
 	}
 	if err != nil {
-		res.status, res.stage = h.fail(w, r, log, err), rep.Stage
+		res.status, res.errCode = h.fail(w, r, log, err)
+		res.stage = rep.Stage
 		return res
 	}
 	log = log.With(slog.String("provider", rep.Served.Provider), slog.String("upstream_model", rep.Served.Model))
@@ -303,7 +309,8 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 	h.writeRouting(w, r, rep)
 	res.provider, res.timing = rep.Provider, timingOf(rep)
 	if err != nil {
-		res.status, res.stage = h.fail(w, r, log, err), rep.Stage
+		res.status, res.errCode = h.fail(w, r, log, err)
+		res.stage = rep.Stage
 		return res
 	}
 	// The upstream slot is returned only when the whole stream ends, and settlement uses actual usage; the successful attempt's upstream time is filled in here.
@@ -382,7 +389,7 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 			herr := toHTTPError(sess.Context(), err)
 			log.Warn("upstream failed mid-stream", slog.Int("chunks_sent", res.chunks), slog.String("code", herr.Code), slog.Any("err", err))
 			_ = sse.writeError(herr)
-			res.status = herr.Status
+			res.status, res.errCode = herr.Status, herr.Code
 			return res
 		}
 	}
@@ -391,17 +398,17 @@ func (h *ChatHandler) serveStream(w http.ResponseWriter, r *http.Request, log *s
 // statusClientClosed borrows Nginx's 499: the client disconnected before the response completed.
 const statusClientClosed = 499
 
-// fail handles errors when "nothing has been written to the client yet", returning the status code used for metrics.
-func (h *ChatHandler) fail(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) int {
+// fail handles errors when "nothing has been written to the client yet", returning the status code and error code used for metrics and metering.
+func (h *ChatHandler) fail(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) (int, string) {
 	if r.Context().Err() != nil {
 		// The client has already disconnected; writing anything is pointless. The access log records it as 499.
 		log.Info("client disconnected before response", slog.Any("err", err))
-		return statusClientClosed
+		return statusClientClosed, "client_closed"
 	}
 	herr := toHTTPError(nil, err)
 	log.Warn("chat completion failed", slog.Int("status", herr.Status), slog.String("code", herr.Code), slog.Any("err", err))
 	openai.WriteError(w, herr)
-	return herr.Status
+	return herr.Status, herr.Code
 }
 
 func logCompletion(log *slog.Logger, usage *openai.Usage, start time.Time, ttft time.Duration, chunks int) {

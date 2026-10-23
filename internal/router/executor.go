@@ -13,6 +13,7 @@ import (
 
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
+	"github.com/Cloud-Eason/llm-gateway/internal/pricing"
 	"github.com/Cloud-Eason/llm-gateway/internal/provider"
 	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
 	"github.com/Cloud-Eason/llm-gateway/internal/resilience"
@@ -166,12 +167,18 @@ type Call struct {
 	Reserved       int64
 }
 
-// Attempt is the record of one attempt or skip (X-Gateway-Attempts).
+// Attempt is the record of one attempt or skip (X-Gateway-Attempts). Provider, Model and Price are kept for metering (DESIGN.md §17.2).
 type Attempt struct {
-	Target  string
-	KeyID   string
-	Outcome string
+	Target   string
+	KeyID    string
+	Outcome  string
+	Provider string
+	Model    string
+	Price    pricing.Price
 }
+
+// Skipped reports whether the target was skipped (capability, circuit open, no key, no capacity) rather than called.
+func (a Attempt) Skipped() bool { return strings.HasPrefix(a.Outcome, "skip(") }
 
 // Report describes how one execution went.
 type Report struct {
@@ -204,7 +211,7 @@ func (r *Report) AttemptsHeader() string {
 }
 
 func (r *Report) add(m *observability.Metrics, t Target, keyID, outcome string) {
-	r.Attempts = append(r.Attempts, Attempt{Target: t.ID(), KeyID: keyID, Outcome: outcome})
+	r.Attempts = append(r.Attempts, Attempt{Target: t.ID(), KeyID: keyID, Outcome: outcome, Provider: t.Provider, Model: t.Model, Price: t.Price})
 	r.Provider = t.Provider
 	m.UpstreamAttempts.WithLabelValues(t.Provider, t.Model, metricOutcome(outcome)).Inc()
 }
@@ -519,10 +526,13 @@ func (e *Executor) outcome(res attemptResult, stream bool) (resilience.Outcome, 
 	}
 }
 
+// OutcomeOK is the outcome of the attempt that served the request.
+const OutcomeOK = "ok"
+
 // outcomeLabel is the result shown in X-Gateway-Attempts: the status code if there is one, otherwise the error kind.
 func outcomeLabel(err error) string {
 	if err == nil {
-		return "ok"
+		return OutcomeOK
 	}
 	var ue *provider.UpstreamError
 	if errors.As(err, &ue) {

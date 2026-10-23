@@ -9,6 +9,7 @@ import (
 
 	"github.com/Cloud-Eason/llm-gateway/internal/auth"
 	"github.com/Cloud-Eason/llm-gateway/internal/cache"
+	"github.com/Cloud-Eason/llm-gateway/internal/metering"
 	"github.com/Cloud-Eason/llm-gateway/internal/observability"
 	"github.com/Cloud-Eason/llm-gateway/internal/openai"
 	"github.com/Cloud-Eason/llm-gateway/internal/ratelimit"
@@ -46,6 +47,8 @@ type Options struct {
 	ExposeAttempts bool
 	// A nil Metrics uses an instance that is not exposed externally (convenient for tests).
 	Metrics *observability.Metrics
+	// Metering receives one usage event per request that reaches the cache or routing (DESIGN.md §17); nil disables it.
+	Metering metering.Publisher
 }
 
 // NewHandler returns a handler with all /v1 routes mounted.
@@ -57,6 +60,9 @@ func NewHandler(opts Options) http.Handler {
 	}
 	if opts.Metrics == nil {
 		opts.Metrics = observability.NewMetrics()
+	}
+	if opts.Metering == nil {
+		opts.Metering = metering.Nop{}
 	}
 	if opts.Authenticate == nil || opts.Reserve == nil || opts.Estimator == nil || opts.Executor == nil {
 		panic("api: Authenticate, Reserve, Estimator and Executor are required")

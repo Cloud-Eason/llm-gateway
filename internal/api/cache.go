@@ -66,8 +66,9 @@ func (h *ChatHandler) lookupCache(r *http.Request, w http.ResponseWriter, req *o
 }
 
 // serveHit replays a hit: only RPM is charged (no upstream tokens were spent, so no TPM or quota charge).
+// It reports whether the hit was served (false when RPM rejected it; such requests are not metered, §17.1).
 func (h *ChatHandler) serveHit(w http.ResponseWriter, r *http.Request, req *openai.ChatCompletionRequest,
-	p *auth.Principal, cc *cacheCtx, start time.Time, rec *observability.ChatRecord) {
+	p *auth.Principal, cc *cacheCtx, start time.Time, rec *observability.ChatRecord) bool {
 
 	d := h.opts.ReserveRequest(r.Context(), p.KeyID, limitsOf(p))
 	d.WriteHeaders(w.Header())
@@ -75,7 +76,7 @@ func (h *ChatHandler) serveHit(w http.ResponseWriter, r *http.Request, req *open
 		e := rateLimitError(d, 0, 0)
 		openai.WriteError(w, e)
 		rec.Status = e.Status
-		return
+		return false
 	}
 	hit := cc.hit
 	hdr := w.Header()
@@ -89,9 +90,10 @@ func (h *ChatHandler) serveHit(w http.ResponseWriter, r *http.Request, req *open
 	if req.Stream {
 		res := h.writeReplay(w, log, hit.Resp, req.StreamOptions != nil && req.StreamOptions.IncludeUsage, start)
 		rec.Status, rec.TTFT, rec.FirstContent = res.status, res.ttft, res.firstContent
-		return
+		return true
 	}
 	rec.Status = h.writeCachedJSON(w, log, hit.Resp)
+	return true
 }
 
 // recordSaved records the tokens and cost saved by a hit (or coalesced) request, using the original response's usage and the primary target's prices.

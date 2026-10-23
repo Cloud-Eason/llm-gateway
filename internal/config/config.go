@@ -44,6 +44,45 @@ type Config struct {
 	Upstream   UpstreamConfig   `koanf:"upstream"`
 	Resilience ResilienceConfig `koanf:"resilience"`
 	Cache      CacheConfig      `koanf:"cache"`
+	Metering   MeteringConfig   `koanf:"metering"`
+}
+
+// MeteringConfig: usage events through Kafka into the PostgreSQL ledger (DESIGN.md §17). The gateway publishes;
+// cmd/metering consumes with the Consumer settings.
+type MeteringConfig struct {
+	// Brokers is a comma-separated list; empty disables metering in the gateway (a warning at startup).
+	Brokers string `koanf:"brokers"`
+	Topic   string `koanf:"topic"`
+	// BufferEvents is the publisher's in-memory queue; when full, events are dropped and counted.
+	BufferEvents int `koanf:"buffer_events"`
+	// SpoolDir holds events Kafka could not take. It must be on a volume, and each gateway instance needs its own.
+	SpoolDir      string                 `koanf:"spool_dir"`
+	SpoolMaxBytes int64                  `koanf:"spool_max_bytes"`
+	SpoolMaxAge   time.Duration          `koanf:"spool_max_age"`
+	Consumer      MeteringConsumerConfig `koanf:"consumer"`
+}
+
+type MeteringConsumerConfig struct {
+	Group string `koanf:"group"`
+	// TopicPartitions and TopicRetention apply when cmd/metering creates the topic.
+	TopicPartitions int32         `koanf:"topic_partitions"`
+	TopicRetention  time.Duration `koanf:"topic_retention"`
+	// DedupRetention: days of processed_events kept; TopicRetention + SpoolMaxAge must be shorter (§17.6).
+	DedupRetention time.Duration `koanf:"dedup_retention"`
+	BatchSize      int           `koanf:"batch_size"`
+	// Addr serves /metrics and /healthz.
+	Addr string `koanf:"addr"`
+}
+
+// BrokerList splits Brokers, dropping empty entries.
+func (m MeteringConfig) BrokerList() []string {
+	var out []string
+	for _, b := range strings.Split(m.Brokers, ",") {
+		if b = strings.TrimSpace(b); b != "" {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // CacheConfig: see DESIGN.md §16.
@@ -383,6 +422,18 @@ func (c *Config) applyDefaults() {
 	setDefault(&c.Cache.Embedding.Timeout, 150*time.Millisecond)
 	setDefault(&c.Cache.Embedding.Dim, 384)
 	setDefault(&c.Cache.Embedding.MaxInFlight, 8)
+	mc := &c.Metering
+	setDefault(&mc.Topic, "usage-events")
+	setDefault(&mc.BufferEvents, 10_000)
+	setDefault(&mc.SpoolDir, "data/metering-spool")
+	setDefault(&mc.SpoolMaxBytes, int64(1<<30))
+	setDefault(&mc.SpoolMaxAge, 72*time.Hour)
+	setDefault(&mc.Consumer.Group, "metering")
+	setDefault(&mc.Consumer.TopicPartitions, int32(6))
+	setDefault(&mc.Consumer.TopicRetention, 72*time.Hour)
+	setDefault(&mc.Consumer.DedupRetention, 7*24*time.Hour)
+	setDefault(&mc.Consumer.BatchSize, 500)
+	setDefault(&mc.Consumer.Addr, ":9101")
 	if c.Cache.Embedding.SemanticLanguages == nil {
 		c.Cache.Embedding.SemanticLanguages = &[]string{"en"}
 	}
@@ -553,6 +604,13 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("cache.embedding.semantic_languages: only \"en\" and \"zh\" are detected, got %q", l))
 			}
 		}
+	}
+	if mc := c.Metering; mc.BufferEvents < 1 || mc.SpoolMaxBytes < 1<<20 || mc.SpoolMaxAge <= 0 || mc.Consumer.BatchSize < 1 {
+		errs = append(errs, errors.New("metering: buffer_events and consumer.batch_size must be positive, spool_max_bytes at least 1 MiB, spool_max_age positive"))
+	}
+	if mc := c.Metering.Consumer; mc.TopicRetention+c.Metering.SpoolMaxAge >= mc.DedupRetention {
+		errs = append(errs, fmt.Errorf("metering: consumer.topic_retention (%s) + spool_max_age (%s) must be shorter than consumer.dedup_retention (%s), or an event could be counted twice (DESIGN.md §17.6)",
+			mc.TopicRetention, c.Metering.SpoolMaxAge, mc.DedupRetention))
 	}
 	for _, m := range c.Models {
 		switch m.Cache.Semantic {

@@ -64,6 +64,22 @@ cache:
   write_queue: 1000
 
 # Resilience, see docs/DESIGN.md §14
+# Usage metering (DESIGN.md §17): the gateway publishes one event per request to Kafka; cmd/metering adds them to usage_daily.
+metering:
+  brokers: ${METERING_BROKERS:-}       # comma-separated; empty disables metering (start the compose "metering" profile)
+  topic: usage-events
+  buffer_events: 10000                 # in-memory queue; when full, events are dropped and counted (alert)
+  spool_dir: ${METERING_SPOOL_DIR:-data/metering-spool}   # Kafka unavailable: events go here; a volume, one directory per instance
+  spool_max_bytes: 1073741824          # 1 GiB, about 1 million events; when full, new events are dropped and counted
+  spool_max_age: 72h                   # older spooled events are not replayed (they could no longer be deduplicated)
+  consumer:
+    group: metering
+    topic_partitions: 6
+    topic_retention: 72h               # + spool_max_age must stay under dedup_retention (checked at startup)
+    dedup_retention: 168h              # processed_events partitions kept (one per day)
+    batch_size: 500                    # events per PostgreSQL transaction
+    addr: ":9101"                      # /metrics and /healthz of cmd/metering
+
 resilience:
   retry:
     max_attempts: 2            # maximum attempts per target (including the first); key switches are not counted
