@@ -4,14 +4,17 @@ package metering_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +58,25 @@ type pipeline struct {
 	group  string
 	tenant string
 	keys   []string
+	logger *slog.Logger // the publisher's; nil for the default
+}
+
+// logBuf collects log output from several goroutines.
+type logBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func newPipeline(t *testing.T) *pipeline {
@@ -99,7 +121,7 @@ func (p *pipeline) event(i int) metering.Event {
 func (p *pipeline) publisher(spoolDir string, m *observability.Metrics, extra ...kgo.Opt) *metering.KafkaPublisher {
 	p.t.Helper()
 	pub, err := metering.NewKafkaPublisher(metering.KafkaOptions{Brokers: kafka.Brokers, Topic: p.topic, SpoolDir: spoolDir,
-		ReplayEvery: 300 * time.Millisecond, StallTimeout: 2 * time.Second, Metrics: m, ExtraOpts: extra})
+		ReplayEvery: 300 * time.Millisecond, StallTimeout: 2 * time.Second, Metrics: m, Logger: p.logger, ExtraOpts: extra})
 	if err != nil {
 		p.t.Fatal(err)
 	}
@@ -172,6 +194,8 @@ func (p *pipeline) wantCounted(n int64) {
 func TestKafkaOutageAndRecovery(t *testing.T) {
 	p := newPipeline(t)
 	m := observability.NewMetrics()
+	var logs logBuf
+	p.logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	pub := p.publisher(t.TempDir(), m, fastFail...)
 	defer pub.Close(context.Background())
 	stop := run(p.consumer(nil, nil))
@@ -205,6 +229,25 @@ func TestKafkaOutageAndRecovery(t *testing.T) {
 	}
 	if testutil.ToFloat64(m.MeteringStalls) < 1 {
 		t.Fatal("the stall watchdog moved the events but gateway_metering_stalls_total did not count it")
+	}
+	// The stall log tells a hung broker from a false alarm (§12 item 16): the records waited the whole stall timeout.
+	var stall struct {
+		Msg          string   `json:"msg"`
+		LastProgress string   `json:"last_progress"`
+		Waiting      int      `json:"waiting"`
+		OldestWait   int64    `json:"oldest_wait"`
+		Recent       []string `json:"recent"`
+	}
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "has not acknowledged") {
+			if err := json.Unmarshal([]byte(line), &stall); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if stall.Msg == "" || stall.LastProgress == "" || stall.Waiting == 0 || time.Duration(stall.OldestWait) < 2*time.Second || len(stall.Recent) == 0 {
+		t.Fatalf("stall log lacks its diagnostics: %+v", stall)
 	}
 
 	if err := kafka.Unpause(ctx); err != nil {
@@ -425,6 +468,27 @@ func TestNoStallAfterIdle(t *testing.T) {
 	}
 	if n := testutil.ToFloat64(m.MeteringStalls); n != 0 {
 		t.Fatalf("the watchdog fired %v times on a healthy Kafka after idle periods", n)
+	}
+	if sent := testutil.ToFloat64(m.MeteringEvents.WithLabelValues("sent")); sent != 15 {
+		t.Fatalf("sent %v of 15 events", sent)
+	}
+}
+
+// The same after idle periods long enough for the client to close its idle broker connections (ConnIdleTimeout, 20s by
+// default): the first records after each one wait for a reconnect.
+func TestNoStallAfterIdleReconnect(t *testing.T) {
+	p := newPipeline(t)
+	m := observability.NewMetrics()
+	pub := p.publisher(t.TempDir(), m, kgo.ProducerLinger(1500*time.Millisecond), kgo.ConnIdleTimeout(500*time.Millisecond))
+	defer pub.Close(context.Background())
+	for round := 0; round < 3; round++ {
+		for i := 0; i < 5; i++ {
+			pub.Publish(p.event(round*5 + i))
+		}
+		time.Sleep(4 * time.Second)
+	}
+	if n := testutil.ToFloat64(m.MeteringStalls); n != 0 {
+		t.Fatalf("the watchdog fired %v times on a healthy Kafka after idle reconnects", n)
 	}
 	if sent := testutil.ToFloat64(m.MeteringEvents.WithLabelValues("sent")); sent != 15 {
 		t.Fatalf("sent %v of 15 events", sent)

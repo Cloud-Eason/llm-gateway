@@ -71,8 +71,15 @@ type KafkaPublisher struct {
 	closed bool
 	queue  chan []byte
 
-	lastAck  atomic.Int64   // unix nanos when waiting for Kafka last made progress: an acknowledgement, a client replacement, or records buffered after the buffer was empty
-	retiring sync.WaitGroup // stalled clients being closed; their records are still being spooled
+	lastAck    atomic.Int64           // unix nanos when waiting for Kafka last made progress: an acknowledgement, a client replacement, or records buffered after the buffer was empty
+	lastAckWhy atomic.Pointer[string] // which of those it was, for the stall log
+	retiring   sync.WaitGroup         // stalled clients being closed; their records are still being spooled
+
+	// Diagnostics for the stall log (DESIGN.md §12 item 16): when each record handed to the producer started waiting,
+	// and the client's recent events.
+	waitMu  sync.Mutex
+	waiting map[*kgo.Record]time.Time
+	diag    *diagRing
 
 	loopDone   chan struct{}
 	stopReplay context.CancelFunc
@@ -111,6 +118,7 @@ func NewKafkaPublisher(o KafkaOptions) (*KafkaPublisher, error) {
 	}
 	// Idempotent producer (franz-go's default, kept explicit) with acks=all: retries cannot duplicate or reorder a record
 	// within a partition. Records are keyed by event_id, so they spread evenly; metering needs no ordering (§17.3).
+	diag := &diagRing{}
 	opts := append([]kgo.Opt{
 		kgo.SeedBrokers(o.Brokers...),
 		kgo.DefaultProduceTopic(o.Topic),
@@ -119,6 +127,8 @@ func NewKafkaPublisher(o KafkaOptions) (*KafkaPublisher, error) {
 		kgo.ProducerBatchCompression(kgo.Lz4Compression()),
 		kgo.MaxBufferedRecords(10_000),
 		kgo.RecordDeliveryTimeout(30 * time.Second),
+		kgo.WithLogger(diagLogger{diag}),
+		kgo.WithHooks(diagHooks{diag}),
 	}, o.ExtraOpts...)
 	client, err := kgo.NewClient(opts...)
 	if err != nil {
@@ -126,9 +136,10 @@ func NewKafkaPublisher(o KafkaOptions) (*KafkaPublisher, error) {
 		return nil, err
 	}
 	p := &KafkaPublisher{opts: o, kopts: opts, spool: spool, m: o.Metrics, log: o.Logger,
-		queue: make(chan []byte, o.QueueSize), loopDone: make(chan struct{}), replayDone: make(chan struct{}), stallDone: make(chan struct{})}
+		queue: make(chan []byte, o.QueueSize), loopDone: make(chan struct{}), replayDone: make(chan struct{}), stallDone: make(chan struct{}),
+		waiting: make(map[*kgo.Record]time.Time), diag: diag}
 	p.client.Store(client)
-	p.lastAck.Store(time.Now().UnixNano())
+	p.progress("start")
 	p.m.MeteringSpoolBytes.Set(float64(spool.Bytes()))
 	p.m.MeteringSpoolLimit.Set(float64(o.SpoolMaxBytes))
 	var ctx context.Context
@@ -174,10 +185,44 @@ func (p *KafkaPublisher) loop() {
 		if cl.BufferedProduceRecords() == 0 {
 			// Nothing was waiting: the wait for an acknowledgement starts now. Without this, the first records after an
 			// idle period longer than stall_timeout would look stalled the moment they were buffered.
-			p.lastAck.Store(time.Now().UnixNano())
+			p.progress("buffered after empty")
 		}
-		cl.TryProduce(context.Background(), recordOf(b), p.onProduced)
+		r := recordOf(b)
+		p.waitMu.Lock()
+		p.waiting[r] = time.Now()
+		p.waitMu.Unlock()
+		cl.TryProduce(context.Background(), r, p.onProduced)
 	}
+}
+
+// progress records that waiting for Kafka made progress, and why.
+func (p *KafkaPublisher) progress(why string) {
+	p.lastAck.Store(time.Now().UnixNano())
+	p.lastAckWhy.Store(&why)
+}
+
+// logStall logs a client replacement with what is needed to tell a hung broker from a false alarm: how long since the
+// last progress and what it was, how many records are buffered, since when the oldest of them has been waiting, and the
+// client's recent events (connections, round trips, franz-go's own log lines).
+func (p *KafkaPublisher) logStall(cur *kgo.Client) {
+	now := time.Now()
+	p.waitMu.Lock()
+	n, oldest := len(p.waiting), now
+	for _, t := range p.waiting {
+		if t.Before(oldest) {
+			oldest = t
+		}
+	}
+	p.waitMu.Unlock()
+	why := ""
+	if w := p.lastAckWhy.Load(); w != nil {
+		why = *w
+	}
+	p.log.Warn("metering: Kafka has not acknowledged events; moving the buffered ones to the spool",
+		slog.Duration("since_progress", now.Sub(time.Unix(0, p.lastAck.Load()))), slog.String("last_progress", why),
+		slog.Int64("buffered", cur.BufferedProduceRecords()), slog.Int("waiting", n),
+		slog.Time("oldest_waiting_since", oldest), slog.Duration("oldest_wait", now.Sub(oldest)),
+		slog.Any("recent", p.diag.snapshot()))
 }
 
 func recordOf(b []byte) *kgo.Record {
@@ -191,8 +236,11 @@ func recordOf(b []byte) *kgo.Record {
 // onProduced runs when a record is acknowledged or has failed: buffer full (ErrMaxBuffered), delivery timeout after
 // retries, or aborted on shutdown. A failed record goes to the spool.
 func (p *KafkaPublisher) onProduced(r *kgo.Record, err error) {
+	p.waitMu.Lock()
+	delete(p.waiting, r)
+	p.waitMu.Unlock()
 	if err == nil {
-		p.lastAck.Store(time.Now().UnixNano())
+		p.progress("ack")
 		p.m.MeteringEvents.WithLabelValues(resultSent).Inc()
 		return
 	}
@@ -224,11 +272,10 @@ func (p *KafkaPublisher) watchStall(ctx context.Context) {
 			p.log.Error("metering: cannot create a new Kafka client", slog.Any("err", err))
 			continue
 		}
-		p.log.Warn("metering: Kafka has not acknowledged events; moving the buffered ones to the spool",
-			slog.Duration("stalled_for", p.opts.StallTimeout), slog.Int64("buffered", cur.BufferedProduceRecords()))
+		p.logStall(cur)
 		p.client.Store(next)
 		p.m.MeteringStalls.Inc()
-		p.lastAck.Store(time.Now().UnixNano()) // the next replacement waits another StallTimeout
+		p.progress("client replaced") // the next replacement waits another StallTimeout
 		p.retiring.Add(1)
 		go func() {
 			defer p.retiring.Done()
