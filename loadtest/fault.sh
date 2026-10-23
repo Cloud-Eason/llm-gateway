@@ -4,7 +4,8 @@
 # while the backup mock stays healthy. Timeline after k6 starts: warm-up 30 s, healthy until FAULT_AT, fault until
 # FAULT_END, then healthy to the end (DURATION 300 s of measurement: 60 s healthy, 120 s fault, 120 s recovery).
 # Writes next to run.sh's files: fault.json (when the fault was applied and removed, wall clock), alerts.json (alerts
-# firing over the run), upstream_usage.json (the upstream ledger for mock and mock-b before and after the run).
+# firing over the run), upstream_usage.json (the upstream ledger for mock and mock-b before and after the run),
+# phases.json (loadtest/phases.py: latency and statuses per phase, from the per-request CSV that stays out of git).
 #
 # Usage: KIND=error|hang loadtest/fault.sh   (ADMIN_TOKEN required; RATE default 150, RUNS default 3, FIRST_RUN 1)
 set -euo pipefail
@@ -77,6 +78,7 @@ m = json.load(open(f"{d}/manifest.json"))["time_range"]["grafana"]
 q = urllib.parse.urlencode({"query": 'ALERTS{alertstate="firing"}', "start": m["from_ms"] / 1000, "end": m["to_ms"] / 1000 + 300, "step": 5})
 json.dump(json.load(urllib.request.urlopen(f"{prom}/api/v1/query_range?{q}"))["data"]["result"], open(f"{d}/alerts.json", "w"))
 EOF2
+  [ $rc -eq 0 ] && python3 -I loadtest/phases.py "$dir" >/dev/null
   return $rc
 }
 

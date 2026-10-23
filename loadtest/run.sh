@@ -226,7 +226,8 @@ rejected = s.get("http_reqs{status:429}", {}).get("count", 0)
 req = urllib.request.Request(f"{admin}/admin/usage?tenant_id={tenant}", headers={"Authorization": f"Bearer {token}"})
 rows = json.load(urllib.request.urlopen(req))["data"]
 counted = sum(r["request_count"] for r in rows)
-check = {"k6_requests": sent, "k6_429": rejected, "expected": sent - rejected, "usage_daily": counted, "exact": counted == sent - rejected}
+check = {"k6_requests": sent, "k6_429": rejected, "expected": sent - rejected, "usage_daily": counted, "exact": counted == sent - rejected,
+         "prompt_tokens": sum(int(r.get("prompt_tokens", 0)) for r in rows), "completion_tokens": sum(int(r.get("completion_tokens", 0)) for r in rows)}
 json.dump(check, open(f"{d}/metering.json", "w"))
 print(json.dumps(check))
 EOF
