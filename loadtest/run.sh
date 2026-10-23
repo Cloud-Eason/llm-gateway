@@ -3,7 +3,7 @@
 # is generated from into loadtest/results/<SCENARIO>/<LABEL>/run-<RUN>-<time>/.
 #
 # Required: ADMIN_TOKEN (for gateway targets), SCENARIO, LABEL, RUN, TARGET (gateway|nginx|mock), MODE, RATE.
-# Optional: WARMUP (30), DURATION (default max(120, 100000/RATE): n >= 100,000 so >= 1,000 samples lie above P99, §18.7),
+# Optional: WARMUP (30), DURATION (default max(120, 10000/RATE): n >= 10,000, so about 100 samples lie above P99, §18.7),
 #   VUS, MAX_VUS, TEMPERATURE, OK_STATUS, SCRIPT (k6/chat.js), MOCK_CONFIG / MOCK_B_CONFIG (JSON merged into the mocks'
 #   runtime config), KEY_RPM / KEY_TPM (limits of the run's key), RECOVERY (seconds to keep sampling after k6 ends),
 #   EXTRA_K6_ENV (space-separated NAME=value passed to k6).
@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 
 : "${SCENARIO:?}" "${LABEL:?}" "${RUN:?}" "${TARGET:?}" "${MODE:?}" "${RATE:?}"
 WARMUP=${WARMUP:-30}
-DURATION=${DURATION:-$(python3 -c "import math; print(max(120, math.ceil(100000 / $RATE)))")}
+DURATION=${DURATION:-$(python3 -c "import math; print(max(120, math.ceil(10000 / $RATE)))")}
 RECOVERY=${RECOVERY:-0}
 SCRIPT=${SCRIPT:-k6/chat.js}
 ADMIN=${ADMIN:-http://localhost:8081}
@@ -83,6 +83,33 @@ manifest = {
 json.dump(manifest, open(sys.argv[1], "w"), indent=2)
 EOF
 
+# Clock checks (DESIGN.md §12 items 9-10, §18.5). k6 computes request durations from wall-clock timestamps, so a step of
+# the VM's wall clock during a run adds the step to every request in flight. Record the clock source, watch for steps
+# (wall clock against monotonic, every 200 ms), and measure the VM clock's rate against the Windows host clock over the run.
+CLOCKSOURCE=$(cat /sys/devices/system/clocksource/clocksource0/current_clocksource)
+winclock() { # prints "monotonic windows_unix_seconds", the monotonic value taken halfway through the PowerShell call
+  python3 -I -c '
+import subprocess, time, datetime
+m0 = time.monotonic()
+out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "[DateTime]::UtcNow.ToString(\"o\")"], capture_output=True, text=True).stdout.strip()
+m1 = time.monotonic()
+w = datetime.datetime.fromisoformat(out[:26] + "+00:00").timestamp()
+print((m0 + m1) / 2, w)'
+}
+CLOCK_START=$(winclock 2>/dev/null || echo "")
+python3 -I -u -c '
+import time
+wall0, mono0 = time.time(), time.monotonic()
+prev = 0.0
+while True:
+    time.sleep(0.2)
+    drift = (time.time() - wall0) - (time.monotonic() - mono0)
+    if abs(drift - prev) > 0.05:
+        print(f"{time.time():.3f} {drift - prev:+.3f}", flush=True)
+    prev = drift
+' > "$DIR/clock_steps.txt" &
+STEPPER=$!
+
 # Per-container CPU and memory, sampled while k6 runs (docker stats takes about a second per sample; it runs outside
 # the pinned cores' containers but does use the VM's CPU, which the report notes).
 ( while :; do
@@ -91,7 +118,7 @@ EOF
     sleep 2
   done ) > "$DIR/stats.csv" 2>/dev/null &
 SAMPLER=$!
-trap 'kill $SAMPLER 2>/dev/null || true' EXIT
+trap 'kill $SAMPLER $STEPPER 2>/dev/null || true' EXIT
 
 log "k6: $SCENARIO/$LABEL run $RUN, $TARGET $MODE at $RATE/s, warm-up ${WARMUP}s, measure ${DURATION}s"
 K6_ENV=(-e BASE_URL="$BASE_URL" -e API_KEY="$API_KEY" -e MODEL="$MODEL" -e MODE="$MODE" -e RATE="$RATE"
@@ -105,7 +132,27 @@ T0=$(date +%s.%N)
   > "$DIR/k6.log" 2>&1 || { log "k6 failed, see $DIR/k6.log"; exit 1; }
 T1=$(date +%s.%N)
 [ "$RECOVERY" -gt 0 ] && { log "sampling ${RECOVERY}s of recovery"; sleep "$RECOVERY"; }
-kill $SAMPLER 2>/dev/null || true
+kill $SAMPLER $STEPPER 2>/dev/null || true
+CLOCK_END=$(winclock 2>/dev/null || echo "")
+python3 -I - "$DIR" "$CLOCKSOURCE" "$CLOCK_START" "$CLOCK_END" "$T0" "$T1" <<'PY'
+import json, sys
+d, source, start, end, t0, t1 = sys.argv[1:7]
+clock = {"clocksource": source, "vm_to_host_ratio": None, "wall_clock_steps": []}
+if start and end:
+    m0, w0 = map(float, start.split())
+    m1, w1 = map(float, end.split())
+    clock["vm_to_host_ratio"] = round((w1 - w0) / (m1 - m0), 4)  # host seconds per VM second; 1.0 is a correct clock
+for line in open(f"{d}/clock_steps.txt"):
+    at, step = line.split()
+    clock["wall_clock_steps"].append({"at": float(at), "step_s": float(step), "during_k6": float(t0) <= float(at) <= float(t1)})
+# A step while k6 runs corrupts its durations (§12 item 10): the run is not valid as a latency measurement.
+clock["valid"] = not any(s["during_k6"] for s in clock["wall_clock_steps"])
+m = json.load(open(f"{d}/manifest.json"))
+m["clock"] = clock
+json.dump(m, open(f"{d}/manifest.json", "w"), indent=2)
+print("clock:", json.dumps({k: v for k, v in clock.items() if k != "wall_clock_steps"}), "steps during k6:",
+      sum(s["during_k6"] for s in clock["wall_clock_steps"]))
+PY
 gzip -f "$DIR/requests.csv"
 
 # Prometheus over the measured window, padded 5s at the start for k6's container start-up (wall clock, §18.5).
