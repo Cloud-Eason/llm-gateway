@@ -1,0 +1,2 @@
+[08:45:47] k6: baseline/unary-mock-r450 run 1, mock unary at 450/s, warm-up 30s, measure 120s
+[08:48:22] done: loadtest/results/baseline/unary-mock-r450/run-1-20261023T084545Z

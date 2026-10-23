@@ -1,0 +1,2 @@
+[08:48:24] k6: baseline/unary-gateway-r150 run 2, gateway unary at 150/s, warm-up 30s, measure 120s
+[08:51:17] done: loadtest/results/baseline/unary-gateway-r150/run-2-20261023T084822Z

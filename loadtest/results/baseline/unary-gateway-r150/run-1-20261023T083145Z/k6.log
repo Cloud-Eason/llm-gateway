@@ -1,0 +1,81 @@
+ Container llm-gateway-k6-run-5158cdd2ca8a Creating 
+ Container llm-gateway-k6-run-5158cdd2ca8a Created 
+
+
+  █ THRESHOLDS 
+
+    checks{phase:measure}
+    ✓ 'rate>=0' rate=100.00%
+
+    dropped_iterations{scenario:measure}
+    ✓ 'count>=0' count=0
+
+    http_req_duration{phase:measure}
+    ✓ 'max>=0' max=109.65ms
+
+    http_req_failed{phase:measure}
+    ✓ 'rate>=0' rate=0.00%
+
+    http_req_waiting{phase:measure}
+    ✓ 'max>=0' max=109.6ms
+
+    http_reqs{phase:measure,status:200}
+    ✓ 'count>=0' count=18001
+
+    http_reqs{phase:measure,status:429}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:502}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:503}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure,status:504}
+    ✓ 'count>=0' count=0
+
+    http_reqs{phase:measure}
+    ✓ 'count>=0' count=18001
+
+    http_reqs{status:429}
+    ✓ 'count>=0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 45004   299.943695/s
+    checks_succeeded...: 100.00% 45004 out of 45004
+    checks_failed......: 0.00%   0 out of 45004
+
+    ✓ expected status
+    ✓ stream completed
+
+    HTTP
+    http_req_duration................: min=49.43ms med=53.32ms avg=53.79ms p(90)=55.34ms p(95)=56.92ms p(99)=63.19ms p(99.9)=78.39ms max=109.65ms count=22502
+      { expected_response:true }.....: min=49.43ms med=53.32ms avg=53.79ms p(90)=55.34ms p(95)=56.92ms p(99)=63.19ms p(99.9)=78.39ms max=109.65ms count=22502
+      { phase:measure }..............: min=49.43ms med=53.31ms avg=53.79ms p(90)=55.32ms p(95)=56.86ms p(99)=63.25ms p(99.9)=80.28ms max=109.65ms count=18001
+    http_req_failed..................: 0.00%  0 out of 22502
+      { phase:measure }..............: 0.00%  0 out of 18001
+    http_reqs........................: 22502  149.971847/s
+      { phase:measure,status:200 }...: 18001  119.973479/s
+      { phase:measure,status:429 }...: 0      0/s
+      { phase:measure,status:502 }...: 0      0/s
+      { phase:measure,status:503 }...: 0      0/s
+      { phase:measure,status:504 }...: 0      0/s
+      { phase:measure }..............: 18001  119.973479/s
+      { status:429 }.................: 0      0/s
+
+    EXECUTION
+    dropped_iterations...............: 0      0/s
+      { scenario:measure }...........: 0      0/s
+    iteration_duration...............: min=51.79ms med=53.62ms avg=54.14ms p(90)=55.85ms p(95)=57.49ms p(99)=63.81ms p(99.9)=78.91ms max=109.87ms count=22502
+    iterations.......................: 22502  149.971847/s
+    vus..............................: 7      min=7          max=10
+    vus_max..........................: 90     min=90         max=90
+
+    NETWORK
+    data_received....................: 23 MB  152 kB/s
+    data_sent........................: 7.1 MB 48 kB/s
+
+
+
