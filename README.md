@@ -124,7 +124,7 @@ multilingual-e5-small, test split, threshold chosen on the tune split; a 20k-ent
 | PAWS / PAWS-X zh (public, adversarial) | none keeps bad hits ≤ 1% up to 0.999 | | | |
 
 - **Correct hit**: a paraphrase finds its own cached question. **Wrong hit**: a paraphrase finds a *different* cached question (the user gets another question's answer). **False hit**: a question that must not hit (same wording, different entity / number / unit) finds any cached entry. The threshold allows at most 1% (wrong + false hits) over all queries.
-- The gateway's default `semantic_threshold` is 0.993. Chinese queries skip the semantic cache by default (`cache.embedding.skip_languages: [zh]`) and use the exact cache only: no threshold made Chinese safe on PAWS-X, and no other Chinese evaluation exists yet.
+- The gateway's default `semantic_threshold` is 0.993. Only English queries use the semantic cache by default (`cache.embedding.semantic_languages: [en]`); every other language uses the exact cache only. No threshold made Chinese safe on PAWS-X, and languages that were not evaluated cannot be shown safe either. The gateway warns at startup when the embedding service runs a model other than the evaluated one.
 - PAWS is excluded from the English threshold: e5-small cannot tell apart sentences that only swap roles or word order, a known limitation.
 - The self-built set was reviewed blind by an LLM, cross-checked by a second LLM session and confirmed by the author (96.6% agreement on 89 pairs in the last round); it is not a human-reviewed dataset.
 - QQP wrong hits are pessimistic: 37 of the 38 at the chosen thresholds hit a question with the same meaning that QQP did not label as a duplicate (reviewed by an LLM, not cross-checked; numbers not adjusted).
