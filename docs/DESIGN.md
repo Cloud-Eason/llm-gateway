@@ -615,7 +615,7 @@ Environment variable overrides: `GW_SERVER__ADDR=:9090` (a double underscore den
 | 5 | Dashboards + alert rules | Mostly Grafana JSON |
 | 6 | Exact cache + singleflight + semantic cache + threshold evaluation | Depends on the embedding choice (TBD) |
 | 7 | Kafka metering + RabbitMQ batch processing | The largest Phase; may be split into 7a/7b |
-| 8 | k6, multi-instance, report, README | OTel/Jaeger optional, left for last |
+| 8 | k6, multi-instance, report, README | OTel/Jaeger optional, left for last. Multi-instance runs divide the embedding `max_in_flight` among the gateway instances (§16.11) |
 
 **About numbers**: every metric comes only from reproducible script runs under `loadtest/`, and the report records hardware, container CPU limits, mock latency configuration, k6 parameters and the git commit. Metrics that have not been measured are not reported.
 
@@ -1628,7 +1628,7 @@ Findings:
 | 12 (≈ Little's law) | 1.4% / 2.3% / 3.4% / 12.7% | 59.6% | 157ms |
 
   - 8 serves the most lookups within budget while keeping timeouts at or under 0.6% at every rate tested; it also equals the service's `max_batch_requests`. With the cap, the inputs the service embeds match the lookups served, so it no longer does work nobody waits for. Single runs near saturation vary (the uncapped 50/s run timed out 5.5% here and 0.7% in the latency run), so the table shows the pattern rather than exact rates.
-  - The cap is per gateway instance: with several instances sharing one embedding service, divide it among them. It assumes this service's throughput (about 90/s on 4 vCPUs); on other hardware, re-run `-mode budget`.
+  - **The cap is per gateway instance.** The service's capacity is shared: when N gateway instances use one embedding service, each instance gets the total divided by N, rounded down and at least 1 (8 in total: 4 each with two instances, 2 each with three or four). Otherwise N instances together keep up to 8 × N calls in flight, which is the uncapped behaviour above. **The Phase 8 multi-instance load tests set `max_in_flight` this way.** The total assumes this service's throughput (about 90/s on 4 vCPUs); on other hardware, or with several embedding replicas, re-run `-mode budget`.
 
 ### 16.12 Metrics
 
