@@ -1,0 +1,2 @@
+[08:21:20] k6: baseline/knee-stream run 1, gateway stream at 25/s, warm-up 0s, measure 245s
+[08:26:02] done: loadtest/results/baseline/knee-stream/run-1-20261023T082118Z

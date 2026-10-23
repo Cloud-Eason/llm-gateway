@@ -1,0 +1,58 @@
+ Container llm-gateway-k6-run-53ee5533b77d Creating 
+ Container llm-gateway-k6-run-53ee5533b77d Created 
+
+
+  █ THRESHOLDS 
+
+    checks{phase:measure}
+    ✓ 'rate>=0' rate=100.00%
+
+    dropped_iterations{scenario:measure}
+    ✓ 'count>=0' count=224
+
+    http_req_duration{phase:measure}
+    ✓ 'max>=0' max=1.45s
+
+    http_req_failed{phase:measure}
+    ✓ 'rate>=0' rate=0.00%
+
+    http_reqs{phase:measure}
+    ✓ 'count>=0' count=24713
+
+    http_reqs{status:429}
+    ✓ 'count>=0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 49426   200.720876/s
+    checks_succeeded...: 100.00% 49426 out of 49426
+    checks_failed......: 0.00%   0 out of 49426
+
+    ✓ expected status
+    ✓ stream completed
+
+    HTTP
+    http_req_duration..............: min=1.17s med=1.18s avg=1.18s p(90)=1.2s p(95)=1.21s p(99)=1.25s p(99.9)=1.33s max=1.45s count=24713
+      { expected_response:true }...: min=1.17s med=1.18s avg=1.18s p(90)=1.2s p(95)=1.21s p(99)=1.25s p(99.9)=1.33s max=1.45s count=24713
+      { phase:measure }............: min=1.17s med=1.18s avg=1.18s p(90)=1.2s p(95)=1.21s p(99)=1.25s p(99.9)=1.33s max=1.45s count=24713
+    http_req_failed................: 0.00%  0 out of 24713
+      { phase:measure }............: 0.00%  0 out of 24713
+    http_reqs......................: 24713  100.360438/s
+      { phase:measure }............: 24713  100.360438/s
+      { status:429 }...............: 0      0/s
+
+    EXECUTION
+    dropped_iterations.............: 224    0.909673/s
+      { scenario:measure }.........: 224    0.909673/s
+    iteration_duration.............: min=1.18s med=1.18s avg=1.19s p(90)=1.2s p(95)=1.21s p(99)=1.25s p(99.9)=1.33s max=1.45s count=24713
+    iterations.....................: 24713  100.360438/s
+    vus............................: 52     min=23         max=249
+    vus_max........................: 263    min=50         max=263
+
+    NETWORK
+    data_received..................: 267 MB 1.1 MB/s
+    data_sent......................: 7.8 MB 32 kB/s
+
+
+

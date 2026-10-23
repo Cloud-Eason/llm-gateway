@@ -1,0 +1,2 @@
+[08:14:03] k6: baseline/knee-unary run 1, gateway unary at 50/s, warm-up 0s, measure 385s
+[08:21:01] done: loadtest/results/baseline/knee-unary/run-1-20261023T081400Z

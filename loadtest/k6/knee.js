@@ -1,7 +1,8 @@
 // Knee search (DESIGN.md §18.7 scenario 1): a ramping-arrival-rate run that steps through STAGES, ramping for RAMP
 // seconds into each rate and holding it for HOLD seconds. loadtest/knee.py splits the per-request output into the holds
 // and finds the rate where the P99 starts to rise. The request itself is chat.js's.
-// Parameters (environment): STAGES (comma-separated requests/s), RAMP (5), HOLD (30), MAX_VUS, plus chat.js's.
+// Parameters (environment): STAGES (comma-separated requests/s), RAMP (5), HOLD (30), VUS (pre-allocated), MAX_VUS,
+// plus chat.js's.
 export { default } from './chat.js';
 
 const env = (name, def) => (__ENV[name] !== undefined && __ENV[name] !== '' ? __ENV[name] : def);
@@ -22,7 +23,8 @@ export const options = {
       startRate: STAGES[0],
       timeUnit: '1s',
       stages,
-      preAllocatedVUs: Math.min(MAX_VUS, Math.ceil(STAGES[0] * 2)),
+      // VUs created mid-ramp come too late and drop iterations: pre-allocate for the highest stage (VUS).
+      preAllocatedVUs: Number(env('VUS', String(Math.min(MAX_VUS, Math.ceil(STAGES[0] * 2))))),
       maxVUs: MAX_VUS,
       tags: { phase: 'measure' },
     },

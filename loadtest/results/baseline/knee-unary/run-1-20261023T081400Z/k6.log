@@ -1,0 +1,58 @@
+ Container llm-gateway-k6-run-fce2b834bf5c Creating 
+ Container llm-gateway-k6-run-fce2b834bf5c Created 
+
+
+  █ THRESHOLDS 
+
+    checks{phase:measure}
+    ✓ 'rate>=0' rate=100.00%
+
+    dropped_iterations{scenario:measure}
+    ✓ 'count>=0' count=4624
+
+    http_req_duration{phase:measure}
+    ✓ 'max>=0' max=606.61ms
+
+    http_req_failed{phase:measure}
+    ✓ 'rate>=0' rate=0.00%
+
+    http_reqs{phase:measure}
+    ✓ 'count>=0' count=224489
+
+    http_reqs{status:429}
+    ✓ 'count>=0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 448978  1165.733333/s
+    checks_succeeded...: 100.00% 448978 out of 448978
+    checks_failed......: 0.00%   0 out of 448978
+
+    ✓ expected status
+    ✓ stream completed
+
+    HTTP
+    http_req_duration..............: min=49.12ms med=58.68ms avg=86.77ms p(90)=151.23ms p(95)=229.55ms p(99)=370.96ms p(99.9)=506.19ms max=606.61ms count=224489
+      { expected_response:true }...: min=49.12ms med=58.68ms avg=86.77ms p(90)=151.23ms p(95)=229.55ms p(99)=370.96ms p(99.9)=506.19ms max=606.61ms count=224489
+      { phase:measure }............: min=49.12ms med=58.68ms avg=86.77ms p(90)=151.23ms p(95)=229.55ms p(99)=370.96ms p(99.9)=506.19ms max=606.61ms count=224489
+    http_req_failed................: 0.00%  0 out of 224489
+      { phase:measure }............: 0.00%  0 out of 224489
+    http_reqs......................: 224489 582.866666/s
+      { phase:measure }............: 224489 582.866666/s
+      { status:429 }...............: 0      0/s
+
+    EXECUTION
+    dropped_iterations.............: 4624   12.005824/s
+      { scenario:measure }.........: 4624   12.005824/s
+    iteration_duration.............: min=50.9ms  med=58.95ms avg=87.17ms p(90)=152.36ms p(95)=230.87ms p(99)=372.2ms  p(99.9)=506.43ms max=606.83ms count=224489
+    iterations.....................: 224489 582.866666/s
+    vus............................: 93     min=3           max=502
+    vus_max........................: 575    min=100         max=575
+
+    NETWORK
+    data_received..................: 227 MB 590 kB/s
+    data_sent......................: 71 MB  185 kB/s
+
+
+
