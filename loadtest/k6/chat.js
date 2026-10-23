@@ -8,6 +8,7 @@
 //   VUS, MAX_VUS  pre-allocated and maximum VUs (enough for RATE x latency, or iterations are dropped)
 //   TEMPERATURE   unset (no caching) or a number
 //   OK_STATUS  comma-separated statuses that count as expected (default 200; 200,429 for rate limiting)
+//   PROMPT_WORDS  words of filler added to the question (token-heavy requests for TPM limits); MAX_TOKENS  sent when set
 import http from 'k6/http';
 import { check } from 'k6';
 import exec from 'k6/execution';
@@ -24,6 +25,8 @@ const MODEL = env('MODEL', 'mock-chat');
 const API_KEY = env('API_KEY', 'mock');
 const TEMPERATURE = env('TEMPERATURE', '');
 const OK_STATUS = env('OK_STATUS', '200').split(',').map(Number);
+const FILLER = ' lorem'.repeat(Number(env('PROMPT_WORDS', '0')));
+const MAX_TOKENS = env('MAX_TOKENS', '');
 
 const phase = (name, start, duration) => ({
   executor: 'constant-arrival-rate',
@@ -67,9 +70,10 @@ export default function () {
     model: MODEL,
     stream: MODE === 'stream',
     // A unique question per request: nothing is served from the cache unless the scenario asks for it.
-    messages: [{ role: 'user', content: `load ${exec.vu.idInTest}-${exec.vu.iterationInScenario}-${Date.now()}` }],
+    messages: [{ role: 'user', content: `load ${exec.vu.idInTest}-${exec.vu.iterationInScenario}-${Date.now()}${FILLER}` }],
   };
   if (TEMPERATURE !== '') body.temperature = Number(TEMPERATURE);
+  if (MAX_TOKENS !== '') body.max_tokens = Number(MAX_TOKENS);
   const res = http.post(`${BASE_URL}/v1/chat/completions`, JSON.stringify(body), {
     headers: { Authorization: `Bearer ${API_KEY}`, 'Content-Type': 'application/json' },
     timeout: '120s',
