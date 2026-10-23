@@ -11,7 +11,6 @@ const (
 // Reasons for exemption from the "must return data" check (shared by the check and the panel descriptions).
 const (
 	exemptSemantic = "No data when the semantic cache is not enabled (embedding profile and EMBEDDING_URL)."
-	exemptPhase7   = "No data until Phase 7 (usage metering writes llm_cost_usd_total)."
 	exemptBalance  = "No data when no provider has a balance endpoint configured (e.g. mock upstreams)."
 )
 
@@ -43,10 +42,10 @@ func dashboardSpec() []row {
 		{Title: "Cost", Panels: []panel{
 			ts("Tokens per second by model", "short", 8,
 				q(`sum by (model, type) (rate(llm_tokens_total{`+sel+`}`+rate+`))`, "{{model}} {{type}}")),
-			exempt(ts("Cost by model (USD/hour)", "currencyUSD", 8,
-				q(`sum by (model) (rate(llm_cost_usd_total{`+selModel+`,tenant=~"$tenant"}`+rate+`)) * 3600`, "{{model}}")), exemptPhase7),
-			exempt(ts("Cost by tenant (USD/hour)", "currencyUSD", 8,
-				q(`sum by (tenant) (rate(llm_cost_usd_total{`+selModel+`,tenant=~"$tenant"}`+rate+`)) * 3600`, "{{tenant}}")), exemptPhase7),
+			ts("Cost by model (USD/hour)", "currencyUSD", 8,
+				q(`sum by (model) (rate(llm_cost_usd_total{`+selModel+`,tenant=~"$tenant"}`+rate+`)) * 3600`, "{{model}}")),
+			ts("Cost by tenant (USD/hour)", "currencyUSD", 8,
+				q(`sum by (tenant) (rate(llm_cost_usd_total{`+selModel+`,tenant=~"$tenant"}`+rate+`)) * 3600`, "{{tenant}}")),
 		}},
 		{Title: "Cache", Panels: []panel{
 			ts("Cache hit ratio by layer", "percentunit", 8,

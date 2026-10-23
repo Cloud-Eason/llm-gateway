@@ -433,7 +433,6 @@
       "id": 12,
       "type": "timeseries",
       "title": "Cost by model (USD/hour)",
-      "description": "No data until Phase 7 (usage metering writes llm_cost_usd_total).",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -475,7 +474,6 @@
       "id": 13,
       "type": "timeseries",
       "title": "Cost by tenant (USD/hour)",
-      "description": "No data until Phase 7 (usage metering writes llm_cost_usd_total).",
       "gridPos": {
         "h": 8,
         "w": 8,
