@@ -31,6 +31,10 @@ import (
 
 type config struct {
 	tei, prefix, data, out string
+	mode                   string
+	abandonN               int
+	abandonAfter           time.Duration
+	caps                   []int
 	levels                 []int
 	rates                  []float64
 	requests, warmup       int
@@ -39,7 +43,11 @@ type config struct {
 
 func main() {
 	var c config
-	var levels, rates string
+	var levels, rates, caps string
+	flag.StringVar(&c.mode, "mode", "latency", "latency: latency under load; abandon: does the service compute abandoned requests; budget: in-flight caps against the budget")
+	flag.StringVar(&caps, "caps", "0,4,6,8,12", "budget mode: in-flight caps to compare (0: none)")
+	flag.IntVar(&c.abandonN, "abandon-requests", 400, "abandon mode: requests sent at once")
+	flag.DurationVar(&c.abandonAfter, "abandon-after", 150*time.Millisecond, "abandon mode: client timeout (the lookup budget)")
 	flag.StringVar(&c.tei, "tei", "http://localhost:8090", "text-embeddings-inference base URL")
 	flag.StringVar(&c.prefix, "prefix", "query: ", "input prefix, as cache.embedding.prefix in the gateway")
 	flag.StringVar(&c.data, "data", "tools/semeval/data/anchors.jsonl", "questions to embed (self-built evaluation set)")
@@ -63,6 +71,13 @@ func main() {
 			fail(fmt.Errorf("bad -rates %q", rates))
 		}
 		c.rates = append(c.rates, v)
+	}
+	for _, s := range strings.Split(caps, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil || n < 0 {
+			fail(fmt.Errorf("bad -caps %q", caps))
+		}
+		c.caps = append(c.caps, n)
 	}
 	if err := run(c); err != nil {
 		fail(err)
@@ -114,6 +129,15 @@ func run(c config) error {
 		return err
 	}
 	logf("%d questions; %s (TEI %s)", len(texts), info.ModelID, info.Version)
+	switch c.mode {
+	case "abandon":
+		return abandon(c, texts, c.abandonN, c.abandonAfter)
+	case "budget":
+		return budgetMode(c, texts)
+	case "latency":
+	default:
+		return fmt.Errorf("unknown -mode %q", c.mode)
+	}
 	tei := cache.NewTEI(c.tei, c.prefix)
 	var results []result
 	next := 0
