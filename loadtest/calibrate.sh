@@ -55,7 +55,7 @@ for g in "${GROUPS_[@]}"; do
   case "$g" in
     unary)  for r in ${UNARY_RATES:-100 200 400 800}; do one unary "$r" 55 0.05; done ;;
     stream) for r in ${STREAM_RATES:-100 200 400}; do MEM_K6=1536m one stream "$r" 1239 1.18; done ;;
-    long)   for r in ${LONG_RATES:-25 50 100}; do MEM_K6=1536m one long "$r" 10689 10.18 '{"completion_tokens":500}'; done ;;
+    long)   for r in ${LONG_RATES:-25 50 100}; do MEM_K6=2048m one long "$r" 10689 10.18 '{"completion_tokens":500}'; done ;;
     *) echo "unknown group $g" >&2; exit 2 ;;
   esac
 done
