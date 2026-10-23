@@ -203,6 +203,9 @@ func TestKafkaOutageAndRecovery(t *testing.T) {
 	if testutil.ToFloat64(m.MeteringSpoolBytes) == 0 {
 		t.Fatal("spool size gauge is 0 while events are spooled")
 	}
+	if testutil.ToFloat64(m.MeteringStalls) < 1 {
+		t.Fatal("the stall watchdog moved the events but gateway_metering_stalls_total did not count it")
+	}
 
 	if err := kafka.Unpause(ctx); err != nil {
 		t.Fatal(err)

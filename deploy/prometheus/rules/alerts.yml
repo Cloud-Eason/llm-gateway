@@ -73,6 +73,15 @@ groups:
           summary: "Gateway {{ $labels.instance }} is spooling usage events to disk"
           description: "Kafka is not taking events from this instance; they are replayed once it is reachable again."
 
+      - alert: MeteringKafkaStalled
+        # The stall watchdog replaced a Kafka client: a broker stopped acknowledging without refusing connections.
+        expr: sum by (instance) (increase(gateway_metering_stalls_total[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka stopped acknowledging usage events from {{ $labels.instance }}"
+          description: "The publisher replaced its Kafka client and spooled the buffered events. A hung broker or a network partition; under heavy load it can also mean metering.stall_timeout is too short."
+
       - alert: MeteringSpoolFilling
         expr: max by (instance) (gateway_metering_spool_bytes / gateway_metering_spool_limit_bytes) > 0.5
         for: 1m

@@ -239,3 +239,23 @@ tests:
             exp_annotations:
               summary: "The metering consumer is down"
               description: "Usage events accumulate in Kafka (retention 3 days); usage_daily stops advancing."
+
+  - name: a replaced Kafka client warns for 10 minutes
+    interval: 1m
+    input_series:
+      - series: 'gateway_metering_stalls_total{instance="a"}'
+        values: '0x3 1x15'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MeteringKafkaStalled
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: MeteringKafkaStalled
+        exp_alerts:
+          - exp_labels: {instance: a, severity: warning}
+            exp_annotations:
+              summary: "Kafka stopped acknowledging usage events from a"
+              description: "The publisher replaced its Kafka client and spooled the buffered events. A hung broker or a network partition; under heavy load it can also mean metering.stall_timeout is too short."
+      - eval_time: 16m
+        alertname: MeteringKafkaStalled
+        exp_alerts: []

@@ -72,6 +72,7 @@ metering:
   spool_dir: ${METERING_SPOOL_DIR:-data/metering-spool}   # Kafka unavailable: events go here; a volume, one directory per instance
   spool_max_bytes: 1073741824          # 1 GiB, about 1 million events; when full, new events are dropped and counted
   spool_max_age: 72h                   # older spooled events are not replayed (they could no longer be deduplicated)
+  stall_timeout: 15s                   # no Kafka acknowledgement for this long with events buffered: replace the client, spool them
   consumer:
     group: metering
     topic_partitions: 6

@@ -221,6 +221,7 @@ func (p *KafkaPublisher) watchStall(ctx context.Context) {
 		p.log.Warn("metering: Kafka has not acknowledged events; moving the buffered ones to the spool",
 			slog.Duration("stalled_for", p.opts.StallTimeout), slog.Int64("buffered", cur.BufferedProduceRecords()))
 		p.client.Store(next)
+		p.m.MeteringStalls.Inc()
 		p.lastAck.Store(time.Now().UnixNano()) // the next replacement waits another StallTimeout
 		p.retiring.Add(1)
 		go func() {

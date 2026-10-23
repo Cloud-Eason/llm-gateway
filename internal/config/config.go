@@ -56,10 +56,14 @@ type MeteringConfig struct {
 	// BufferEvents is the publisher's in-memory queue; when full, events are dropped and counted.
 	BufferEvents int `koanf:"buffer_events"`
 	// SpoolDir holds events Kafka could not take. It must be on a volume, and each gateway instance needs its own.
-	SpoolDir      string                 `koanf:"spool_dir"`
-	SpoolMaxBytes int64                  `koanf:"spool_max_bytes"`
-	SpoolMaxAge   time.Duration          `koanf:"spool_max_age"`
-	Consumer      MeteringConsumerConfig `koanf:"consumer"`
+	SpoolDir      string        `koanf:"spool_dir"`
+	SpoolMaxBytes int64         `koanf:"spool_max_bytes"`
+	SpoolMaxAge   time.Duration `koanf:"spool_max_age"`
+	// StallTimeout: buffered events with no acknowledgement from Kafka for this long make the publisher replace its
+	// client and spool them (a hung broker, DESIGN.md §17.3). It must exceed Kafka's normal acknowledgement latency
+	// under load, or a busy but healthy broker would trigger it.
+	StallTimeout time.Duration          `koanf:"stall_timeout"`
+	Consumer     MeteringConsumerConfig `koanf:"consumer"`
 }
 
 type MeteringConsumerConfig struct {
@@ -428,6 +432,7 @@ func (c *Config) applyDefaults() {
 	setDefault(&mc.SpoolDir, "data/metering-spool")
 	setDefault(&mc.SpoolMaxBytes, int64(1<<30))
 	setDefault(&mc.SpoolMaxAge, 72*time.Hour)
+	setDefault(&mc.StallTimeout, 15*time.Second)
 	setDefault(&mc.Consumer.Group, "metering")
 	setDefault(&mc.Consumer.TopicPartitions, int32(6))
 	setDefault(&mc.Consumer.TopicRetention, 72*time.Hour)
@@ -605,8 +610,8 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
-	if mc := c.Metering; mc.BufferEvents < 1 || mc.SpoolMaxBytes < 1<<20 || mc.SpoolMaxAge <= 0 || mc.Consumer.BatchSize < 1 {
-		errs = append(errs, errors.New("metering: buffer_events and consumer.batch_size must be positive, spool_max_bytes at least 1 MiB, spool_max_age positive"))
+	if mc := c.Metering; mc.BufferEvents < 1 || mc.SpoolMaxBytes < 1<<20 || mc.SpoolMaxAge <= 0 || mc.Consumer.BatchSize < 1 || mc.StallTimeout < time.Second {
+		errs = append(errs, errors.New("metering: buffer_events and consumer.batch_size must be positive, spool_max_bytes at least 1 MiB, spool_max_age positive, stall_timeout at least 1s"))
 	}
 	if mc := c.Metering.Consumer; mc.TopicRetention+c.Metering.SpoolMaxAge >= mc.DedupRetention {
 		errs = append(errs, fmt.Errorf("metering: consumer.topic_retention (%s) + spool_max_age (%s) must be shorter than consumer.dedup_retention (%s), or an event could be counted twice (DESIGN.md §17.6)",

@@ -53,6 +53,7 @@ type Metrics struct {
 	MeteringQueue      prometheus.Gauge       // gateway_metering_queue_events
 	MeteringSpoolBytes prometheus.Gauge       // gateway_metering_spool_bytes
 	MeteringSpoolLimit prometheus.Gauge       // gateway_metering_spool_limit_bytes (spool_max_bytes, for the alert ratio)
+	MeteringStalls     prometheus.Counter     // gateway_metering_stalls_total: Kafka clients replaced by the stall watchdog
 
 	// The following metrics are instrumented in later phases.
 	CostUSD               *prometheus.CounterVec   // llm_cost_usd_total{model, tenant} (Phase 7)
@@ -184,6 +185,10 @@ func NewMetrics() *Metrics {
 		MeteringSpoolLimit: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "gateway_metering_spool_limit_bytes", Help: "Configured size cap of the metering spool (metering.spool_max_bytes).",
 		})).(prometheus.Gauge),
+		MeteringStalls: f.register(prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "gateway_metering_stalls_total",
+			Help: "Times the metering publisher replaced its Kafka client because nothing was acknowledged for metering.stall_timeout.",
+		})).(prometheus.Counter),
 		AuthRequests: f.counter("gateway_auth_requests_total", "API key authentication outcomes.",
 			"result"),
 		AuthCacheLookups: f.counter("gateway_auth_cache_lookups_total", "Auth cache lookups by layer and result.",

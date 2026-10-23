@@ -239,7 +239,7 @@ func buildPublisher(cfg *config.Config, metrics *observability.Metrics, log *slo
 	}
 	p, err := metering.NewKafkaPublisher(metering.KafkaOptions{
 		Brokers: brokers, Topic: mc.Topic, QueueSize: mc.BufferEvents,
-		SpoolDir: mc.SpoolDir, SpoolMaxBytes: mc.SpoolMaxBytes, SpoolMaxAge: mc.SpoolMaxAge,
+		SpoolDir: mc.SpoolDir, SpoolMaxBytes: mc.SpoolMaxBytes, SpoolMaxAge: mc.SpoolMaxAge, StallTimeout: mc.StallTimeout,
 		Metrics: metrics, Logger: log,
 	})
 	if err != nil {
