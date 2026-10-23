@@ -1,0 +1,58 @@
+ Container llm-gateway-k6-run-b3a90bb7e579 Creating 
+ Container llm-gateway-k6-run-b3a90bb7e579 Created 
+
+
+  █ THRESHOLDS 
+
+    checks{phase:measure}
+    ✓ 'rate>=0' rate=100.00%
+
+    dropped_iterations{scenario:measure}
+    ✓ 'count>=0' count=0
+
+    http_req_duration{phase:measure}
+    ✓ 'max>=0' max=1.56s
+
+    http_req_failed{phase:measure}
+    ✓ 'rate>=0' rate=0.00%
+
+    http_reqs{phase:measure}
+    ✓ 'count>=0' count=24934
+
+    http_reqs{status:429}
+    ✓ 'count>=0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 49868   202.582569/s
+    checks_succeeded...: 100.00% 49868 out of 49868
+    checks_failed......: 0.00%   0 out of 49868
+
+    ✓ expected status
+    ✓ stream completed
+
+    HTTP
+    http_req_duration..............: min=1.17s med=1.18s avg=1.19s p(90)=1.21s p(95)=1.23s p(99)=1.31s p(99.9)=1.46s max=1.56s count=24934
+      { expected_response:true }...: min=1.17s med=1.18s avg=1.19s p(90)=1.21s p(95)=1.23s p(99)=1.31s p(99.9)=1.46s max=1.56s count=24934
+      { phase:measure }............: min=1.17s med=1.18s avg=1.19s p(90)=1.21s p(95)=1.23s p(99)=1.31s p(99.9)=1.46s max=1.56s count=24934
+    http_req_failed................: 0.00%  0 out of 24934
+      { phase:measure }............: 0.00%  0 out of 24934
+    http_reqs......................: 24934  101.291285/s
+      { phase:measure }............: 24934  101.291285/s
+      { status:429 }...............: 0      0/s
+
+    EXECUTION
+    dropped_iterations.............: 0      0/s
+      { scenario:measure }.........: 0      0/s
+    iteration_duration.............: min=1.18s med=1.18s avg=1.19s p(90)=1.21s p(95)=1.23s p(99)=1.31s p(99.9)=1.46s max=1.56s count=24934
+    iterations.....................: 24934  101.291285/s
+    vus............................: 123    min=15         max=281
+    vus_max........................: 400    min=400        max=400
+
+    NETWORK
+    data_received..................: 270 MB 1.1 MB/s
+    data_sent......................: 7.9 MB 32 kB/s
+
+
+
