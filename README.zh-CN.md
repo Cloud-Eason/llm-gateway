@@ -106,6 +106,9 @@ dashboard 由 `tools/dashgen` 生成（`make dashboards`），`go run ./tools/da
 | `internal/cache` | 响应缓存：精确缓存、singleflight、语义缓存（RediSearch HNSW、TEI 向量、语言白名单、embedding 并发上限） |
 | `tools/semeval` | 语义缓存阈值评测：数据集下载与生成、句对与检索评测、语言识别检查 |
 | `tools/cachereplay` | 负载下的 embedding 延迟、放弃请求与并发上限实验 |
+| `loadtest/` | 压测：compose 覆盖文件（CPU 绑核、内存上限、Nginx）、k6 脚本、各场景执行脚本、已提交的结果 |
+| `tools/loadreport` | 根据已提交的压测结果生成 `docs/loadtest-report.md` |
+| `tools/clockcheck` | 测量前检查 WSL2 虚拟机时钟（相对宿主机的速率、墙上时钟跳变、调度停顿） |
 | `internal/testinfra` | 集成测试用的 testcontainers（每个测试独立 schema / Redis 前缀） |
 | `migrations/` | goose SQL 迁移，embed 进二进制 |
 
@@ -142,3 +145,18 @@ multilingual-e5-small，test 划分，阈值在 tune 划分上选定；索引为
 - **Embedding 延迟**（multilingual-e5-small，text-embeddings-inference 纯 CPU，4 vCPU）：单个问题约 15ms，吞吐上限约 90 次/秒；语义查找在 50 次/秒以内时 P99 不超过 150ms 预算。默认每个网关实例最多 8 个 embedding 调用同时在途：到 120 次/秒时超时率仍 ≤ 0.6%（不设上限时 97% 超时），超出上限的查找立即跳过语义缓存。详见 DESIGN.md §16.11 与 [`tools/cachereplay/results/`](tools/cachereplay/results/)。
 
 ![检索评测：各比率随阈值的变化](tools/semeval/results/intfloat_multilingual-e5-small_retrieval.svg)
+
+## 压测
+
+在一台开发机上测量网关本身的开销和负载下的行为（DESIGN.md §18）。核心指标是网关增加的延迟：以网关自身的处理耗时直方图为准，并用同样的负载分别经过网关和直连 mock 上游做交叉验证。每轮都用固定到达速率（k6 `constant-arrival-rate`，避免协同遗漏），开启 Kafka 计量，至少重复 3 次，并检查用量账本记录的请求数与 k6 完成的请求数完全一致。压测机、网关和依赖服务绑在同一台 4 vCPU WSL2 虚拟机的不同核上，因此测出的上限属于这台机器，而不是网关。
+
+结果见 [`docs/loadtest-report.md`](docs/loadtest-report.md)，由 `go run ./tools/loadreport` 根据 [`loadtest/results/`](loadtest/results/) 生成——测量仍在进行中。复现方法：
+
+```bash
+METERING_BROKERS=kafka:9092 ADMIN_TOKEN=... docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.loadtest.yml \
+  --profile metering --profile obs up -d
+loadtest/calibrate.sh                                   # 先确认 mock 不是瓶颈（§18.4）
+MODE=unary RATES="150 300 450" loadtest/baseline.sh     # 经过网关和直连 mock，各 3 轮
+loadtest/streams.sh; KIND=error loadtest/fault.sh; PART=rpm loadtest/multi.sh
+go run ./tools/loadreport
+```
