@@ -9,7 +9,7 @@ scrape_configs:
   - job_name: gateway
     # With multiple instances (docker compose --scale gateway=3) DNS returns every replica, and each instance is scraped separately.
     dns_sd_configs:
-      - names: [gateway]
+      - names: [gateway, gateway-2, gateway-3]   # gateway-2/-3 exist only in the load-test multi-instance setup
         type: A
         port: 8080
         refresh_interval: 5s   # default is 30s: when the gateway starts after Prometheus or scales, discovery could take up to 30s

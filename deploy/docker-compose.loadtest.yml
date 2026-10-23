@@ -1,0 +1,97 @@
+# Load-test overlay (DESIGN.md §18): CPU pinning, memory limits, k6, and a multi-instance setup behind Nginx.
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.loadtest.yml --profile metering --profile obs up -d
+#   add --profile multi for three gateway instances behind Nginx, --profile embedding for TEI (cache replay only).
+# loadtest/run.sh drives it. Defaults follow §18.2 (cores) and §18.6 (memory); every value can be overridden per scenario.
+#
+# Cores: k6 on CPUSET_K6 (0), gateways on CPUSET_GATEWAY (1-2), everything else on CPUSET_DEPS (3), TEI on CPUSET_TEI.
+# Pinning binds containers to the WSL2 VM's vCPUs; it cannot keep Windows processes off them (§18.2).
+
+x-deps: &deps
+  cpuset: ${CPUSET_DEPS:-3}
+
+services:
+  gateway:
+    cpuset: ${CPUSET_GATEWAY:-1-2}
+    mem_limit: ${MEM_GATEWAY:-512m}
+    environment:
+      GATEWAY_RATELIMIT__INSTANCES: ${RATELIMIT_INSTANCES:-1}
+      GATEWAY_CACHE__EMBEDDING__MAX_IN_FLIGHT: ${EMBED_MAX_IN_FLIGHT:-8}
+
+  # Instances 2 and 3 (profile multi): the same gateway, no host ports, each with its own metering spool (§17.7).
+  gateway-2:
+    profiles: [multi]
+    extends: { file: docker-compose.yml, service: gateway }
+    ports: !reset []
+    cpuset: ${CPUSET_GATEWAY_2:-1-2}
+    mem_limit: ${MEM_GATEWAY:-384m}
+    volumes: !override [gateway-spool-2:/var/lib/gateway/spool]
+    environment:
+      GATEWAY_RATELIMIT__INSTANCES: ${RATELIMIT_INSTANCES:-3}
+      GATEWAY_CACHE__EMBEDDING__MAX_IN_FLIGHT: ${EMBED_MAX_IN_FLIGHT:-4}
+
+  gateway-3:
+    profiles: [multi]
+    extends: { file: docker-compose.yml, service: gateway }
+    ports: !reset []
+    cpuset: ${CPUSET_GATEWAY_3:-1-2}
+    mem_limit: ${MEM_GATEWAY:-384m}
+    volumes: !override [gateway-spool-3:/var/lib/gateway/spool]
+    environment:
+      GATEWAY_RATELIMIT__INSTANCES: ${RATELIMIT_INSTANCES:-3}
+      GATEWAY_CACHE__EMBEDDING__MAX_IN_FLIGHT: ${EMBED_MAX_IN_FLIGHT:-4}
+
+  nginx:
+    profiles: [multi]
+    image: nginx:1.30.6-alpine
+    # nginx-3.conf: three instances (rate-limiting scenario); nginx-2.conf: two (cache replay). Nginx resolves every
+    # upstream at startup, so the config must list only instances that run.
+    volumes:
+      - "../loadtest/${NGINX_CONF:-nginx-3.conf}:/etc/nginx/nginx.conf:ro"
+    ports: ["${NGINX_HOST_PORT:-8088}:8088"]
+    depends_on:
+      gateway: { condition: service_started }
+      gateway-2: { condition: service_started }
+      gateway-3: { condition: service_started, required: false }
+    <<: *deps
+    mem_limit: 64m
+
+  k6:
+    profiles: [loadtest]
+    image: grafana/k6:2.3.0
+    cpuset: ${CPUSET_K6:-0}
+    mem_limit: ${MEM_K6:-1g}
+    volumes:
+      - ../loadtest:/loadtest
+      - ../tools/semeval/data/anchors.jsonl:/data/anchors.jsonl:ro   # question pool for the cache replay
+    working_dir: /loadtest
+    restart: "no"
+
+  mockllm:
+    <<: *deps
+    mem_limit: 128m
+  mockllm-b:
+    <<: *deps
+    mem_limit: 128m
+  postgres:
+    <<: *deps
+    mem_limit: 384m
+  redis:
+    <<: *deps
+    mem_limit: 256m
+  redis-cache:
+    <<: *deps
+  kafka:
+    <<: *deps
+  metering:
+    <<: *deps
+    mem_limit: 128m
+  prometheus:
+    <<: *deps
+  grafana:
+    <<: *deps
+  embedding:
+    cpuset: ${CPUSET_TEI:-2-3}
+
+volumes:
+  gateway-spool-2: { name: llm-gateway_gateway-spool-2 }
+  gateway-spool-3: { name: llm-gateway_gateway-spool-3 }
