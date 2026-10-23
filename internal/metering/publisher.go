@@ -71,7 +71,7 @@ type KafkaPublisher struct {
 	closed bool
 	queue  chan []byte
 
-	lastAck  atomic.Int64   // unix nanos of the last acknowledgement (or of the last client replacement)
+	lastAck  atomic.Int64   // unix nanos when waiting for Kafka last made progress: an acknowledgement, a client replacement, or records buffered after the buffer was empty
 	retiring sync.WaitGroup // stalled clients being closed; their records are still being spooled
 
 	loopDone   chan struct{}
@@ -170,7 +170,13 @@ func (p *KafkaPublisher) loop() {
 	defer close(p.loopDone)
 	for b := range p.queue {
 		p.m.MeteringQueue.Set(float64(len(p.queue)))
-		p.client.Load().TryProduce(context.Background(), recordOf(b), p.onProduced)
+		cl := p.client.Load()
+		if cl.BufferedProduceRecords() == 0 {
+			// Nothing was waiting: the wait for an acknowledgement starts now. Without this, the first records after an
+			// idle period longer than stall_timeout would look stalled the moment they were buffered.
+			p.lastAck.Store(time.Now().UnixNano())
+		}
+		cl.TryProduce(context.Background(), recordOf(b), p.onProduced)
 	}
 }
 

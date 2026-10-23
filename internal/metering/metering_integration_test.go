@@ -408,3 +408,25 @@ func TestStartupRefusesUnsafeRetention(t *testing.T) {
 		t.Fatalf("EnsureTopic = %v, want a RetentionError", err)
 	}
 }
+
+// Idle periods longer than the stall timeout are not stalls: the first events after them must not make the watchdog
+// replace the client (a false trigger found in the Phase 8 wiring run).
+func TestNoStallAfterIdle(t *testing.T) {
+	p := newPipeline(t)
+	m := observability.NewMetrics()
+	// StallTimeout 2s; a 1.5s linger keeps each burst buffered long enough for the once-a-second watchdog to see it.
+	pub := p.publisher(t.TempDir(), m, kgo.ProducerLinger(1500*time.Millisecond))
+	defer pub.Close(context.Background())
+	for round := 0; round < 3; round++ {
+		for i := 0; i < 5; i++ {
+			pub.Publish(p.event(i))
+		}
+		time.Sleep(4 * time.Second) // idle for twice the stall timeout
+	}
+	if n := testutil.ToFloat64(m.MeteringStalls); n != 0 {
+		t.Fatalf("the watchdog fired %v times on a healthy Kafka after idle periods", n)
+	}
+	if sent := testutil.ToFloat64(m.MeteringEvents.WithLabelValues("sent")); sent != 15 {
+		t.Fatalf("sent %v of 15 events", sent)
+	}
+}
