@@ -134,9 +134,10 @@ T1=$(date +%s.%N)
 [ "$RECOVERY" -gt 0 ] && { log "sampling ${RECOVERY}s of recovery"; sleep "$RECOVERY"; }
 kill $SAMPLER $STEPPER 2>/dev/null || true
 CLOCK_END=$(winclock 2>/dev/null || echo "")
-python3 -I - "$DIR" "$CLOCKSOURCE" "$CLOCK_START" "$CLOCK_END" "$T0" "$T1" <<'PY'
-import json, sys
+python3 -I - "$DIR" "$CLOCKSOURCE" "$CLOCK_START" "$CLOCK_END" "$T0" "$T1" "$WARMUP" "$DURATION" "$RECOVERY" <<'PY'
+import datetime, json, sys
 d, source, start, end, t0, t1 = sys.argv[1:7]
+warmup, duration, recovery = map(int, sys.argv[7:10])
 clock = {"clocksource": source, "vm_to_host_ratio": None, "wall_clock_steps": []}
 if start and end:
     m0, w0 = map(float, start.split())
@@ -149,6 +150,14 @@ for line in open(f"{d}/clock_steps.txt"):
 clock["valid"] = not any(s["during_k6"] for s in clock["wall_clock_steps"])
 m = json.load(open(f"{d}/manifest.json"))
 m["clock"] = clock
+# Absolute times on the VM's wall clock, which Prometheus stamps samples with. With NTP paused the VM falls behind the
+# host, so dashboards and screenshots use these ranges, never "last N minutes" (§18.8).
+def span(a, b):
+    iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).isoformat(timespec="milliseconds")
+    return {"from_ms": int(a * 1000), "to_ms": int(b * 1000), "from": iso(a), "to": iso(b)}
+t0f, t1f = float(t0), float(t1)
+m["time_range"] = {"k6": span(t0f, t1f), "measured": span(t0f + warmup + 5, t0f + warmup + duration),
+                   "grafana": span(t0f - 30, t1f + recovery + 5)}
 json.dump(m, open(f"{d}/manifest.json", "w"), indent=2)
 print("clock:", json.dumps({k: v for k, v in clock.items() if k != "wall_clock_steps"}), "steps during k6:",
       sum(s["during_k6"] for s in clock["wall_clock_steps"]))
