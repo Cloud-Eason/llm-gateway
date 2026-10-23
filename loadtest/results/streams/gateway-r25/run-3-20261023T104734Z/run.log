@@ -1,0 +1,3 @@
+[10:47:37] k6: streams/gateway-r25 run 3, gateway stream at 25/s, warm-up 30s, measure 400s
+[10:55:09] sampling 90s of recovery
+[10:57:01] done: loadtest/results/streams/gateway-r25/run-3-20261023T104734Z
