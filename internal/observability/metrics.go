@@ -48,6 +48,11 @@ type Metrics struct {
 	CacheWriteDropped   *prometheus.CounterVec   // llm_cache_write_dropped_total{layer}
 	CacheVersionChanges *prometheus.CounterVec   // llm_cache_version_changes_total{target}
 
+	// Usage metering publisher (Phase 7a, DESIGN.md §17.3). CostUSD is below (registered in Phase 1).
+	MeteringEvents     *prometheus.CounterVec // gateway_metering_events_total{result}
+	MeteringQueue      prometheus.Gauge       // gateway_metering_queue_events
+	MeteringSpoolBytes prometheus.Gauge       // gateway_metering_spool_bytes
+
 	// The following metrics are instrumented in later phases.
 	CostUSD               *prometheus.CounterVec   // llm_cost_usd_total{model, tenant} (Phase 7)
 	CacheHits             *prometheus.CounterVec   // llm_cache_hits_total{layer} (Phase 6)
@@ -166,6 +171,15 @@ func NewMetrics() *Metrics {
 			"layer"),
 		CacheVersionChanges: f.counter("llm_cache_version_changes_total", "Observed model version changes per target (cache entries of older versions become misses).",
 			"target"),
+		MeteringEvents: f.counter("gateway_metering_events_total",
+			"Usage events by result: sent, spooled, replayed, dropped_buffer_full, dropped_spool_full, dropped_too_old.",
+			"result"),
+		MeteringQueue: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "gateway_metering_queue_events", Help: "Usage events waiting in the publisher's in-memory queue.",
+		})).(prometheus.Gauge),
+		MeteringSpoolBytes: f.register(prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "gateway_metering_spool_bytes", Help: "Bytes of usage events in the disk spool, waiting for Kafka.",
+		})).(prometheus.Gauge),
 		AuthRequests: f.counter("gateway_auth_requests_total", "API key authentication outcomes.",
 			"result"),
 		AuthCacheLookups: f.counter("gateway_auth_cache_lookups_total", "Auth cache lookups by layer and result.",
