@@ -2,7 +2,7 @@
 
 # llm-gateway
 
-A high-performance LLM inference gateway and observability platform (Go). Current status: **Phase 5 — metrics, SLO alerting and Grafana dashboard** (Phase 1: OpenAI-compatible API, streaming proxy, mock upstream, metrics framework; Phase 2: multi-tenancy, API key authentication, Admin API; Phase 3: distributed rate limiting and upstream protection; Phase 4: key pools, circuit breaking, retries and fallback). See [docs/DESIGN.md](docs/DESIGN.md) for the design document.
+A high-performance LLM inference gateway and observability platform (Go). Current status: **Phase 6 — response cache: exact, singleflight and semantic, with a measured threshold** (Phase 1: OpenAI-compatible API, streaming proxy, mock upstream, metrics framework; Phase 2: multi-tenancy, API key authentication, Admin API; Phase 3: distributed rate limiting and upstream protection; Phase 4: key pools, circuit breaking, retries and fallback; Phase 5: metrics, SLO alerting and Grafana dashboard). See [docs/DESIGN.md](docs/DESIGN.md) for the design document.
 
 ## Quick start
 

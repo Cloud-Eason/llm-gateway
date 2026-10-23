@@ -2,7 +2,7 @@
 
 # llm-gateway
 
-高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 5 —— 指标、SLO 告警与 Grafana dashboard**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API；Phase 3：分布式限流与上游保护；Phase 4：Key 池、熔断、重试与 Fallback）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
+高性能 LLM 推理网关与可观测性平台（Go）。当前进度：**Phase 6 —— 响应缓存：精确缓存、singleflight 与语义缓存，阈值经实测评估**（Phase 1：OpenAI 兼容接口、流式转发、Mock 上游、指标框架；Phase 2：多租户、API Key 认证、Admin API；Phase 3：分布式限流与上游保护；Phase 4：Key 池、熔断、重试与 Fallback；Phase 5：指标、SLO 告警与 Grafana dashboard）。设计文档见 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 快速开始
 
