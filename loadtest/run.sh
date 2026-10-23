@@ -154,6 +154,13 @@ print("clock:", json.dumps({k: v for k, v in clock.items() if k != "wall_clock_s
       sum(s["during_k6"] for s in clock["wall_clock_steps"]))
 PY
 gzip -f "$DIR/requests.csv"
+# A wall-clock step while k6 ran corrupts its durations: the run is void. Keep its files for inspection under an
+# -invalid name (the report ignores them) and exit 3 so the caller runs it again.
+if [ "$(python3 -I -c "import json; print(json.load(open('$DIR/manifest.json'))['clock']['valid'])")" != True ]; then
+  mv "$DIR" "$DIR-invalid"
+  echo "[$(date -u +%T)] void: the wall clock stepped while k6 ran; files kept in $DIR-invalid, run again" >&2
+  exit 3
+fi
 
 # Prometheus over the measured window, padded 5s at the start for k6's container start-up (wall clock, §18.5).
 python3 -I - "$DIR/prometheus.json" "$PROM" "$T0" "$T1" "$WARMUP" "$DURATION" "$RECOVERY" <<'EOF'
