@@ -254,6 +254,13 @@ func (w *report) knees() {
 		}
 		w.p("")
 	}
+	if rs := w.sel("baseline", "knee-unary"); len(rs) > 0 && rs[len(rs)-1].Knee != nil && rs[len(rs)-1].Knee.KneeRate != nil {
+		k := rs[len(rs)-1].Knee
+		w.p("Unary knee: **%s/s**, by the rule \"%s\". The rule was settled during the measurements, after this search had run; the design "+
+			"only said \"the rate where the P99 starts to rise\". The full curve is above; "+
+			"iterations are dropped from %s/s.", rate(*k.KneeRate), k.Rule, ptr(k.FirstDropping, 0))
+		w.p("")
+	}
 	measuredRates := func(mode string) string {
 		var out []string
 		for _, l := range w.labels("baseline", mode+"-gateway-") {

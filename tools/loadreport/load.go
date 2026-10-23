@@ -115,7 +115,10 @@ type meteringCheck struct {
 }
 
 type kneeResult struct {
-	Stages []struct {
+	Rule          string   `json:"rule"`
+	KneeRate      *float64 `json:"knee_rate"`
+	FirstDropping *float64 `json:"first_dropping_rate"`
+	Stages        []struct {
 		Rate    float64  `json:"rate"`
 		N       int      `json:"n"`
 		P50     *float64 `json:"p50_ms"`

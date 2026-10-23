@@ -85,6 +85,8 @@ k6 drives the mock directly, with the same pinning and dependencies. Bounds: una
 | 150 | 4500 | 1185.79 | 1242.21 | 0 | 0 |
 | 200 | 5985 | 1195.43 | 1419.75 | 0 | 0 |
 
+Unary knee: **600/s**, by the rule "highest stage with P99 <= 2.0 x the lowest stage's P99, no dropped iterations, no failures (settled during the measurements)". The rule was settled during the measurements, after this search had run; the design only said "the rate where the P99 starts to rise". The full curve is above; iterations are dropped from 800/s.
+
 Unary: measured runs: 150, 300, 450/s. Streaming: no rise of the P99 that could be told apart from the mock's own limit (50-token streams miss their bound direct to the mock above 100/s, see the calibration), so **no streaming knee of the gateway was observed within the range the mock can serve**; measured runs: none yet, inside the verified range (§18.7).
 
 ### Unary (non-streaming)

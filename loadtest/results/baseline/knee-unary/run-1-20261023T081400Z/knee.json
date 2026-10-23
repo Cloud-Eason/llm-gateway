@@ -1,7 +1,8 @@
 {
-  "rule": "highest stage with P99 <= 2.0 x the lowest stage's P99, no dropped iterations, no failures",
+  "rule": "highest stage with P99 <= 2.0 x the lowest stage's P99, no dropped iterations, no failures (settled during the measurements)",
   "lowest_stage_p99_ms": 62.675779,
   "knee_rate": 600.0,
+  "first_dropping_rate": 800.0,
   "stages": [
     {
       "rate": 50.0,

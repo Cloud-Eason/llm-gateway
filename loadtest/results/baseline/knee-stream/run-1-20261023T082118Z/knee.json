@@ -1,7 +1,8 @@
 {
-  "rule": "highest stage with P99 <= 2.0 x the lowest stage's P99, no dropped iterations, no failures",
+  "rule": "none: no streaming knee is claimed (mock limit first)",
   "lowest_stage_p99_ms": 1191.576223,
-  "knee_rate": 25.0,
+  "knee_rate": null,
+  "first_dropping_rate": 50.0,
   "stages": [
     {
       "rate": 25.0,
