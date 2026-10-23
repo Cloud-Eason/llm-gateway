@@ -1,4 +1,4 @@
-# LLM Gateway Design Document (v0.8 draft: §5.5 and §16.9–§16.14 revised, pending confirmation)
+# LLM Gateway Design Document (v0.8, confirmed: §5.5 and §16.9–§16.15 revised)
 
 > This document is the design baseline written before any code: overall architecture, core interfaces, data model, and key design trade-offs.
 > Once confirmed, each Phase is implemented against it; any deviation found during implementation is recorded back here.
@@ -615,7 +615,7 @@ Environment variable overrides: `GW_SERVER__ADDR=:9090` (a double underscore den
 | 5 | Dashboards + alert rules | Mostly Grafana JSON |
 | 6 | Exact cache + singleflight + semantic cache + threshold evaluation | Depends on the embedding choice (TBD) |
 | 7 | Kafka metering + RabbitMQ batch processing | The largest Phase; may be split into 7a/7b |
-| 8 | k6, multi-instance, report, README | OTel/Jaeger optional, left for last. Multi-instance runs divide the embedding `max_in_flight` among the gateway instances (§16.11) |
+| 8 | k6, multi-instance, report, README; cache hit-rate replay (§16.11, moved from Phase 6) | OTel/Jaeger optional, left for last. Multi-instance runs divide the embedding `max_in_flight` among the gateway instances (§16.11) |
 
 **About numbers**: every metric comes only from reproducible script runs under `loadtest/`, and the report records hardware, container CPU limits, mock latency configuration, k6 parameters and the git commit. Metrics that have not been measured are not reported.
 
@@ -681,6 +681,13 @@ Environment variable overrides: `GW_SERVER__ADDR=:9090` (a double underscore den
 - Rules: `deploy/prometheus/rules/` (19 SLO recording and burn-rate rules, 5 resilience and dependency alerts); `make test-rules` (promtool check + test, 4 fast/slow burn and SLI definition cases, 7 alert cases) all pass. Mutation testing was done: after putting 429 back into the denominator, the "429 excluded from the denominator" case fails (expected 91, got 9).
 - Dashboards: `tools/dashgen` generates 27 panels (4 groups); `make dashboards` also validates the PromQL of 30 panel expressions with promtool; a unit test ensures the committed JSON matches the generator. With the compose stack up and smoke run, `dashgen -check` queries every panel: all have data except the exempted ones (cost ×2, cache ×2, balance ×1 exempt); Grafana has loaded the dashboard, and Prometheus loaded 5 groups / 24 rules, all health=ok. The "both primary and backup fail" 502 that smoke injects deliberately triggered `GatewayErrorBudgetBurnFast/Slow` under low traffic, as expected.
 - Implementation findings are in §12, item 6 (Prometheus DNS service discovery refresh interval).
+
+**Phase 6 (done, tag `phase-6`)**
+- Response cache (§16): a separate Redis Stack cache instance (`maxmemory` 400mb under a 512m container limit, `allkeys-lru`); exact cache with singleflight and streaming replay; semantic cache on a RediSearch HNSW index with TEI embeddings; target prices and "cost saved" metrics; per-tenant semantic switch.
+- Threshold evaluation (§16.10, `tools/semeval`): public pairs (QQP, PAWS, PAWS-X zh) plus 2,072 self-built English test pairs (1,006 hard negatives; LLM blind review, cross-checked by a second LLM session, confirmed by the author); pairwise and retrieval evaluation at 1k/5k/20k entries with Wilson intervals. multilingual-e5-small: English threshold 0.993 (correct hits 19.6%, wrong + false hits 0.9%); no safe threshold for PAWS-X zh. bge-small-en-v1.5 compared (0.988, 22.4%).
+- Safety defaults from the evaluation (§16.9): `semantic_threshold` 0.993; `semantic_languages: [en]` with a measured language detector (`tools/semeval/langcheck`); a startup warning when the embedding model is not the evaluated one.
+- Embedding under load (§16.11, `tools/cachereplay`): about 15ms per lookup, saturating near 90/s on 4 vCPUs; TEI drops queued requests whose client left but wastes work on in-progress batches under sustained overload; `max_in_flight` 8 per instance keeps timeouts at or under 0.6% up to 120 lookups/s.
+- Tests: unit and integration tests (real Redis Stack, simulated embedding service) for the cache paths, the language whitelist and the in-flight cap; the testcontainers Redis wait was raised after one flaky start (§16.14). The hit-rate replay moved to Phase 8.
 
 ## 10. Phase 2 detailed design: multi-tenancy, authentication, and Admin API (v0.3, confirmed)
 
@@ -1381,7 +1388,7 @@ SLI    = 1 − errors / total
 - End-to-end: bring up the compose stack (`obs` profile), run smoke to generate traffic, then query every dashboard panel's expression via the Prometheus API and assert that each returns data. **Exemptions** (annotated on the panel and listed explicitly in the check script): all cache-group panels (no data until Phase 6), the spend-by-tenant/model panels (`llm_cost_usd_total` is written from Phase 7 on), and upstream balance (the mock upstream in compose has no balance endpoint). Confirm via the Grafana API that the dashboard is loaded.
 - Commits: metrics, rules and tests, dashboard generator and JSON, docs, in several commits, finally tagged `phase-5`.
 
-## 16. Phase 6 detailed design: response cache (v0.7, confirmed)
+## 16. Phase 6 detailed design: response cache (v0.8, confirmed)
 
 ### 16.1 Position in the request path
 
@@ -1612,7 +1619,8 @@ Findings:
 
 ### 16.11 Hit rate on a replay dataset
 
-- Hit rate depends entirely on the request distribution, so **no single number is reported**. The replay experiment (mock upstream, `tools/cachereplay`) states its assumptions explicitly:
+- **Moved to Phase 8** (decided at the end of Phase 6): the hit-rate replay runs through the whole stack (gateway, mock upstream, cache instance, embedding service), which is what Phase 8's load-test setup (k6, CPU pinning, recorded configuration) provides; a separate replay driver now would duplicate it. Phase 6 measured the embedding service itself — latency, abandoned requests and the in-flight cap, below.
+- Hit rate depends entirely on the request distribution, so **no single number is reported**. The replay experiment (mock upstream) states its assumptions explicitly:
   - Unique question pool size K, total requests N, and the question selection distribution (uniform, Zipf s = 1.0, Zipf s = 1.2);
   - Paraphrase ratio (what fraction of repeated requests are paraphrases rather than verbatim; only the semantic cache can hit these);
   - Fraction of requests with temperature = 0 / explicit allow;
@@ -1684,4 +1692,4 @@ The dashboard's cache group (the Phase 5 placeholder panels) is replaced with: h
 
 ### 16.15 Deliverables and commits
 
-Cache Redis instance and config; target prices and usage breakdown parsing; exact cache; singleflight; streaming replay; semantic cache and embedding client; tenant switch (migration + Admin API); metrics and dashboard; `tools/semeval` (dataset generation, pairwise and retrieval evaluation, run after the dataset is reviewed); `tools/cachereplay` (replay experiment). Several commits; after the evaluation and replay results are written into the docs, tag `phase-6`.
+Cache Redis instance and config; target prices and usage breakdown parsing; exact cache; singleflight; streaming replay; semantic cache and embedding client; tenant switch (migration + Admin API); metrics and dashboard; `tools/semeval` (dataset generation, pairwise and retrieval evaluation, run after the dataset is reviewed); `tools/cachereplay` (embedding latency, abandoned requests, in-flight cap; the hit-rate replay moved to Phase 8, §16.11). Several commits; after the evaluation and embedding measurements are written into the docs, tag `phase-6`.
