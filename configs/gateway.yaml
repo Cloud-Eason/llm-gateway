@@ -112,7 +112,8 @@ providers:
     keys:                      # two keys, to demonstrate key pool key switching and cooldown
       - { id: m0, secret: mock-key-0 }
       - { id: m1, secret: mock-key-1 }
-    timeouts: { connect: 2s, ttft: 5s, idle: 10s, total: 60s }
+    # MOCK_TIMEOUT_*: overridden only by the hang fault-injection runs (loadtest/configs/hang.env, DESIGN.md §18.7).
+    timeouts: { connect: 2s, ttft: 5s, idle: ${MOCK_TIMEOUT_IDLE:-10s}, total: ${MOCK_TIMEOUT_TOTAL:-60s} }
     limits: { rpm: 0, tpm: 0, max_concurrency: 1000 }   # 0 = unlimited
 
   - name: mock-b
@@ -120,7 +121,7 @@ providers:
     base_url: ${MOCK_B_BASE_URL:-http://localhost:9001/v1}
     keys:
       - { id: b0, secret: mock-b-key-0 }
-    timeouts: { connect: 2s, ttft: 5s, idle: 10s, total: 60s }
+    timeouts: { connect: 2s, ttft: 5s, idle: ${MOCK_TIMEOUT_IDLE:-10s}, total: ${MOCK_TIMEOUT_TOTAL:-60s} }
     limits: { rpm: 0, tpm: 0, max_concurrency: 1000 }
 
   # Model names and base_url follow each vendor's official documentation.

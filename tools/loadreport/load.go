@@ -55,9 +55,10 @@ type manifest struct {
 	} `json:"host"`
 	Mock       map[string]any `json:"mock"`
 	Containers map[string]struct {
-		Image  string `json:"image"`
-		Cpuset string `json:"cpuset"`
-		Memory int64  `json:"memory_limit_bytes"`
+		Image        string   `json:"image"`
+		Cpuset       string   `json:"cpuset"`
+		Memory       int64    `json:"memory_limit_bytes"`
+		EnvOverrides []string `json:"env_overrides"`
 	} `json:"containers"`
 	Clock struct {
 		Source string   `json:"clocksource"`

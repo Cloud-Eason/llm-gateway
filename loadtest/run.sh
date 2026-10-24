@@ -68,7 +68,7 @@ for name in sh("docker", "ps", "--format", "{{.Names}}").splitlines():
     info = json.loads(sh("docker", "inspect", name))[0]
     hc = info["HostConfig"]
     containers[name] = {"image": info["Config"]["Image"], "cpuset": hc.get("CpusetCpus"), "memory_limit_bytes": hc.get("Memory"),
-        "env_overrides": sorted(e for e in info["Config"]["Env"] if e.startswith("GATEWAY_"))}
+        "env_overrides": sorted(e for e in info["Config"]["Env"] if e.startswith(("GATEWAY_", "MOCK_TIMEOUT_")) and not e.endswith("="))}
 cpu = next((l.split(":", 1)[1].strip() for l in open("/proc/cpuinfo") if l.startswith("model name")), "")
 manifest = {
     "scenario": "$SCENARIO", "label": "$LABEL", "run": int("$RUN"), "stamp": "$STAMP",

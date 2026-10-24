@@ -16,6 +16,9 @@ services:
     environment:
       GATEWAY_RATELIMIT__INSTANCES: ${RATELIMIT_INSTANCES:-1}
       GATEWAY_CACHE__EMBEDDING__MAX_IN_FLIGHT: ${EMBED_MAX_IN_FLIGHT:-8}
+      # Mock targets' timeouts, empty = the config's defaults; set from loadtest/configs/hang.env by loadtest/fault.sh.
+      MOCK_TIMEOUT_TOTAL: ${MOCK_TIMEOUT_TOTAL:-}
+      MOCK_TIMEOUT_IDLE: ${MOCK_TIMEOUT_IDLE:-}
 
   # Instances 2 and 3 (profile multi): the same gateway, no host ports, each with its own metering spool (§17.7).
   gateway-2:

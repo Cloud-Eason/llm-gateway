@@ -62,9 +62,10 @@ func fail(err error) {
 }
 
 type report struct {
-	b       *strings.Builder
-	runs    []*run
-	results string
+	b             *strings.Builder
+	runs          []*run
+	results       string
+	breakerOpened map[string]spread // fault kind → seconds until the breaker left closed
 }
 
 func (w *report) p(format string, args ...any) { fmt.Fprintf(w.b, format+"\n", args...) }
@@ -497,6 +498,16 @@ func (w *report) fault() {
 	if len(kinds) == 0 {
 		return
 	}
+	w.breakerOpened = map[string]spread{}
+	defer func() {
+		if len(w.breakerOpened) < 2 {
+			return
+		}
+		w.p("**Breaker reaction**: time from injecting the fault to the primary's breaker leaving the closed state (median, range; 5 s scrapes): "+
+			"errors %s s; hangs %s s. Errors fail at once and fill the failure window quickly; each hang counts only when its total timeout expires.",
+			w.breakerOpened["error"].f(0), w.breakerOpened["hang"].f(0))
+		w.p("")
+	}()
 	w.p("## Scenario 4: fault injection")
 	w.p("")
 	w.p("Unary requests through the gateway at 150/s; after a 30 s warm-up, 60 s healthy, then the primary mock fails (errors: `error_rate` 0.5; " +
@@ -506,6 +517,13 @@ func (w *report) fault() {
 		for _, l := range w.labels("fault", k+"-") {
 			rs := w.sel("fault", l)
 			w.p("### %s", map[string]string{"error": "50% errors", "hang": "50% hangs"}[k])
+			w.p("")
+			w.p("Mock targets' total timeout in these runs: **%s**.", mockTimeout(rs[0]))
+			if k == "hang" {
+				w.p(" A hung non-streaming request is detected **only by the target's total timeout** (the TTFT and idle timeouts apply to streams), so the total " +
+					"timeout sets how fast failures reach the breaker. These runs use `loadtest/configs/hang.env` instead of the repository's 60 s, which suits " +
+					"scenario 2's 20 s streams but would hold each hung request for a minute (an earlier attempt with it could not apply the load, DESIGN.md §12 item 18).")
+			}
 			w.p("")
 			w.p("| Phase | n | Success (200) | P50 ms | P99 ms | Max ms |")
 			w.p("|---|---:|---:|---:|---:|---:|")
@@ -532,12 +550,44 @@ func (w *report) fault() {
 				w.faultRow(r)
 			}
 			w.p("")
+			w.breakerOpened[k] = collect(rs, func(r *run) float64 { return breakerOpenedAfter(r) })
 			w.p("Attempts and fallbacks cover the measured window; the upstream ledger covers the whole run including the warm-up. Breaker times are read from 5 s scrapes. Alerts that were already firing when a run started are listed in brackets and not counted as fired by the fault " +
 				"(the unary knee search, driven to 1,500/s before these runs, left the long-window processing-time burn alert firing for hours, and a removed instance's " +
 				"stale discovery target raised `GatewayDown`; §12 item 17).")
 			w.p("")
 		}
 	}
+}
+
+// mockTimeout is the mock targets' total timeout of a run: the override recorded in its manifest, or the default.
+func mockTimeout(r *run) string {
+	for _, c := range r.Manifest.Containers {
+		for _, e := range c.EnvOverrides {
+			if v, ok := strings.CutPrefix(e, "MOCK_TIMEOUT_TOTAL="); ok {
+				return v + " (override)"
+			}
+		}
+	}
+	return "60s (repository default)"
+}
+
+// breakerOpenedAfter is the time from applying the fault to the first scrape showing the primary target's breaker not
+// closed, in seconds (5 s scrape resolution).
+func breakerOpenedAfter(r *run) float64 {
+	if r.Fault == nil || r.Prom == nil {
+		return math.NaN()
+	}
+	for _, s := range r.Prom.Series["breaker_state"] {
+		if s.Metric["provider"] != "mock" {
+			continue
+		}
+		for _, p := range s.points() {
+			if p[0] >= r.Fault.Applied && p[1] > 0 {
+				return p[0] - r.Fault.Applied
+			}
+		}
+	}
+	return math.NaN()
 }
 
 func deref(v *float64) float64 {

@@ -215,6 +215,8 @@ Unary requests through the gateway at 150/s; after a 30 s warm-up, 60 s healthy,
 
 ### 50% errors
 
+Mock targets' total timeout in these runs: **60s (repository default)**.
+
 | Phase | n | Success (200) | P50 ms | P99 ms | Max ms |
 |---|---:|---:|---:|---:|---:|
 | healthy | 8268 (8261–8278) | 100.000 % | 53.23 (53.22–53.23) | 63.05 (62.13–63.31) | 83 (74–86) |

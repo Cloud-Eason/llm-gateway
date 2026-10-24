@@ -7,7 +7,7 @@
 # firing over the run), upstream_usage.json (the upstream ledger for mock and mock-b before and after the run),
 # phases.json (loadtest/phases.py: latency and statuses per phase, from the per-request CSV that stays out of git).
 #
-# Usage: KIND=error|hang loadtest/fault.sh   (ADMIN_TOKEN required; RATE default 150, RUNS default 3, FIRST_RUN 1)
+# Usage: KIND=error|hang loadtest/fault.sh   (ADMIN_TOKEN required, also for recreating the gateway; RATE default 150, RUNS default 3, FIRST_RUN 1)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,6 +24,16 @@ case "$KIND" in
   hang)  FAULT='{"hang_rate":0.5}' ;;
   *) echo "unknown KIND $KIND" >&2; exit 2 ;;
 esac
+
+# Hangs: a hung unary request is detected only by the target's total timeout, so these runs use the mock targets'
+# timeouts of loadtest/configs/hang.env (5 s instead of the repository's 60 s): the gateway is recreated with them and
+# recreated with the defaults at the end. run.sh records them in each manifest (containers.*.env_overrides).
+if [ "$KIND" = hang ]; then
+  COMPOSE=(docker compose --progress quiet -f deploy/docker-compose.yml -f deploy/docker-compose.loadtest.yml --profile metering --profile obs)
+  export METERING_BROKERS=kafka:9092
+  (set -a; . loadtest/configs/hang.env; "${COMPOSE[@]}" up -d --wait gateway)
+  trap '"${COMPOSE[@]}" up -d --wait gateway' EXIT
+fi
 BASE='{"latency":"50ms","jitter":"0s","ttft":"200ms","chunk_interval":"20ms","completion_tokens":50,"error_rate":0,"rate_limit_rate":0,"hang_rate":0}'
 
 ledger() {
