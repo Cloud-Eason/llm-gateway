@@ -1,0 +1,146 @@
+{
+  "scenario": "baseline",
+  "label": "stream-mock-r25",
+  "run": 1,
+  "stamp": "20261024T093427Z",
+  "target": "mock",
+  "mode": "stream",
+  "rate": 25.0,
+  "warmup_s": 30,
+  "duration_s": 400,
+  "temperature": "",
+  "ok_status": "200",
+  "script": "k6/chat.js",
+  "extra_k6_env": "K6_CSV_TIME_FORMAT=unix_micro",
+  "key_limits": {
+    "rpm": "",
+    "tpm": ""
+  },
+  "tenant_id": "",
+  "git": {
+    "commit": "8e940f4d633833708a7978a6939301d757a78a9a",
+    "dirty": false
+  },
+  "versions": {
+    "docker": "29.9.1",
+    "kernel": "6.18.54.1-microsoft-standard-WSL2"
+  },
+  "host": {
+    "cpu": "AMD Ryzen 7 6800H with Radeon Graphics",
+    "nproc": 4,
+    "docker_cpus": "4",
+    "docker_memory_bytes": "8330493952"
+  },
+  "mock": {
+    "latency": "50ms",
+    "jitter": "0s",
+    "ttft": "200ms",
+    "chunk_interval": "20ms",
+    "completion_tokens": 50,
+    "error_rate": 0,
+    "rate_limit_rate": 0,
+    "hang_rate": 0
+  },
+  "mock_b": {
+    "latency": "50ms",
+    "jitter": "0s",
+    "ttft": "200ms",
+    "chunk_interval": "20ms",
+    "completion_tokens": 50,
+    "error_rate": 0,
+    "rate_limit_rate": 0,
+    "hang_rate": 0
+  },
+  "containers": {
+    "llm-gateway-gateway-1": {
+      "image": "llm-gateway/gateway:dev",
+      "cpuset": "1-2",
+      "memory_limit_bytes": 536870912,
+      "env_overrides": [
+        "GATEWAY_ADMIN__ADDR=:8081",
+        "GATEWAY_CACHE__EMBEDDING__MAX_IN_FLIGHT=8",
+        "GATEWAY_RATELIMIT__INSTANCES=1"
+      ]
+    },
+    "llm-gateway-metering-1": {
+      "image": "llm-gateway/metering:dev",
+      "cpuset": "3",
+      "memory_limit_bytes": 134217728,
+      "env_overrides": []
+    },
+    "llm-gateway-mockllm-1": {
+      "image": "llm-gateway/mockllm:dev",
+      "cpuset": "3",
+      "memory_limit_bytes": 268435456,
+      "env_overrides": []
+    },
+    "llm-gateway-mockllm-b-1": {
+      "image": "llm-gateway/mockllm:dev",
+      "cpuset": "3",
+      "memory_limit_bytes": 268435456,
+      "env_overrides": []
+    },
+    "llm-gateway-kafka-1": {
+      "image": "apache/kafka:3.9.1",
+      "cpuset": "3",
+      "memory_limit_bytes": 1073741824,
+      "env_overrides": []
+    },
+    "llm-gateway-grafana-1": {
+      "image": "grafana/grafana:12.1.0",
+      "cpuset": "3",
+      "memory_limit_bytes": 268435456,
+      "env_overrides": []
+    },
+    "llm-gateway-prometheus-1": {
+      "image": "prom/prometheus:v3.5.0",
+      "cpuset": "3",
+      "memory_limit_bytes": 536870912,
+      "env_overrides": []
+    },
+    "llm-gateway-postgres-1": {
+      "image": "postgres:17-alpine",
+      "cpuset": "3",
+      "memory_limit_bytes": 402653184,
+      "env_overrides": []
+    },
+    "llm-gateway-redis-1": {
+      "image": "redis/redis-stack-server:7.4.0-v6",
+      "cpuset": "3",
+      "memory_limit_bytes": 268435456,
+      "env_overrides": []
+    },
+    "llm-gateway-redis-cache-1": {
+      "image": "redis/redis-stack-server:7.4.0-v6",
+      "cpuset": "3",
+      "memory_limit_bytes": 536870912,
+      "env_overrides": []
+    }
+  },
+  "clock": {
+    "clocksource": "tsc",
+    "vm_to_host_ratio": 0.9999,
+    "wall_clock_steps": [],
+    "valid": true
+  },
+  "time_range": {
+    "k6": {
+      "from_ms": 1792834470212,
+      "to_ms": 1792834903002,
+      "from": "2026-10-24T09:34:30.212+00:00",
+      "to": "2026-10-24T09:41:43.002+00:00"
+    },
+    "measured": {
+      "from_ms": 1792834505212,
+      "to_ms": 1792834900212,
+      "from": "2026-10-24T09:35:05.212+00:00",
+      "to": "2026-10-24T09:41:40.212+00:00"
+    },
+    "grafana": {
+      "from_ms": 1792834440212,
+      "to_ms": 1792834908002,
+      "from": "2026-10-24T09:34:00.212+00:00",
+      "to": "2026-10-24T09:41:48.002+00:00"
+    }
+  }
+}

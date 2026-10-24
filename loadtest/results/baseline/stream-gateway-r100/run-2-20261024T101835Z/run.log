@@ -1,0 +1,2 @@
+[10:18:37] k6: baseline/stream-gateway-r100 run 2, gateway stream at 100/s, warm-up 30s, measure 120s
+[10:21:37] done: loadtest/results/baseline/stream-gateway-r100/run-2-20261024T101835Z

@@ -1,0 +1,2 @@
+[09:52:55] k6: baseline/stream-mock-r100 run 1, mock stream at 100/s, warm-up 30s, measure 120s
+[09:55:29] done: loadtest/results/baseline/stream-mock-r100/run-1-20261024T095253Z
