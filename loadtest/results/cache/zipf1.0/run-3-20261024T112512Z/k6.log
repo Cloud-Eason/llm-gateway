@@ -1,0 +1,97 @@
+ Container llm-gateway-k6-run-1bb230f25fa6 Creating 
+ Container llm-gateway-k6-run-1bb230f25fa6 Created 
+
+
+  █ THRESHOLDS 
+
+    checks{phase:measure}
+    ✓ 'rate>=0' rate=100.00%
+
+    dropped_iterations{scenario:measure}
+    ✓ 'count>=0' count=0
+
+    http_req_duration{phase:measure}
+    ✓ 'max>=0' max=209.36ms
+
+    http_req_failed{phase:measure}
+    ✓ 'rate>=0' rate=0.00%
+
+    http_reqs{phase:measure}
+    ✓ 'count>=0' count=10001
+
+    http_reqs{status:429}
+    ✓ 'count>=0' count=0
+
+    replay_latency{cache:COALESCED}
+    ✓ 'max>=0' max=0s
+
+    replay_latency{cache:HIT-EXACT}
+    ✓ 'max>=0' max=26.13ms
+
+    replay_latency{cache:HIT-SEMANTIC}
+    ✓ 'max>=0' max=151.08ms
+
+    replay_latency{cache:MISS}
+    ✓ 'max>=0' max=209.36ms
+
+    replay_outcome{cache:BYPASS}
+    ✓ 'count>=0' count=0
+
+    replay_outcome{cache:COALESCED}
+    ✓ 'count>=0' count=0
+
+    replay_outcome{cache:HIT-EXACT}
+    ✓ 'count>=0' count=6235
+
+    replay_outcome{cache:HIT-SEMANTIC}
+    ✓ 'count>=0' count=2320
+
+    replay_outcome{cache:MISS}
+    ✓ 'count>=0' count=1446
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 10001   50.002207/s
+    checks_succeeded...: 100.00% 10001 out of 10001
+    checks_failed......: 0.00%   0 out of 10001
+
+    ✓ expected status
+
+    CUSTOM
+    replay_latency.................: min=1.13ms  med=3.77ms  avg=21.66ms p(90)=76.51ms  p(95)=86.23ms  p(99)=115.09ms max=209.36ms count=10001
+      { cache:COALESCED }..........: min=0s      med=0s      avg=0s      p(90)=0s       p(95)=0s       p(99)=0s       max=0s       count=0    
+      { cache:HIT-EXACT }..........: min=1.13ms  med=1.94ms  avg=2.8ms   p(90)=5.27ms   p(95)=6.84ms   p(99)=11.39ms  max=26.13ms  count=6235 
+      { cache:HIT-SEMANTIC }.......: min=12.27ms med=26.78ms avg=32.5ms  p(90)=55.28ms  p(95)=65.21ms  p(99)=89.39ms  max=151.08ms count=2320 
+      { cache:MISS }...............: min=52.91ms med=80.39ms avg=85.58ms p(90)=107.74ms p(95)=122.04ms p(99)=154.53ms max=209.36ms count=1446 
+    replay_outcome.................: 10001  50.002207/s
+      { cache:BYPASS }.............: 0      0/s
+      { cache:COALESCED }..........: 0      0/s
+      { cache:HIT-EXACT }..........: 6235   31.173259/s
+      { cache:HIT-SEMANTIC }.......: 2320   11.599352/s
+      { cache:MISS }...............: 1446   7.229596/s
+
+    HTTP
+    http_req_duration..............: min=1.13ms  med=3.77ms  avg=21.66ms p(90)=76.51ms  p(95)=86.23ms  p(99)=115.09ms max=209.36ms count=10001
+      { expected_response:true }...: min=1.13ms  med=3.77ms  avg=21.66ms p(90)=76.51ms  p(95)=86.23ms  p(99)=115.09ms max=209.36ms count=10001
+      { phase:measure }............: min=1.13ms  med=3.77ms  avg=21.66ms p(90)=76.51ms  p(95)=86.23ms  p(99)=115.09ms max=209.36ms count=10001
+    http_req_failed................: 0.00%  0 out of 10001
+      { phase:measure }............: 0.00%  0 out of 10001
+    http_reqs......................: 10001  50.002207/s
+      { phase:measure }............: 10001  50.002207/s
+      { status:429 }...............: 0      0/s
+
+    EXECUTION
+    dropped_iterations.............: 0      0/s
+      { scenario:measure }.........: 0      0/s
+    iteration_duration.............: min=1.43ms  med=4.43ms  avg=22.22ms p(90)=77.15ms  p(95)=87.09ms  p(99)=116.1ms  max=210.77ms count=10001
+    iterations.....................: 10001  50.002207/s
+    vus............................: 2      min=0          max=4  
+    vus_max........................: 100    min=67         max=100
+
+    NETWORK
+    data_received..................: 9.7 MB 48 kB/s
+    data_sent......................: 3.7 MB 18 kB/s
+
+
+

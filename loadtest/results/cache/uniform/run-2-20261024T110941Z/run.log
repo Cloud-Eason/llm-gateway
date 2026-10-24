@@ -1,0 +1,2 @@
+[11:09:43] k6: cache/uniform run 2, nginx unary at 50/s, warm-up 0s, measure 200s
+[11:13:37] done: loadtest/results/cache/uniform/run-2-20261024T110941Z

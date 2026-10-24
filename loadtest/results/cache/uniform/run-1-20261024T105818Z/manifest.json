@@ -1,0 +1,168 @@
+{
+  "scenario": "cache",
+  "label": "uniform",
+  "run": 1,
+  "stamp": "20261024T105818Z",
+  "target": "nginx",
+  "mode": "unary",
+  "rate": 50.0,
+  "warmup_s": 0,
+  "duration_s": 200,
+  "temperature": "",
+  "ok_status": "200",
+  "script": "k6/replay.js",
+  "extra_k6_env": "ZIPF_S=0 PARAPHRASE=0.5 SEED=1 K6_CSV_TIME_FORMAT=unix_micro",
+  "key_limits": {
+    "rpm": "",
+    "tpm": ""
+  },
+  "tenant_id": "3c7265e9-1d37-433b-a4cd-4acfa0f0409e",
+  "git": {
+    "commit": "46fdcb141fb36f3737fb0780afc012c90860a4be",
+    "dirty": false
+  },
+  "versions": {
+    "docker": "29.9.1",
+    "kernel": "6.18.54.1-microsoft-standard-WSL2"
+  },
+  "host": {
+    "cpu": "AMD Ryzen 7 6800H with Radeon Graphics",
+    "nproc": 4,
+    "docker_cpus": "4",
+    "docker_memory_bytes": "8330493952"
+  },
+  "mock": {
+    "latency": "50ms",
+    "jitter": "0s",
+    "ttft": "200ms",
+    "chunk_interval": "20ms",
+    "completion_tokens": 50,
+    "error_rate": 0,
+    "rate_limit_rate": 0,
+    "hang_rate": 0
+  },
+  "mock_b": {
+    "latency": "50ms",
+    "jitter": "0s",
+    "ttft": "200ms",
+    "chunk_interval": "20ms",
+    "completion_tokens": 50,
+    "error_rate": 0,
+    "rate_limit_rate": 0,
+    "hang_rate": 0
+  },
+  "containers": {
+    "llm-gateway-nginx-1": {
+      "image": "nginx:1.30.6-alpine",
+      "cpuset": "3",
+      "memory_limit_bytes": 67108864,
+      "env_overrides": []
+    },
+    "llm-gateway-gateway-1": {
+      "image": "llm-gateway/gateway:dev",
+      "cpuset": "1",
+      "memory_limit_bytes": 402653184,
+      "env_overrides": [
+        "GATEWAY_ADMIN__ADDR=:8081",
+        "GATEWAY_CACHE__EMBEDDING__MAX_IN_FLIGHT=4",
+        "GATEWAY_RATELIMIT__INSTANCES=2"
+      ]
+    },
+    "llm-gateway-gateway-2-1": {
+      "image": "llm-gateway/gateway:dev",
+      "cpuset": "3",
+      "memory_limit_bytes": 402653184,
+      "env_overrides": [
+        "GATEWAY_ADMIN__ADDR=:8081",
+        "GATEWAY_CACHE__EMBEDDING__MAX_IN_FLIGHT=4",
+        "GATEWAY_RATELIMIT__INSTANCES=2"
+      ]
+    },
+    "llm-gateway-embedding-1": {
+      "image": "ghcr.io/huggingface/text-embeddings-inference:cpu-1.8",
+      "cpuset": "2-3",
+      "memory_limit_bytes": 2147483648,
+      "env_overrides": []
+    },
+    "llm-gateway-metering-1": {
+      "image": "llm-gateway/metering:dev",
+      "cpuset": "3",
+      "memory_limit_bytes": 134217728,
+      "env_overrides": []
+    },
+    "llm-gateway-mockllm-1": {
+      "image": "llm-gateway/mockllm:dev",
+      "cpuset": "3",
+      "memory_limit_bytes": 268435456,
+      "env_overrides": []
+    },
+    "llm-gateway-mockllm-b-1": {
+      "image": "llm-gateway/mockllm:dev",
+      "cpuset": "3",
+      "memory_limit_bytes": 268435456,
+      "env_overrides": []
+    },
+    "llm-gateway-kafka-1": {
+      "image": "apache/kafka:3.9.1",
+      "cpuset": "3",
+      "memory_limit_bytes": 1073741824,
+      "env_overrides": []
+    },
+    "llm-gateway-grafana-1": {
+      "image": "grafana/grafana:12.1.0",
+      "cpuset": "3",
+      "memory_limit_bytes": 268435456,
+      "env_overrides": []
+    },
+    "llm-gateway-prometheus-1": {
+      "image": "prom/prometheus:v3.5.0",
+      "cpuset": "3",
+      "memory_limit_bytes": 536870912,
+      "env_overrides": []
+    },
+    "llm-gateway-postgres-1": {
+      "image": "postgres:17-alpine",
+      "cpuset": "3",
+      "memory_limit_bytes": 402653184,
+      "env_overrides": []
+    },
+    "llm-gateway-redis-1": {
+      "image": "redis/redis-stack-server:7.4.0-v6",
+      "cpuset": "3",
+      "memory_limit_bytes": 268435456,
+      "env_overrides": []
+    },
+    "llm-gateway-redis-cache-1": {
+      "image": "redis/redis-stack-server:7.4.0-v6",
+      "cpuset": "3",
+      "memory_limit_bytes": 536870912,
+      "env_overrides": []
+    }
+  },
+  "clock": {
+    "clocksource": "tsc",
+    "vm_to_host_ratio": 0.9999,
+    "wall_clock_steps": [],
+    "valid": true
+  },
+  "time_range": {
+    "k6": {
+      "from_ms": 1792839501251,
+      "to_ms": 1792839704629,
+      "from": "2026-10-24T10:58:21.251+00:00",
+      "to": "2026-10-24T11:01:44.629+00:00"
+    },
+    "measured": {
+      "from_ms": 1792839506251,
+      "to_ms": 1792839701251,
+      "from": "2026-10-24T10:58:26.251+00:00",
+      "to": "2026-10-24T11:01:41.251+00:00"
+    },
+    "grafana": {
+      "from_ms": 1792839471251,
+      "to_ms": 1792839709629,
+      "from": "2026-10-24T10:57:51.251+00:00",
+      "to": "2026-10-24T11:01:49.629+00:00"
+    }
+  }
+}

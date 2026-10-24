@@ -1,0 +1,2 @@
+[11:17:40] k6: cache/zipf1.2 run 2, nginx unary at 50/s, warm-up 0s, measure 200s
+[11:21:24] done: loadtest/results/cache/zipf1.2/run-2-20261024T111737Z
