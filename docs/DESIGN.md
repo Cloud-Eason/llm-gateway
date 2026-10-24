@@ -1930,3 +1930,100 @@ Mock configuration unless stated: non-streaming **fixed latency 50 ms with no ji
 ### 18.9 Deliverables and commits
 
 `deploy/docker-compose.loadtest.yml`, Nginx config, k6 scripts per scenario, `loadtest/run.sh`, `tools/loadreport`, the mock calibration, the five scenarios with 3+ runs each, `docs/loadtest-report.md` and screenshots, README summary. Several commits; tag `phase-8` after the report is generated from committed results.
+
+## 19. Phase 7b detailed design: async batches over RabbitMQ (DRAFT, not confirmed)
+
+**Status: draft for review. Nothing here is implemented; every decision below is open until confirmed.** This expands §5.6 (topology and API, already in the plan) and the tables of §4; where they differ, this section is the proposal.
+
+Scope: clients submit many non-streaming chat requests at once and collect the results later. The gateway stores them, a separate worker executes them at a pace the upstreams can absorb, and the results come back by polling or a signed webhook. Out of scope: the OpenAI file-based Batch API (§5.6: the path stays `/v1/gateway/batches`), streaming items, embeddings.
+
+### 19.1 Why real-time requests do not go through the queue
+
+The arguments of §5.6 stand, and Phase 8 adds numbers to them:
+
+- **Latency.** The gateway adds about 1.3 ms at P50 on the request path (§18, report). A broker hop, a consumer poll and a reply path would add more than the whole gateway costs today, and their tail would depend on queue depth.
+- **Request-reply over a queue is RPC rebuilt badly**: reply queues, correlation IDs, gateway instances holding the client connection while they wait. Streaming (SSE) would have to be relayed chunk by chunk.
+- **Backpressure already exists**: a 429 with `Retry-After` from the distributed limiter (§11), accurate across instances (§18 scenario 3). An interactive caller wants an answer now or a clear "not now", not a place in a queue.
+- What a queue buys is **temporal decoupling**: work that may finish minutes later, at a rate the upstream chooses. That is exactly the batch case and not the chat case.
+
+### 19.2 API
+
+- `POST /v1/gateway/batches` — body `{"requests": [{"custom_id", "body"}], "webhook_url"?, "metadata"?}`; `body` is a non-streaming chat request (`stream: true` is rejected). Header `Idempotency-Key` (optional): a retried submission with the same key and tenant returns the original batch instead of creating a second one.
+- Validation **at submission, synchronously**: API key, tenant and key status, `allowed_models` for every item's alias, request shape, unique `custom_id`s, at most `batch.max_items` (proposed 10,000) and `batch.max_body_bytes` per submission. A batch either is accepted whole or rejected with the first invalid items listed; nothing is enqueued for a rejected batch.
+- `GET /v1/gateway/batches/{id}` — status (`validating | in_progress | completed | failed | cancelling | cancelled`), counts, timestamps. Tenant-scoped: another tenant's batch is a 404.
+- `GET /v1/gateway/batches/{id}/results?after=<custom_id>&limit=` — items with `status`, `response` or `error`, paginated by `custom_id`.
+- `POST /v1/gateway/batches/{id}/cancel` — items not yet started are cancelled; items in flight finish and are recorded.
+- Results are kept `batch.retention` (proposed 7 days) after completion, then deleted by a periodic job.
+
+### 19.3 Storage and enqueueing: a transactional outbox
+
+The tables of §4 (`batches`, `batch_items`), plus: `batches.idempotency_key` (unique per tenant), `batch_items.enqueued_at`, `batch_items.lease_until`, `batch_items.next_attempt_at`.
+
+Writing PostgreSQL and publishing to RabbitMQ are two systems: publishing inside the request can leave rows without messages (crash after commit) or messages without rows (crash before commit). So:
+
+1. The submission inserts the batch and all items **in one transaction** and returns `202` with the batch id. It does not touch RabbitMQ.
+2. A **dispatcher** in `cmd/worker` repeatedly claims unpublished items (`SELECT ... WHERE enqueued_at IS NULL ... FOR UPDATE SKIP LOCKED LIMIT 500`), publishes one message per item with **publisher confirms**, and sets `enqueued_at` after the confirms. Several dispatchers can run; `SKIP LOCKED` keeps them apart.
+3. A crash between the confirm and the update publishes the item again; the worker's idempotency (§19.6) makes that harmless.
+
+The message carries only `(batch_id, custom_id, attempt)`; the request body stays in PostgreSQL, so messages are small and a body is never in two places.
+
+### 19.4 Topology
+
+- Exchange `batch` (direct). Queue `batch.requests`: a **quorum queue** (replicated, durable; poison messages bounded by `x-delivery-limit`). Quorum queues give up the classic queues' `x-max-priority` of §5.6; if priority is needed, two queues (`batch.requests.high`, `.normal`) consumed in a fixed ratio replace it. Proposed: no priority in 7b.
+- Delayed retry: `batch.retry.5s`, `batch.retry.30s`, `batch.retry.2m`, `batch.retry.10m` — queues with a message TTL and a dead-letter exchange back to `batch.requests`, so a retry waits without a timer in the worker. `Retry-After` from an upstream picks the smallest retry queue at least that long.
+- `batch.dlq`: messages past `batch.max_attempts` (proposed 5) or rejected as malformed. Each DLQ entry's item is marked `failed` with its last error; the DLQ is for inspection and replay (Admin API: list, requeue one item or all of a batch), not for automatic processing. Alert on DLQ depth > 0 for 10 minutes.
+- RabbitMQ runs as a compose profile (`batch`), image pinned like the others; its Prometheus endpoint (`rabbitmq_prometheus`) is scraped.
+
+### 19.5 Workers consume at the upstreams' pace
+
+- **Concurrency** is bounded by the channel's `prefetch` (proposed 16 per worker): at most that many items in flight per worker, whatever the queue depth.
+- **Rate**: before calling an upstream, each item acquires a permit from the **same `UpstreamGuard`** that protects the providers' RPM/TPM and concurrency for online traffic (§11.7) — batches and online requests share one upstream budget, as they share the upstream accounts.
+- **Online first**: batch items additionally draw from a **batch share bucket** per provider (`batch.max_share`, proposed 50% of the provider's RPM/TPM). Online traffic is never limited by the share; batch work can never take more than the share, and takes less when online traffic already uses the provider's permits. This is the load levelling: a 10,000-item batch drains at a steady rate set by configuration, not as a burst.
+- **Waiting is cheap for batches**: where an online request gives up after `acquire_timeout` (2 s), a batch item waits up to `batch.acquire_timeout` (proposed 30 s), and if still refused, goes to a retry queue instead of failing.
+- Tenant-level limits: batch items count toward the tenant's **monetary quota** (§11.5) like online requests, but **not toward the key's real-time RPM/TPM**, which exist to protect interactive use. A per-tenant cap on items in flight (`batch.max_in_flight_per_tenant`) keeps one tenant's batch from occupying every worker. (Open question.)
+
+### 19.6 Execution, retries and idempotency
+
+- **Claim**: `UPDATE batch_items SET status='running', lease_until=now()+$lease, attempts=attempts+1 WHERE (batch_id, custom_id)=... AND (status IN ('pending','retrying') OR (status='running' AND lease_until < now())) RETURNING request`. No row: the item is done, cancelled or held by another worker under a live lease → ack and drop the message. RabbitMQ delivers at least once; the claim makes execution at most once per lease.
+- **Execute** through the gateway's own `router.Executor.Unary`: alias resolution, key pool, breakers, per-target retry with jitter and budget, fallback (§14), the response cache when the item is eligible (§16.5). The worker builds its own executor; breakers are a local view per process, as on every gateway instance (§5.3).
+- **Classify the outcome** (`UpstreamError.Kind`, §14):
+  - success → store `response`, `status='succeeded'`, ack;
+  - retryable (429, 5xx, timeout, every target's breaker open, permit refused) → `status='retrying'`, publish to the matching retry queue with `attempt+1`, then ack the original;
+  - not retryable (400 invalid request, 413 too large, content policy) → `status='failed'` with the error, ack;
+  - `attempt` reaching `batch.max_attempts` → `status='failed'`, message to `batch.dlq`.
+- The executor's own retries are seconds-scale and cover one request; the queue's retries are minutes-scale and cover outages longer than a request's budget. The two do not multiply blindly: an item that exhausted its in-request retries counts one queue attempt.
+- **Known limit**: a worker that dies after the upstream answered but before the result is stored makes the item run again after its lease expires. The upstream is then called twice and both calls are real usage; both are metered (§19.8). Exactly-once upstream execution is not possible without upstream support and is not claimed.
+- **Batch completion**: the item update increments `batches.completed` or `failed` in the same transaction; the transaction that brings `completed + failed + cancelled` to `total` sets the batch's final status and schedules the webhook.
+
+### 19.7 Results and webhook
+
+- Polling: §19.2. Results are read from `batch_items`; no result is ever only in a message.
+- **Webhook** on the batch's final status (`completed`, `failed`, `cancelled`): `POST webhook_url` with `{batch_id, status, counts}` — never the results themselves (the receiver fetches them with its API key, so a leaked webhook URL leaks nothing).
+- **Signature**: `X-Gateway-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`, with a per-tenant webhook secret shown once at creation (like API keys, §10.2). Receivers reject timestamps older than 5 minutes (replay).
+- **Delivery**: through its own queue `batch.webhook` with the same retry-queue pattern, exponential up to about 24 h; outcome per attempt stored on the batch. A 2xx ends it; nothing else does.
+- **SSRF**: the URL must be `https` (configurable for local development), with no credentials in it. At delivery, the host is resolved and **every address is checked** against loopback, private, link-local (including `169.254.169.254`), unique-local and multicast ranges; the check runs again in the dialer's `Control` hook on the address actually connected, so DNS rebinding between check and connect does not get through. Redirects are not followed. Timeouts: 5 s connect, 10 s total.
+
+### 19.8 What is reused
+
+| Concern | Reused component | Batch-specific part |
+|---|---|---|
+| Authentication and authorization | `auth` at submission (key, tenant, `allowed_models`) | the worker re-reads key and tenant status before each item; a disabled key or tenant cancels the batch's remaining items |
+| Upstream protection | `ratelimit.UpstreamGuard` (provider RPM/TPM, concurrency) | batch share bucket; longer acquire wait; refusal → retry queue |
+| Tenant quota | `ratelimit` quota check and settlement (§11.4) | no key RPM/TPM; per-tenant in-flight cap |
+| Resilience | `router.Executor` (key pool, breakers, retry budget, fallback) | queue-level retries and DLQ |
+| Cache | `cache.Lookup` / write-back for eligible items | none |
+| Metering | `metering.KafkaPublisher`, one usage event per execution, as online (§17) | event field `batch_id` (additive; `schema_version` unchanged since consumers ignore unknown fields — to be checked against the consumer's validation) |
+| Observability | metrics registry, logging, request IDs (`request_id` = `batch_id/custom_id/attempt`) | `batch_items_total{result}`, `batch_item_attempts`, `batch_oldest_pending_seconds`, queue depths from RabbitMQ, webhook delivery outcomes; alerts on DLQ depth and on the oldest pending item's age |
+
+### 19.9 Verification (proposed)
+
+- Integration tests (testcontainers RabbitMQ + PostgreSQL): a worker killed mid-item (lease expiry, item completed once); duplicate deliveries; outbox dispatcher crash between confirm and update; retry-queue timing and `Retry-After`; DLQ after `max_attempts` and requeue from the Admin API; cancellation with items in flight; webhook signature, retries, and the SSRF rules (private, link-local, rebinding).
+- Load (on the Phase 8 setup): a 10,000-item batch submitted while the unary baseline runs at 300/s — the batch must drain at no more than its share, and the online overhead must stay within the Phase 8 range at that rate; metering exact for both.
+
+### 19.10 Open questions
+
+1. Batch share default (50%?) and whether it is per provider or per upstream key.
+2. Do batch items consume the key's RPM/TPM, or only the tenant quota (proposed: quota only)?
+3. Priority: none in 7b, or two queues?
+4. Result retention (7 days?) and the maximum items per batch (10,000?).
+5. Webhook secret per tenant or per batch.
