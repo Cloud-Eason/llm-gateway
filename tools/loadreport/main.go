@@ -51,6 +51,7 @@ func render(runs []*run, cal []calibrationRow, results string) string {
 	w.multi()
 	w.cache(results)
 	w.health()
+	w.screenshots()
 	w.resume()
 	return b.String()
 }
@@ -774,6 +775,41 @@ func envOf(r *run, name string) string {
 		}
 	}
 	return "?"
+}
+
+// screenshots lists the Grafana panels rendered by loadtest/screenshots.sh (docs/loadtest/<scenario>-<label>-<panel>.png),
+// titled from the dashboard.
+func (w *report) screenshots() {
+	root := filepath.Join(w.results, "..", "..")
+	files, _ := filepath.Glob(filepath.Join(root, "docs", "loadtest", "*.png"))
+	if len(files) == 0 {
+		return
+	}
+	titles := map[string]string{}
+	var dash struct {
+		Panels []struct {
+			ID    int    `json:"id"`
+			Title string `json:"title"`
+		} `json:"panels"`
+	}
+	if b, err := os.ReadFile(filepath.Join(root, "deploy", "grafana", "dashboards", "llm-gateway.json")); err == nil && json.Unmarshal(b, &dash) == nil {
+		for _, p := range dash.Panels {
+			titles[strconv.Itoa(p.ID)] = p.Title
+		}
+	}
+	w.p("## Screenshots")
+	w.p("")
+	w.p("Grafana panels rendered after the runs from the stored Prometheus data (`loadtest/screenshots.sh`), for the run with the median P99 of each configuration, " +
+		"over the absolute time range in its manifest (30 s before k6 starts to the end of its recovery sampling).")
+	w.p("")
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".png")
+		i := strings.LastIndex(name, "-")
+		w.p("**%s**: %s", name[:i], titles[name[i+1:]])
+		w.p("")
+		w.p("![%s](loadtest/%s)", titles[name[i+1:]], filepath.Base(f))
+		w.p("")
+	}
 }
 
 func (w *report) health() {

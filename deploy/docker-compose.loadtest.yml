@@ -94,6 +94,15 @@ services:
     <<: *deps
   grafana:
     <<: *deps
+    environment:   # set by loadtest/screenshots.sh; empty otherwise (no rendering)
+      GF_RENDERING_SERVER_URL: ${GF_RENDERING_SERVER_URL:-}
+      GF_RENDERING_CALLBACK_URL: ${GF_RENDERING_CALLBACK_URL:-}
+  # Grafana image renderer (profile render): screenshots after the runs, never during measurements (DESIGN.md §18.8).
+  renderer:
+    profiles: [render]
+    image: grafana/grafana-image-renderer:v5.12.5
+    <<: *deps
+    mem_limit: 1g
   embedding:
     cpuset: ${CPUSET_TEI:-2-3}
 

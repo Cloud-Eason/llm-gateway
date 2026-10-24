@@ -349,6 +349,94 @@ A run is valid when no iteration was dropped, the wall clock did not step while 
 | streams / gateway-r50 | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 50 / 57 |
 | streams / gateway-r50 | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 50 / 59 |
 
+## Screenshots
+
+Grafana panels rendered after the runs from the stored Prometheus data (`loadtest/screenshots.sh`), for the run with the median P99 of each configuration, over the absolute time range in its manifest (30 s before k6 starts to the end of its recovery sampling).
+
+**baseline-stream-gateway-r100**: End-to-end latency
+
+![End-to-end latency](loadtest/baseline-stream-gateway-r100-6.png)
+
+**baseline-stream-gateway-r100**: Time to first token / first content token (P95)
+
+![Time to first token / first content token (P95)](loadtest/baseline-stream-gateway-r100-7.png)
+
+**baseline-stream-gateway-r100**: Gateway processing time (excludes upstream and resilience waits)
+
+![Gateway processing time (excludes upstream and resilience waits)](loadtest/baseline-stream-gateway-r100-8.png)
+
+**baseline-unary-gateway-r450**: Requests per second by status
+
+![Requests per second by status](loadtest/baseline-unary-gateway-r450-2.png)
+
+**baseline-unary-gateway-r450**: End-to-end latency
+
+![End-to-end latency](loadtest/baseline-unary-gateway-r450-6.png)
+
+**baseline-unary-gateway-r450**: Gateway processing time (excludes upstream and resilience waits)
+
+![Gateway processing time (excludes upstream and resilience waits)](loadtest/baseline-unary-gateway-r450-8.png)
+
+**baseline-unary-gateway-r450**: Goroutines
+
+![Goroutines](loadtest/baseline-unary-gateway-r450-9.png)
+
+**cache-zipf1.0**: Cache hit ratio by layer
+
+![Cache hit ratio by layer](loadtest/cache-zipf1.0-15.png)
+
+**cache-zipf1.0**: Cache lookups by result
+
+![Cache lookups by result](loadtest/cache-zipf1.0-16.png)
+
+**cache-zipf1.0**: Embedding latency P95 (semantic cache)
+
+![Embedding latency P95 (semantic cache)](loadtest/cache-zipf1.0-19.png)
+
+**fault-error-r150**: Requests per second by status
+
+![Requests per second by status](loadtest/fault-error-r150-2.png)
+
+**fault-error-r150**: Circuit breaker state
+
+![Circuit breaker state](loadtest/fault-error-r150-22.png)
+
+**fault-error-r150**: Fallbacks per second (from → to)
+
+![Fallbacks per second (from → to)](loadtest/fault-error-r150-23.png)
+
+**fault-error-r150**: Upstream attempts by outcome
+
+![Upstream attempts by outcome](loadtest/fault-error-r150-26.png)
+
+**multi-rpm**: Requests per second by status
+
+![Requests per second by status](loadtest/multi-rpm-2.png)
+
+**multi-rpm**: Rate limit rejections by dimension
+
+![Rate limit rejections by dimension](loadtest/multi-rpm-28.png)
+
+**multi-tpm**: Requests per second by status
+
+![Requests per second by status](loadtest/multi-tpm-2.png)
+
+**multi-tpm**: Rate limit rejections by dimension
+
+![Rate limit rejections by dimension](loadtest/multi-tpm-28.png)
+
+**streams-gateway-r50**: In-flight requests
+
+![In-flight requests](loadtest/streams-gateway-r50-5.png)
+
+**streams-gateway-r50**: End-to-end latency
+
+![End-to-end latency](loadtest/streams-gateway-r50-6.png)
+
+**streams-gateway-r50**: Goroutines
+
+![Goroutines](loadtest/streams-gateway-r50-9.png)
+
 ## Numbers for a résumé
 
 Each number with its conditions; a number without them is not listed.
