@@ -1,0 +1,3 @@
+[09:14:02] k6: streams/gateway-r50 run 2, gateway stream at 50/s, warm-up 30s, measure 200s
+[09:18:17] sampling 90s of recovery
+[09:20:08] done: loadtest/results/streams/gateway-r50/run-2-20261024T091400Z

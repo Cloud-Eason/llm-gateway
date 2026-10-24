@@ -1,0 +1,1 @@
+{"before":{"goroutines":24,"heap_alloc_bytes":35717880,"heap_inuse_bytes":38854656,"heap_objects":301823,"num_gc":7},"after":{"goroutines":23,"heap_alloc_bytes":31392992,"heap_inuse_bytes":37470208,"heap_objects":309921,"num_gc":22},"after_at":1792833240.451339061}
