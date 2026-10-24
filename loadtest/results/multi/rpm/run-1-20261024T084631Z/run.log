@@ -1,0 +1,2 @@
+[08:46:34] k6: multi/rpm run 1, nginx unary at 100/s, warm-up 0s, measure 180s
+[08:50:08] done: loadtest/results/multi/rpm/run-1-20261024T084631Z
