@@ -150,7 +150,20 @@ multilingual-e5-small，test 划分，阈值在 tune 划分上选定；索引为
 
 在一台开发机上测量网关本身的开销和负载下的行为（DESIGN.md §18）。核心指标是网关增加的延迟：以网关自身的处理耗时直方图为准，并用同样的负载分别经过网关和直连 mock 上游做交叉验证。每轮都用固定到达速率（k6 `constant-arrival-rate`，避免协同遗漏），开启 Kafka 计量，至少重复 3 次，并检查用量账本记录的请求数与 k6 完成的请求数完全一致。压测机、网关和依赖服务绑在同一台 4 vCPU WSL2 虚拟机的不同核上，因此测出的上限属于这台机器，而不是网关。
 
-结果见 [`docs/loadtest-report.md`](docs/loadtest-report.md)，由 `go run ./tools/loadreport` 根据 [`loadtest/results/`](loadtest/results/) 生成——测量仍在进行中。复现方法：
+完整结果见 [`docs/loadtest-report.md`](docs/loadtest-report.md)，由 `go run ./tools/loadreport` 根据 [`loadtest/results/`](loadtest/results/) 生成，附 Grafana 截图。摘要（3 轮中位数，范围见报告；mock 上游固定延迟 50 ms）：
+
+| 项目 | 结果 | 条件 |
+|---|---|---|
+| 网关开销，非流式 | P50 1.3 ms；P99 5.3 / 8.1 / 13.2 ms | 150 / 300 / 450 请求/秒，单实例绑 2 个 vCPU，开启计量，关闭缓存；网关处理耗时直方图，每个窗口 1.7 万–5.2 万个请求 |
+| 网关开销，流式（50 token） | P50 1.4–1.6 ms；P99 6.4 / 7.5 / 10.5 ms | 25 / 50 / 100 条流/秒；在 mock 能支撑的范围内未观察到网关的流式拐点 |
+| 客户端增加的延迟 | P50 +2.2 ms（非流式），+2.5–3.0 ms（流式） | 经过网关与直连 mock 对比；P99 差值以本机的测量噪声底线为参照（见报告） |
+| 并发流 | 约 1000 条 SSE 流同时进行，全部完成；RSS 峰值 281 MiB | 单实例，内存上限 768 MiB；goroutine 和 fd 回到运行前水平，强制 GC 后堆内存也回落 |
+| 三实例限流 | RPM：放行 2399，上限 2400；TPM：放行 239,496 token，上限 240,000 | Nginx 后 3 个实例，100 请求/秒持续 3 分钟，3 轮结果相同 |
+| 上游 50% 失败 | 客户端成功率 100%；熔断打开，回退接管 | 150 请求/秒，注入错误 120 秒（挂起场景尚无有效测量，见 DESIGN §12 第 18 条） |
+| 计量 | 每一轮的用量账本都与完成的请求数一致（累计超过一百万个请求） | Kafka 发布、批量消费、PostgreSQL 账本 |
+| 缓存回放 | Zipf s = 1.0：命中 85.5%（语义命中 23.2%）；语义命中 P50 27 ms，未命中 80 ms | 974 个问题、50% 请求为改写、从空缓存开始——只说明机制有效，不代表生产命中率 |
+
+测出的上限属于这台 4 vCPU 的 WSL2 虚拟机（压测机、网关、mock 和所有依赖同在一台），而不是网关本身。复现方法：
 
 ```bash
 METERING_BROKERS=kafka:9092 ADMIN_TOKEN=... docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.loadtest.yml \
