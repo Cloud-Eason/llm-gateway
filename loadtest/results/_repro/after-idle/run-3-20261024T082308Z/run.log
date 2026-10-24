@@ -1,0 +1,2 @@
+[08:23:10] k6: _repro/after-idle run 3, gateway unary at 150/s, warm-up 0s, measure 60s
+[08:24:32] done: loadtest/results/_repro/after-idle/run-3-20261024T082308Z

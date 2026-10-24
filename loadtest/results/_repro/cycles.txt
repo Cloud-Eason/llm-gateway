@@ -1,0 +1,4 @@
+cycle 1: stalls 0 -> 0
+cycle 2: stalls 0 -> 0
+cycle 3: stalls 0 -> 0
+stall log lines: 0
