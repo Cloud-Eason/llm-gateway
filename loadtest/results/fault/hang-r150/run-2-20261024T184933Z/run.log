@@ -1,0 +1,3 @@
+[18:49:35] k6: fault/hang-r150 run 2, gateway unary at 150/s, warm-up 30s, measure 300s
+[18:55:08] sampling 30s of recovery
+[18:56:00] done: loadtest/results/fault/hang-r150/run-2-20261024T184933Z

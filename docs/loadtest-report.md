@@ -231,7 +231,29 @@ Upstream attempts over the measured window (gateway metrics) and the breaker of 
 | 2 | mock-b/ok 18949; mock/ok 25305; mock/server 841; mock/skip_circuit_open 18326 | 18949 | 15 | 15 | 827 | CircuitBreakerOpen [GatewayDown, GatewayProcessingBudgetBurn] |
 | 3 | mock-b/ok 17411; mock/ok 26847; mock/server 1893; mock/skip_circuit_open 16042 | 17411 | 30 | 15 | 1861 | CircuitBreakerOpen [GatewayDown, GatewayProcessingBudgetBurn] |
 
-Attempts and fallbacks cover the measured window; the upstream ledger covers the whole run including the warm-up. Breaker times are read from 5 s scrapes. Alerts that were already firing when a run started are listed in brackets and not counted as fired by the fault (the unary knee search, driven to 1,500/s before these runs, left the long-window processing-time burn alert firing for hours, and a removed instance's stale discovery target raised `GatewayDown`; §12 item 17).
+Attempts and fallbacks cover the measured window; the upstream ledger covers the whole run including the warm-up. Breaker times are read from 5 s scrapes; "closed after removal" is when the breaker last closed for good, negative when that happened while the fault was still on. Alerts that were already firing when a run started are listed in brackets and not counted as fired by the fault (the unary knee search, driven to 1,500/s before these runs, left the long-window processing-time burn alert firing for hours, and a removed instance's stale discovery target raised `GatewayDown`; §12 item 17).
+
+### 50% hangs
+
+Mock targets' total timeout in these runs: **5s (override)**. A hung non-streaming request is detected **only by the target's total timeout** (the TTFT and idle timeouts apply to streams), so the total timeout sets how fast failures reach the breaker. These runs use `loadtest/configs/hang.env` instead of the repository's 60 s, which suits scenario 2's 20 s streams but would hold each hung request for a minute (an earlier attempt with it could not apply the load, DESIGN.md §12 item 18).
+
+| Phase | n | Success (200) | P50 ms | P99 ms | Max ms |
+|---|---:|---:|---:|---:|---:|
+| healthy | 8281 (8274–8289) | 100.000 % | 53.26 (53.26–53.29) | 63.52 (62.77–67.01) | 5055 (86–5070) |
+| fault | 18003 (18002–18003) | 100.000 % | 53.61 (53.41–53.67) | 5057.94 (5055.80–5058.04) | 5082 (5074–5084) |
+| recovery | 17971 (17962–17978) | 100.000 % | 53.27 (53.26–53.27) | 66.08 (65.46–66.97) | 91 (90–104) |
+
+Upstream attempts over the measured window (gateway metrics) and the breaker of the primary target:
+
+| Run | Attempts by provider/outcome | Fallbacks | Breaker opened after fault (s) | Breaker closed after removal (s) | Upstream ledger: failed attempts on `mock` | Alerts fired |
+|---:|---|---:|---:|---:|---:|---|
+| 1 | mock-b/ok 14469; mock/ok 29802; mock/skip_circuit_open 10713; mock/timeout 3760 | 14469 | 20 | -15 | 3694 |  |
+| 2 | mock-b/ok 18927; mock/ok 25328; mock/skip_circuit_open 17547; mock/timeout 1381 | 18927 | 20 | 15 | 1357 |  |
+| 3 | mock-b/ok 14839; mock/ok 29415; mock/skip_circuit_open 11449; mock/timeout 3390 | 14839 | 35 | -10 | 3332 |  |
+
+Attempts and fallbacks cover the measured window; the upstream ledger covers the whole run including the warm-up. Breaker times are read from 5 s scrapes; "closed after removal" is when the breaker last closed for good, negative when that happened while the fault was still on. Alerts that were already firing when a run started are listed in brackets and not counted as fired by the fault (the unary knee search, driven to 1,500/s before these runs, left the long-window processing-time burn alert firing for hours, and a removed instance's stale discovery target raised `GatewayDown`; §12 item 17).
+
+**Breaker reaction**: time from injecting the fault to the primary's breaker leaving the closed state (median, range; 5 s scrapes): errors 15 (15–30) s; hangs 20 (20–35) s. Errors fail at once and fill the failure window quickly; each hang counts only when its total timeout expires. With hangs the breaker also cycles: after its 15 s open period it lets 3 probes through, and one of them hanging reopens it, so it is never open for long — which is why `CircuitBreakerOpen` (open for 1 minute) fired with errors and never with hangs (DESIGN.md §12 item 19).
 
 ## Scenario 3: rate-limiting accuracy, three instances behind Nginx
 
@@ -335,6 +357,9 @@ A run is valid when no iteration was dropped, the wall clock did not step while 
 | fault / error-r150 | 1 | 45001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 35 / 40 |
 | fault / error-r150 | 2 | 45001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 32 / 40 |
 | fault / error-r150 | 3 | 45001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 33 / 39 |
+| fault / hang-r150 | 1 | 45001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 32 / 42 |
+| fault / hang-r150 | 2 | 45001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 35 / 40 |
+| fault / hang-r150 | 3 | 45001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 35 / 40 |
 | multi / rpm | 1 | 18001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 20 / 28 |
 | multi / rpm | 2 | 18001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 21 / 26 |
 | multi / rpm | 3 | 18001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 21 / 27 |
@@ -448,6 +473,7 @@ Each number with its conditions; a number without them is not listed.
 - Gateway overhead **P50 1.29 ms, P99 13.2 ms** at 450 requests/s (non-streaming, metering to Kafka on, cache off), single instance on 2 pinned vCPUs of a 4-vCPU WSL2 VM shared with the load generator, mock upstreams and all dependencies; from the gateway's processing-time histogram over windows of 51755 requests, median of 3 runs (P99 range 9.6–13.3 ms); client-visible P50 through the gateway +2.15 ms vs direct to the mock.
 - **About 1,000 concurrent SSE streams** through one gateway instance (2 pinned vCPUs, 768 MiB limit) with peak RSS 281 (280–284) MiB and every stream completed; goroutines and descriptors back to the pre-run level once idle upstream connections expired (median of 3 runs).
 - With half of the primary upstream's responses failing for 120 s at 150 requests/s, **100.0% of client requests succeeded** through circuit breaking and fallback (median of 3 runs of 18003 (18003–18004) requests in the fault phase).
+- With half of the primary upstream's requests hanging for 120 s at 150 requests/s, **100.0% of client requests succeeded**; hung requests were detected by the target's total timeout (5s) and served by the fallback, so the fault-phase P99 was 5058 (5056–5058) ms (median of 3 runs).
 - Streaming (SSE, 50 tokens per response) gateway overhead **P50 1.45 ms, P99 10.5 ms** at 100 streams/s, same single-instance setup, metering on; processing-time histogram, median of 3 runs over windows of 11501 streams (P99 range 8.6–14.0 ms). No streaming knee of the gateway was reached below the mock's limit.
 - Distributed rate limiting across **3 gateway instances behind Nginx**: a key limited to 600 requests/min driven at 100 requests/s for 3 min was admitted **2399 requests against a bound of 2400** (limit × time + burst) in each of 3 runs.
 - Token-based limits across the same 3 instances: a key limited to 60000 tokens/min admitted **239496 (239494–239496) tokens against a bound of 240000** over 3 min (3 runs; reservation of prompt + max_tokens, settled to actual usage).

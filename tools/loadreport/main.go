@@ -504,7 +504,9 @@ func (w *report) fault() {
 			return
 		}
 		w.p("**Breaker reaction**: time from injecting the fault to the primary's breaker leaving the closed state (median, range; 5 s scrapes): "+
-			"errors %s s; hangs %s s. Errors fail at once and fill the failure window quickly; each hang counts only when its total timeout expires.",
+			"errors %s s; hangs %s s. Errors fail at once and fill the failure window quickly; each hang counts only when its total timeout expires. "+
+			"With hangs the breaker also cycles: after its 15 s open period it lets 3 probes through, and one of them hanging reopens it, so it is never open for long — "+
+			"which is why `CircuitBreakerOpen` (open for 1 minute) fired with errors and never with hangs (DESIGN.md §12 item 19).",
 			w.breakerOpened["error"].f(0), w.breakerOpened["hang"].f(0))
 		w.p("")
 	}()
@@ -518,12 +520,13 @@ func (w *report) fault() {
 			rs := w.sel("fault", l)
 			w.p("### %s", map[string]string{"error": "50% errors", "hang": "50% hangs"}[k])
 			w.p("")
-			w.p("Mock targets' total timeout in these runs: **%s**.", mockTimeout(rs[0]))
+			note := fmt.Sprintf("Mock targets' total timeout in these runs: **%s**.", mockTimeout(rs[0]))
 			if k == "hang" {
-				w.p(" A hung non-streaming request is detected **only by the target's total timeout** (the TTFT and idle timeouts apply to streams), so the total " +
+				note += fmt.Sprint(" A hung non-streaming request is detected **only by the target's total timeout** (the TTFT and idle timeouts apply to streams), so the total " +
 					"timeout sets how fast failures reach the breaker. These runs use `loadtest/configs/hang.env` instead of the repository's 60 s, which suits " +
 					"scenario 2's 20 s streams but would hold each hung request for a minute (an earlier attempt with it could not apply the load, DESIGN.md §12 item 18).")
 			}
+			w.p("%s", note)
 			w.p("")
 			w.p("| Phase | n | Success (200) | P50 ms | P99 ms | Max ms |")
 			w.p("|---|---:|---:|---:|---:|---:|")
@@ -551,7 +554,7 @@ func (w *report) fault() {
 			}
 			w.p("")
 			w.breakerOpened[k] = collect(rs, func(r *run) float64 { return breakerOpenedAfter(r) })
-			w.p("Attempts and fallbacks cover the measured window; the upstream ledger covers the whole run including the warm-up. Breaker times are read from 5 s scrapes. Alerts that were already firing when a run started are listed in brackets and not counted as fired by the fault " +
+			w.p("Attempts and fallbacks cover the measured window; the upstream ledger covers the whole run including the warm-up. Breaker times are read from 5 s scrapes; \"closed after removal\" is when the breaker last closed for good, negative when that happened while the fault was still on. Alerts that were already firing when a run started are listed in brackets and not counted as fired by the fault " +
 				"(the unary knee search, driven to 1,500/s before these runs, left the long-window processing-time burn alert firing for hours, and a removed instance's " +
 				"stale discovery target raised `GatewayDown`; §12 item 17).")
 			w.p("")
@@ -938,6 +941,20 @@ func (w *report) resume() {
 		})
 		w.p("- With half of the primary upstream's responses failing for 120 s at 150 requests/s, **%s%% of client requests succeeded** through circuit breaking and fallback "+
 			"(median of %d runs of %s requests in the fault phase).", ok.f(1), len(rs), collect(rs, func(r *run) float64 { return float64(r.Phases.Phases["fault"].N) }).f(0))
+	}
+	for _, l := range w.labels("fault", "hang-") {
+		rs := w.sel("fault", l)
+		ok := collect(rs, func(r *run) float64 {
+			if r.Phases == nil {
+				return math.NaN()
+			}
+			s := r.Phases.Phases["fault"]
+			return 100 * float64(s.Status["200"]) / float64(s.N)
+		})
+		p99 := collect(rs, func(r *run) float64 { return deref(r.Phases.Phases["fault"].P99) })
+		w.p("- With half of the primary upstream's requests hanging for 120 s at 150 requests/s, **%s%% of client requests succeeded**; hung requests were "+
+			"detected by the target's total timeout (%s) and served by the fallback, so the fault-phase P99 was %s ms (median of %d runs).",
+			ok.f(1), strings.Fields(mockTimeout(rs[0]))[0], p99.f(0), len(rs))
 	}
 	if ls := w.labels("baseline", "stream-gateway-"); len(ls) > 0 { // the highest streaming rate measured
 		gw := w.sel("baseline", ls[len(ls)-1])
