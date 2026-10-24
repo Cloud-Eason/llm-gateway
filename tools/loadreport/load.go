@@ -102,6 +102,7 @@ type promExtract struct {
 	MeteringStalls      []promSample            `json:"metering_stalls"`
 	UpstreamAttempts    []promSample            `json:"upstream_attempts"`
 	Fallbacks           []promSample            `json:"fallbacks"`
+	CacheLookups        []promSample            `json:"cache_lookups"`
 	Series              map[string][]promSeries `json:"series"`
 }
 

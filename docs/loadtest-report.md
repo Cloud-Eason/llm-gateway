@@ -87,7 +87,7 @@ k6 drives the mock directly, with the same pinning and dependencies. Bounds: una
 
 Unary knee: **600/s**, by the rule "highest stage with P99 <= 2.0 x the lowest stage's P99, no dropped iterations, no failures (settled during the measurements)". The rule was settled during the measurements, after this search had run; the design only said "the rate where the P99 starts to rise". The full curve is above; iterations are dropped from 800/s.
 
-Unary: measured runs: 150, 300, 450/s. Streaming: no rise of the P99 that could be told apart from the mock's own limit (50-token streams miss their bound direct to the mock above 100/s, see the calibration), so **no streaming knee of the gateway was observed within the range the mock can serve**; measured runs: none yet, inside the verified range (§18.7).
+Unary: measured runs: 150, 300, 450/s. Streaming: no rise of the P99 that could be told apart from the mock's own limit (50-token streams miss their bound direct to the mock above 100/s, see the calibration), so **no streaming knee of the gateway was observed within the range the mock can serve**; measured runs: 25, 50, 100/s, inside the verified range (§18.7).
 
 ### Unary (non-streaming)
 
@@ -136,9 +136,52 @@ CPU (median per-second reading, % of one core) and peak memory per container at 
 | redis-1 | 18.2 (18.1–20.1) | 14 (10–14) |
 | redis-cache-1 | 0.5 (0.5–4.4) | 29 (26–29) |
 
-### Stream
+### Streaming (50 tokens)
 
-Not measured yet.
+Client-side latency, k6 measured window (ms):
+
+| Rate /s | Target | n | P50 | P95 | P99 | P99.9 |
+|---:|---|---:|---:|---:|---:|---:|
+| 25 | gateway | 10001 | 1183.98 (1183.97–1184.00) | 1187.51 (1187.31–1187.51) | 1190.28 (1190.13–1190.42) | 1194.73 (1194.08–1194.96) |
+| 25 | direct to mock | 10001 | 1181.49 (1181.48–1181.53) | 1183.33 (1183.14–1183.41) | 1185.83 (1185.05–1186.35) | 1188.21 (1187.87–1190.41) |
+| 50 | gateway | 10001 | 1184.75 (1184.70–1184.83) | 1190.18 (1190.08–1190.42) | 1194.08 (1193.67–1195.10) | 1201.20 (1199.34–1201.57) |
+| 50 | direct to mock | 10001 | 1181.76 (1181.60–1181.81) | 1185.11 (1184.81–1185.36) | 1188.26 (1187.55–1188.31) | 1193.23 (1190.91–1193.94) |
+| 100 | gateway | 12001 | 1184.51 (1184.49–1184.62) | 1192.45 (1190.96–1193.85) | 1204.98 (1199.12–1208.02) | 1227.14 (1223.52–1233.22) |
+| 100 | direct to mock | 12001 | 1181.50 (1181.46–1181.53) | 1185.15 (1185.11–1185.17) | 1189.50 (1188.80–1190.26) | 1200.52 (1199.71–1204.58) |
+
+Overall impact (difference of medians, through gateway − direct) against the noise floor (direct-to-mock P99):
+
+| Rate /s | ΔP50 ms | ΔP99 ms | Noise floor P99 ms |
+|---:|---:|---:|---:|
+| 25 | +2.49 | +4.45 | 1185.83 (1185.05–1186.35) |
+| 50 | +3.00 | +5.82 | 1188.26 (1187.55–1188.31) |
+| 100 | +3.01 | +15.48 | 1189.50 (1188.80–1190.26) |
+
+**Gateway overhead** from `gateway_processing_seconds` over the same window (ms; the bucket the median run's value falls in):
+
+| Rate /s | n | P50 | P99 | P99.9 | Cross-check: ΔP50 / internal P50 |
+|---:|---:|---|---|---|---:|
+| 25 | 9876 (9876–9876) | 1.43 (1.42–1.46), bucket (1, 1.5] | 6.36 (6.32–6.41), bucket (5, 7.5] | 9.84 (9.77–9.92), bucket (7.5, 10] | 1.7× |
+| 50 | 9751 (9751–9751) | 1.64 (1.60–1.65), bucket (1.5, 2] | 7.47 (7.46–7.72), bucket (5, 7.5] | 16.94 (15.95–17.03), bucket (10, 20] | 1.8× |
+| 100 | 11501 (11501–11501) | 1.45 (1.44–1.46), bucket (1, 1.5] | 10.50 (8.64–14.04), bucket (10, 20] | 26.43 (19.10–35.65), bucket (20, 50] | 2.1× |
+
+The external difference also contains the extra HTTP hop, the gateway's upstream connection handling and the scheduling of the response, so it is expected to be larger than the internal overhead; the two only have to agree in order of magnitude (§18.3).
+
+CPU (median per-second reading, % of one core) and peak memory per container at 100/s through the gateway:
+
+| Container | CPU % | Peak memory MiB |
+|---|---:|---:|
+| gateway-1 | 66.4 (65.8–67.1) | 127 (127–127) |
+| grafana-1 | 0.2 (0.2–0.2) | 193 (185–194) |
+| k6 | 30.2 (30.0–30.8) | 164 (164–165) |
+| kafka-1 | 4.1 (4.1–4.2) | 860 (839–882) |
+| metering-1 | 3.0 (2.9–3.0) | 26 (22–26) |
+| mockllm-1 | 27.2 (26.5–27.4) | 18 (17–18) |
+| mockllm-b-1 | 0.0 | 6 |
+| postgres-1 | 5.1 (2.8–7.4) | 87 (83–88) |
+| prometheus-1 | 0.4 (0.4–0.6) | 42 (41–42) |
+| redis-1 | 5.5 (4.7–8.9) | 11 (7–11) |
+| redis-cache-1 | 2.9 (0.6–4.8) | 30 (29–33) |
 
 ## Scenario 2: many concurrent streams
 
@@ -148,7 +191,7 @@ Slow long streams (100 tokens, 200 ms apart, about 20 s each) through the gatewa
 |---:|---:|---:|---:|---:|---:|---:|---:|
 | 12.5 | 250 | 10001 | 20012 (20012–20013) | 1531 (1530–1531) | 1022 (1020–1023) | 114 (109–116) | 157 (138–167) |
 | 25 | 500 | 10001 | 20020 (20020–20020) | 3030 (3029–3031) | 2022 (2018–2024) | 144 (141–146) | 197 (192–203) |
-| 50 | 1000 | 10001 | 20031 (20025–20032) | 6036 (6033–6037) | 4024 (4024–4026) | 207 (205–208) | 292 (280–292) |
+| 50 | 1000 | 10001 | 20035 (20027–20036) | 6037 (6037–6038) | 4024 (4024–4025) | 208 (203–210) | 281 (280–284) |
 
 **Return to the pre-run baseline** (§18.7, two stages: the gateway keeps up to 256 idle upstream connections, one descriptor and two goroutines each, until the 90 s idle timeout). Stage 1, 60 s after the last stream: goroutines ≤ baseline + 512 and descriptors ≤ baseline + 256 (+5%). Stage 2, end of the 90 s recovery window: goroutines and descriptors within 5% of baseline; heap in use after a forced garbage collection (`POST /admin/debug/gc`, before the run and after the recovery window) within 10%. Heap in use without a forced collection includes garbage an idle process does not collect, so runs without it are not judged on the heap (only the 50/s runs were repeated with it). RSS is reported, not judged.
 
@@ -160,9 +203,11 @@ Slow long streams (100 tokens, 200 ms apart, about 20 s each) through the gatewa
 | 25 | 1 | 25 / 537 / 25 | 15 / 271 / 16 | not measured | 128 / 187 | pass | pass (heap not judged) |
 | 25 | 2 | 25 / 537 / 25 | 20 / 276 / 20 | not measured | 118 / 121 | pass | pass (heap not judged) |
 | 25 | 3 | 25 / 537 / 26 | 18 / 274 / 18 | not measured | 130 / 132 | pass | pass (heap not judged) |
-| 50 | 1 | 25 / 537 / 25 | 16 / 276 / 20 | not measured | 124 / 254 | pass | **fail** (heap not judged) |
-| 50 | 2 | 25 / 535 / 25 | 20 / 272 / 17 | not measured | 121 / 267 | pass | **fail** (heap not judged) |
-| 50 | 3 | 25 / 535 / 25 | 18 / 274 / 19 | not measured | 132 / 268 | pass | pass (heap not judged) |
+| 50 | 1 | 26 / 537 / 25 | 13 / 275 / 18 | 37.1 / 35.7 | 53 / 254 | pass | **fail** |
+| 50 | 2 | 25 / 535 / 25 | 18 / 273 / 18 | 33.4 / 36.1 | 135 / 255 | pass | pass |
+| 50 | 3 | 25 / 535 / 25 | 18 / 274 / 18 | 33.7 / 36.1 | 129 / 254 | pass | pass |
+
+Descriptors at rest before a run range from 13 to 20 across runs: the connection pools to Redis, PostgreSQL and Kafka grow on first use and then stay. A run that started from the lowest value, right after the stack was started, can end a few descriptors higher and fail stage 2 on descriptors alone; the next run starts from the higher value and returns to it. Such failures are reported as they are, not re-judged.
 
 ## Scenario 4: fault injection
 
@@ -186,12 +231,78 @@ Upstream attempts over the measured window (gateway metrics) and the breaker of 
 
 Attempts and fallbacks cover the measured window; the upstream ledger covers the whole run including the warm-up. Breaker times are read from 5 s scrapes. Alerts that were already firing when a run started are listed in brackets and not counted as fired by the fault (the unary knee search, driven to 1,500/s before these runs, left the long-window processing-time burn alert firing for hours, and a removed instance's stale discovery target raised `GatewayDown`; §12 item 17).
 
+## Scenario 3: rate-limiting accuracy, three instances behind Nginx
+
+Three gateway instances (`ratelimit.instances: 3`) behind Nginx; one key driven at 100 requests/s with no warm-up, so the bound counts from the first request. Bound = limit × minutes + burst (bucket capacity = the limit, `burst_ratio` 1.0).
+
+| Part | Run | Sent | Admitted | Bound | Admitted / bound | Admitted tokens | 429 share per instance |
+|---|---:|---:|---:|---:|---:|---:|---|
+| rpm | 1 | 18001 | 2399 | 2400 | 1.000 | 152174 | 172.19.0.10:8080 88.5%, 172.19.0.12:8080 87.6%, 172.19.0.13:8080 87.4% |
+| rpm | 2 | 18001 | 2399 | 2400 | 1.000 | 152169 | 172.19.0.10:8080 88.1%, 172.19.0.12:8080 87.0%, 172.19.0.13:8080 89.0% |
+| rpm | 3 | 18001 | 2399 | 2400 | 1.000 | 152169 | 172.19.0.10:8080 87.6%, 172.19.0.12:8080 86.8%, 172.19.0.13:8080 88.5% |
+| tpm | 1 | 18001 | 239496 | 240000 | 0.998 | 239496 | 172.19.0.10:8080 98.5%, 172.19.0.12:8080 98.5%, 172.19.0.13:8080 98.2% |
+| tpm | 2 | 18001 | 239494 | 240000 | 0.998 | 239494 | 172.19.0.10:8080 98.5%, 172.19.0.12:8080 98.5%, 172.19.0.13:8080 97.9% |
+| tpm | 3 | 18001 | 239496 | 240000 | 0.998 | 239496 | 172.19.0.10:8080 98.5%, 172.19.0.12:8080 98.3%, 172.19.0.13:8080 98.4% |
+
+For the TPM part, admitted and bound are tokens (prompt + completion as metered), not requests.
+
+## Scenario 5: cache hit-rate replay
+
+Two gateway instances behind Nginx, each with at most 4 embedding calls in flight (8 in total), TEI (multilingual-e5-small) on cores 2–3. **Assumptions, on which every hit rate below depends:** a pool of K = 974 English questions (the self-built evaluation set), 10001 requests per run from an empty cache, every request with `temperature: 0`, and **each request a paraphrase of its question with probability 0.5** (otherwise the question verbatim; only the semantic layer can serve a paraphrase whose text was never cached). Questions are chosen uniformly or by a Zipf distribution over the pool's ranks. The cache TTL (1 h) is longer than a run. **The hit rate of real traffic has to be observed in production; these runs only show that the mechanism works as intended.**
+
+TEI capacity on this pinning, measured first (`tools/cachereplay -mode budget`, cap 8, 1,000 lookups per rate; [full table](../loadtest/results/cache/tei-capacity/embedding_cap.md)):
+
+| Cap | Arrival rate | Served | Timed out | Skipped (busy) | Served P99 | Added P99 | Inputs embedded |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8 | 10 req/s | 100.0% | 0.0% | 0.0% | 54.5ms | 54.5ms | 1000 |
+| 8 | 20 req/s | 100.0% | 0.0% | 0.0% | 78.3ms | 78.3ms | 1000 |
+| 8 | 30 req/s | 100.0% | 0.0% | 0.0% | 114.3ms | 114.3ms | 1000 |
+| 8 | 40 req/s | 99.6% | 0.0% | 0.4% | 114.7ms | 114.1ms | 996 |
+| 8 | 50 req/s | 97.4% | 0.2% | 2.4% | 129.9ms | 130.0ms | 976 |
+| 8 | 60 req/s | 93.0% | 1.5% | 5.5% | 142.2ms | 150.6ms | 945 |
+
+The replay rate is 50 requests/s: the highest rate with at most 1% of lookups timed out. Lookups skipped because the cap was reached are not timeouts; they fall back to a miss at once.
+
+| Distribution | n per run | Exact hits | Semantic hits | Total hits | Semantic skipped (busy) | Semantic skipped (timeout or error) |
+|---|---:|---:|---:|---:|---:|---:|
+| uniform | 10001 | 63.6 (59.0–63.8) % | 12.8 (12.3–19.4) % | 76.4 (76.1–78.4) % | 327 (68–344) | 379 (103–425) |
+| Zipf s = 1.0 | 10001 | 62.3 (57.2–64.0) % | 23.2 (21.2–28.4) % | 85.5 (85.3–85.6) % | 0 (0–1) | 5 (3–22) |
+| Zipf s = 1.2 | 10001 | 57.2 (52.5–58.8) % | 31.9 (30.4–36.8) % | 89.2 (89.1–89.4) % | 0 | 1 (0–3) |
+
+Client latency by outcome (ms, `X-Gateway-Cache`; a miss includes the embedding call and the mock's 50 ms):
+
+| Distribution | Exact hit P50 / P99 | Semantic hit P50 / P99 | Miss P50 / P99 |
+|---|---|---|---|
+| uniform | 1.9 (1.9–1.9) / 10.4 (10.3–10.9) | 25.8 (24.9–26.0) / 99.3 (94.2–104.4) | 82.9 (82.2–83.8) / 213.6 (211.5–215.7) |
+| Zipf s = 1.0 | 2.0 (1.9–2.0) / 11.1 (10.8–11.4) | 26.8 (26.8–27.4) / 96.5 (89.4–105.2) | 80.4 (80.3–80.9) / 168.4 (154.5–206.8) |
+| Zipf s = 1.2 | 2.0 (2.0–2.0) / 10.9 (10.7–11.1) | 26.9 (26.4–27.5) / 96.8 (82.2–101.4) | 79.4 (78.7–79.5) / 150.0 (145.4–170.7) |
+
+Skip counts come from the gateway's lookup counters over the measured window (the first 5 s of a run are outside it). The semantic hit rate varies with how often lookups were skipped because TEI was busy, which differs between runs at this rate.
+
 ## Health checks per run (§18.5)
 
 A run is valid when no iteration was dropped, the wall clock did not step while k6 ran, and (through the gateway) `usage_daily` holds exactly the requests k6 completed minus 429s, with no stall of the metering publisher. Core 3 (dependencies) is flagged when the summed CPU of its containers exceeds 80% of a core in more than 10% of the seconds (90th percentile > 80%): the dependencies, not the gateway, may then limit the run (§18.2).
 
 | Scenario / label | Run | n | Dropped | Failed | Metering exact | Stalls | Clock valid, ratio | Core 3 CPU % median / p90 |
 |---|---:|---:|---:|---:|---|---:|---|---|
+| baseline / stream-gateway-r100 | 1 | 12001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 52 / 60 |
+| baseline / stream-gateway-r100 | 2 | 12001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 53 / 57 |
+| baseline / stream-gateway-r100 | 3 | 12001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 48 / 54 |
+| baseline / stream-gateway-r25 | 1 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 27 / 32 |
+| baseline / stream-gateway-r25 | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 26 / 32 |
+| baseline / stream-gateway-r25 | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 28 / 33 |
+| baseline / stream-gateway-r50 | 1 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 34 / 41 |
+| baseline / stream-gateway-r50 | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9998 | 35 / 39 |
+| baseline / stream-gateway-r50 | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 37 / 42 |
+| baseline / stream-mock-r100 | 1 | 12001 | 0 | 0.0000 | – | 0 | true, 1.0000 | 36 / 45 |
+| baseline / stream-mock-r100 | 2 | 12001 | 0 | 0.0000 | – | 0 | true, 1.0000 | 39 / 45 |
+| baseline / stream-mock-r100 | 3 | 12001 | 0 | 0.0000 | – | 0 | true, 0.9998 | 40 / 47 |
+| baseline / stream-mock-r25 | 1 | 10001 | 0 | 0.0000 | – | 0 | true, 0.9999 | 19 / 25 |
+| baseline / stream-mock-r25 | 2 | 10001 | 0 | 0.0000 | – | 0 | true, 1.0000 | 20 / 26 |
+| baseline / stream-mock-r25 | 3 | 10001 | 0 | 0.0000 | – | 0 | true, 0.9999 | 20 / 25 |
+| baseline / stream-mock-r50 | 1 | 10001 | 0 | 0.0000 | – | 0 | true, 1.0000 | 25 / 31 |
+| baseline / stream-mock-r50 | 2 | 10001 | 0 | 0.0000 | – | 0 | true, 1.0000 | 29 / 34 |
+| baseline / stream-mock-r50 | 3 | 10001 | 0 | 0.0000 | – | 0 | true, 1.0000 | 25 / 29 |
 | baseline / unary-gateway-r150 | 1 | 18001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 35 / 41 |
 | baseline / unary-gateway-r150 | 2 | 18001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 35 / 41 |
 | baseline / unary-gateway-r150 | 3 | 18001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 34 / 39 |
@@ -210,18 +321,33 @@ A run is valid when no iteration was dropped, the wall clock did not step while 
 | baseline / unary-mock-r450 | 1 | 54001 | 0 | 0.0000 | – | 0 | true, 0.9999 | 28 / 36 |
 | baseline / unary-mock-r450 | 2 | 54001 | 0 | 0.0000 | – | 0 | true, 0.9999 | 26 / 30 |
 | baseline / unary-mock-r450 | 3 | 54001 | 0 | 0.0000 | – | 0 | true, 1.0000 | 26 / 34 |
+| cache / uniform | 1 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 30 / 37 |
+| cache / uniform | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0001 | 30 / 36 |
+| cache / uniform | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 30 / 36 |
+| cache / zipf1.0 | 1 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 29 / 35 |
+| cache / zipf1.0 | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 30 / 35 |
+| cache / zipf1.0 | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0001 | 30 / 36 |
+| cache / zipf1.2 | 1 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 31 / 37 |
+| cache / zipf1.2 | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 30 / 36 |
+| cache / zipf1.2 | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 30 / 36 |
 | fault / error-r150 | 1 | 45001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 35 / 40 |
 | fault / error-r150 | 2 | 45001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 32 / 40 |
 | fault / error-r150 | 3 | 45001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 33 / 39 |
+| multi / rpm | 1 | 18001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 20 / 28 |
+| multi / rpm | 2 | 18001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 21 / 26 |
+| multi / rpm | 3 | 18001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 21 / 27 |
+| multi / tpm | 1 | 18001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 17 / 24 |
+| multi / tpm | 2 | 18001 | 0 | 0.0000 | yes | 0 | true, 1.0001 | 17 / 23 |
+| multi / tpm | 3 | 18001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 15 / 23 |
 | streams / gateway-r12.5 | 1 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 23 / 29 |
 | streams / gateway-r12.5 | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 24 / 29 |
 | streams / gateway-r12.5 | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 24 / 30 |
 | streams / gateway-r25 | 1 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 33 / 39 |
 | streams / gateway-r25 | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 33 / 40 |
 | streams / gateway-r25 | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 32 / 38 |
-| streams / gateway-r50 | 1 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 50 / 55 |
-| streams / gateway-r50 | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 48 / 61 |
-| streams / gateway-r50 | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 51 / 58 |
+| streams / gateway-r50 | 1 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 52 / 62 |
+| streams / gateway-r50 | 2 | 10001 | 0 | 0.0000 | yes | 0 | true, 1.0000 | 50 / 57 |
+| streams / gateway-r50 | 3 | 10001 | 0 | 0.0000 | yes | 0 | true, 0.9999 | 50 / 59 |
 
 ## Numbers for a résumé
 
@@ -230,6 +356,10 @@ Each number with its conditions; a number without them is not listed.
 - Gateway overhead **P50 1.28 ms, P99 5.3 ms** at 150 requests/s (non-streaming, metering to Kafka on, cache off), single instance on 2 pinned vCPUs of a 4-vCPU WSL2 VM shared with the load generator, mock upstreams and all dependencies; from the gateway's processing-time histogram over windows of 17252 requests, median of 3 runs (P99 range 5.0–6.1 ms); client-visible P50 through the gateway +2.22 ms vs direct to the mock.
 - Gateway overhead **P50 1.21 ms, P99 8.1 ms** at 300 requests/s (non-streaming, metering to Kafka on, cache off), single instance on 2 pinned vCPUs of a 4-vCPU WSL2 VM shared with the load generator, mock upstreams and all dependencies; from the gateway's processing-time histogram over windows of 34502 requests, median of 3 runs (P99 range 7.8–11.0 ms); client-visible P50 through the gateway +2.16 ms vs direct to the mock.
 - Gateway overhead **P50 1.29 ms, P99 13.2 ms** at 450 requests/s (non-streaming, metering to Kafka on, cache off), single instance on 2 pinned vCPUs of a 4-vCPU WSL2 VM shared with the load generator, mock upstreams and all dependencies; from the gateway's processing-time histogram over windows of 51755 requests, median of 3 runs (P99 range 9.6–13.3 ms); client-visible P50 through the gateway +2.15 ms vs direct to the mock.
-- **About 1,000 concurrent SSE streams** through one gateway instance (2 pinned vCPUs, 768 MiB limit) with peak RSS 292 (280–292) MiB and every stream completed; goroutines and descriptors back to the pre-run level once idle upstream connections expired (median of 3 runs).
-- With half of the primary upstream's responses failing for 120 s at 150 requests/s, **100.000% of client requests succeeded** through circuit breaking and fallback (median of 3 runs).
+- **About 1,000 concurrent SSE streams** through one gateway instance (2 pinned vCPUs, 768 MiB limit) with peak RSS 281 (280–284) MiB and every stream completed; goroutines and descriptors back to the pre-run level once idle upstream connections expired (median of 3 runs).
+- With half of the primary upstream's responses failing for 120 s at 150 requests/s, **100.0% of client requests succeeded** through circuit breaking and fallback (median of 3 runs of 18003 (18003–18004) requests in the fault phase).
+- Streaming (SSE, 50 tokens per response) gateway overhead **P50 1.45 ms, P99 10.5 ms** at 100 streams/s, same single-instance setup, metering on; processing-time histogram, median of 3 runs over windows of 11501 streams (P99 range 8.6–14.0 ms). No streaming knee of the gateway was reached below the mock's limit.
+- Distributed rate limiting across **3 gateway instances behind Nginx**: a key limited to 600 requests/min driven at 100 requests/s for 3 min was admitted **2399 requests against a bound of 2400** (limit × time + burst) in each of 3 runs.
+- Token-based limits across the same 3 instances: a key limited to 60000 tokens/min admitted **239496 (239494–239496) tokens against a bound of 240000** over 3 min (3 runs; reservation of prompt + max_tokens, settled to actual usage).
+- Cache replay (mechanism, not a production hit rate): 974-question pool, Zipf s = 1.0, half of the requests paraphrased, 10001 requests per run from an empty cache: **85.5 (85.3–85.6)% total hits, of which 23.2 (21.2–28.4)% semantic**; semantic hit P50 26.8 (26.8–27.4) ms vs miss 80.4 (80.3–80.9) ms (miss includes the mock's fixed 50 ms); median of 3 runs.
 

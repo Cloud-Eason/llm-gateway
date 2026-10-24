@@ -56,7 +56,7 @@ func TestReportUpToDate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := render(runs, cal)
+	got := render(runs, cal, filepath.Join(root, "loadtest", "results"))
 	want, err := os.ReadFile(filepath.Join(root, "docs", "loadtest-report.md"))
 	if err != nil {
 		t.Fatal(err)

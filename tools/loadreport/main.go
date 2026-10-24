@@ -6,6 +6,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"math"
@@ -33,14 +34,14 @@ func main() {
 	if err != nil {
 		fail(err)
 	}
-	if err := os.WriteFile(*out, []byte(render(runs, cal)), 0o644); err != nil {
+	if err := os.WriteFile(*out, []byte(render(runs, cal, *results)), 0o644); err != nil {
 		fail(err)
 	}
 }
 
-func render(runs []*run, cal []calibrationRow) string {
+func render(runs []*run, cal []calibrationRow, results string) string {
 	var b strings.Builder
-	w := &report{b: &b, runs: runs}
+	w := &report{b: &b, runs: runs, results: results}
 	w.header()
 	w.environment()
 	w.calibration(cal)
@@ -48,6 +49,7 @@ func render(runs []*run, cal []calibrationRow) string {
 	w.streams()
 	w.fault()
 	w.multi()
+	w.cache(results)
 	w.health()
 	w.resume()
 	return b.String()
@@ -59,8 +61,9 @@ func fail(err error) {
 }
 
 type report struct {
-	b    *strings.Builder
-	runs []*run
+	b       *strings.Builder
+	runs    []*run
+	results string
 }
 
 func (w *report) p(format string, args ...any) { fmt.Fprintf(w.b, format+"\n", args...) }
@@ -438,6 +441,7 @@ func (w *report) streams() {
 		"(`POST /admin/debug/gc`, before the run and after the recovery window) within 10%%. Heap in use without a forced collection includes garbage an idle "+
 		"process does not collect, so runs without it are not judged on the heap (only the 50/s runs were repeated with it). RSS is reported, not judged.", idlePool, 2*idlePool, idlePool)
 	w.p("")
+	fdLo, fdHi := math.Inf(1), math.Inf(-1)
 	w.p("| Rate /s | Run | Goroutines before / +60 s / end | Descriptors before / +60 s / end | Heap after GC MiB before / after | RSS MiB before / end | Stage 1 | Stage 2 |")
 	w.p("|---:|---:|---|---|---|---|---|---|")
 	for _, l := range labels {
@@ -465,8 +469,13 @@ func (w *report) streams() {
 			}
 			w.p("| %s | %d | %.0f / %.0f / %.0f | %.0f / %.0f / %.0f | %s | %.0f / %.0f | %s | %s |", rate(r.Manifest.Rate), r.Index,
 				g0, g1, g2, f0, f1, f2, heap, r0/(1<<20), r2/(1<<20), passFail(s1), stage2)
+			fdLo, fdHi = math.Min(fdLo, f0), math.Max(fdHi, f0)
 		}
 	}
+	w.p("")
+	w.p("Descriptors at rest before a run range from %.0f to %.0f across runs: the connection pools to Redis, PostgreSQL and Kafka grow on first use and then stay. "+
+		"A run that started from the lowest value, right after the stack was started, can end a few descriptors higher and fail stage 2 on descriptors alone; "+
+		"the next run starts from the higher value and returns to it. Such failures are reported as they are, not re-judged.", fdLo, fdHi)
 	w.p("")
 }
 
@@ -670,6 +679,103 @@ func (w *report) multi() {
 	w.p("")
 }
 
+func (w *report) cache(results string) {
+	dists := []struct{ label, name string }{{"uniform", "uniform"}, {"zipf1.0", "Zipf s = 1.0"}, {"zipf1.2", "Zipf s = 1.2"}}
+	if len(w.sel("cache", "uniform")) == 0 {
+		return
+	}
+	first := w.sel("cache", "uniform")[0]
+	w.p("## Scenario 5: cache hit-rate replay")
+	w.p("")
+	w.p("Two gateway instances behind Nginx, each with at most 4 embedding calls in flight (8 in total), TEI (multilingual-e5-small) on cores 2–3. "+
+		"**Assumptions, on which every hit rate below depends:** a pool of K = %d English questions (the self-built evaluation set), %s requests per run "+
+		"from an empty cache, every request with `temperature: 0`, and **each request a paraphrase of its question with probability %s** "+
+		"(otherwise the question verbatim; only the semantic layer can serve a paraphrase whose text was never cached). Questions are chosen uniformly or by "+
+		"a Zipf distribution over the pool's ranks. The cache TTL (1 h) is longer than a run. **The hit rate of real traffic has to be observed in production; "+
+		"these runs only show that the mechanism works as intended.**", englishPool(results), fmt.Sprintf("%.0f", first.n()), envOf(first, "PARAPHRASE"))
+	w.p("")
+	if b, err := os.ReadFile(filepath.Join(results, "cache", "tei-capacity", "embedding_cap.md")); err == nil {
+		w.p("TEI capacity on this pinning, measured first (`tools/cachereplay -mode budget`, cap 8, 1,000 lookups per rate; [full table](../loadtest/results/cache/tei-capacity/embedding_cap.md)):")
+		w.p("")
+		w.p("| Cap | Arrival rate | Served | Timed out | Skipped (busy) | Served P99 | Added P99 | Inputs embedded |")
+		w.p("|---:|---:|---:|---:|---:|---:|---:|---:|")
+		for _, line := range strings.Split(string(b), "\n") {
+			if strings.HasPrefix(line, "| 8 |") {
+				w.p("%s", line)
+			}
+		}
+		w.p("")
+		w.p("The replay rate is %s requests/s: the highest rate with at most 1%% of lookups timed out. Lookups skipped because the cap was reached "+
+			"are not timeouts; they fall back to a miss at once.", rate(first.Manifest.Rate))
+		w.p("")
+	}
+	w.p("| Distribution | n per run | Exact hits | Semantic hits | Total hits | Semantic skipped (busy) | Semantic skipped (timeout or error) |")
+	w.p("|---|---:|---:|---:|---:|---:|---:|")
+	share := func(r *run, outcome string) float64 {
+		return 100 * r.count("replay_outcome{cache:"+outcome+"}") / r.n()
+	}
+	lookups := func(r *run, result string) float64 {
+		for _, s := range r.Prom.CacheLookups {
+			if s.Metric["layer"] == "semantic" && s.Metric["result"] == result {
+				return s.v()
+			}
+		}
+		return 0
+	}
+	for _, d := range dists {
+		rs := w.sel("cache", d.label)
+		w.p("| %s | %s | %s %% | %s %% | %s %% | %s | %s |", d.name, collect(rs, (*run).n).f(0),
+			collect(rs, func(r *run) float64 { return share(r, "HIT-EXACT") }).f(1), collect(rs, func(r *run) float64 { return share(r, "HIT-SEMANTIC") }).f(1),
+			collect(rs, func(r *run) float64 { return share(r, "HIT-EXACT") + share(r, "HIT-SEMANTIC") }).f(1),
+			collect(rs, func(r *run) float64 { return lookups(r, "skipped_busy") }).f(0), collect(rs, func(r *run) float64 { return lookups(r, "skipped") }).f(0))
+	}
+	w.p("")
+	w.p("Client latency by outcome (ms, `X-Gateway-Cache`; a miss includes the embedding call and the mock's 50 ms):")
+	w.p("")
+	w.p("| Distribution | Exact hit P50 / P99 | Semantic hit P50 / P99 | Miss P50 / P99 |")
+	w.p("|---|---|---|---|")
+	for _, d := range dists {
+		rs := w.sel("cache", d.label)
+		cell := func(outcome string) string {
+			m := "replay_latency{cache:" + outcome + "}"
+			return collect(rs, func(r *run) float64 { return r.trend(m, "med") }).f(1) + " / " + collect(rs, func(r *run) float64 { return r.trend(m, "p(99)") }).f(1)
+		}
+		w.p("| %s | %s | %s | %s |", d.name, cell("HIT-EXACT"), cell("HIT-SEMANTIC"), cell("MISS"))
+	}
+	w.p("")
+	w.p("Skip counts come from the gateway's lookup counters over the measured window (the first 5 s of a run are outside it). The semantic hit rate varies with " +
+		"how often lookups were skipped because TEI was busy, which differs between runs at this rate.")
+	w.p("")
+}
+
+// englishPool counts the English questions of the evaluation set that loadtest/k6/replay.js draws from.
+func englishPool(results string) int {
+	b, err := os.ReadFile(filepath.Join(results, "..", "..", "tools", "semeval", "data", "anchors.jsonl"))
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, line := range strings.Split(string(b), "\n") {
+		var a struct {
+			Lang string `json:"lang"`
+		}
+		if json.Unmarshal([]byte(line), &a) == nil && a.Lang == "en" {
+			n++
+		}
+	}
+	return n
+}
+
+// envOf reads a NAME=value from the run's extra k6 environment.
+func envOf(r *run, name string) string {
+	for _, kv := range strings.Fields(r.Manifest.ExtraK6Env) {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			return v
+		}
+	}
+	return "?"
+}
+
 func (w *report) health() {
 	w.p("## Health checks per run (§18.5)")
 	w.p("")
@@ -745,7 +851,43 @@ func (w *report) resume() {
 			return 100 * float64(s.Status["200"]) / float64(s.N)
 		})
 		w.p("- With half of the primary upstream's responses failing for 120 s at 150 requests/s, **%s%% of client requests succeeded** through circuit breaking and fallback "+
-			"(median of %d runs).", ok.f(3), len(rs))
+			"(median of %d runs of %s requests in the fault phase).", ok.f(1), len(rs), collect(rs, func(r *run) float64 { return float64(r.Phases.Phases["fault"].N) }).f(0))
+	}
+	if ls := w.labels("baseline", "stream-gateway-"); len(ls) > 0 { // the highest streaming rate measured
+		gw := w.sel("baseline", ls[len(ls)-1])
+		p50 := collect(gw, func(r *run) float64 { v, _, _ := r.internalQuantile("0.5", true); return v })
+		p99 := collect(gw, func(r *run) float64 { v, _, _ := r.internalQuantile("0.99", true); return v })
+		w.p("- Streaming (SSE, 50 tokens per response) gateway overhead **P50 %.2f ms, P99 %.1f ms** at %s streams/s, same single-instance setup, metering on; "+
+			"processing-time histogram, median of %d runs over windows of %.0f streams (P99 range %.1f–%.1f ms). No streaming knee of the gateway was reached below the mock's limit.",
+			p50.Med, p99.Med, rate(gw[0].Manifest.Rate), p50.N, collect(gw, func(r *run) float64 { return r.internalCount(true) }).Med, p99.Min, p99.Max)
+	}
+	for _, p := range []string{"rpm", "tpm"} {
+		rs := w.sel("multi", p)
+		if len(rs) == 0 {
+			continue
+		}
+		r := rs[0]
+		minutes := float64(r.Manifest.DurationS) / 60
+		if p == "rpm" {
+			lim, _ := strconv.ParseFloat(r.Manifest.KeyLimits.RPM, 64)
+			adm := collect(rs, func(r *run) float64 { return r.count("http_reqs") - r.count("http_reqs{status:429}") })
+			w.p("- Distributed rate limiting across **3 gateway instances behind Nginx**: a key limited to %.0f requests/min driven at %s requests/s for %.0f min "+
+				"was admitted **%s requests against a bound of %.0f** (limit × time + burst) in each of %d runs.", lim, rate(r.Manifest.Rate), minutes, adm.f(0), lim*minutes+lim, len(rs))
+		} else {
+			lim, _ := strconv.ParseFloat(r.Manifest.KeyLimits.TPM, 64)
+			adm := collect(rs, func(r *run) float64 { return float64(r.Metering.PromptTokens + r.Metering.CompletionTokens) })
+			w.p("- Token-based limits across the same 3 instances: a key limited to %.0f tokens/min admitted **%s tokens against a bound of %.0f** over %.0f min (%d runs; "+
+				"reservation of prompt + max_tokens, settled to actual usage).", lim, adm.f(0), lim*minutes+lim, minutes, len(rs))
+		}
+	}
+	if rs := w.sel("cache", "zipf1.0"); len(rs) > 0 {
+		share := func(r *run, o string) float64 { return 100 * r.count("replay_outcome{cache:"+o+"}") / r.n() }
+		w.p("- Cache replay (mechanism, not a production hit rate): %d-question pool, Zipf s = 1.0, half of the requests paraphrased, %s requests per run from an empty cache: "+
+			"**%s%% total hits, of which %s%% semantic**; semantic hit P50 %s ms vs miss %s ms (miss includes the mock's fixed 50 ms); median of %d runs.",
+			englishPool(w.results), fmt.Sprintf("%.0f", rs[0].n()), collect(rs, func(r *run) float64 { return share(r, "HIT-EXACT") + share(r, "HIT-SEMANTIC") }).f(1),
+			collect(rs, func(r *run) float64 { return share(r, "HIT-SEMANTIC") }).f(1),
+			collect(rs, func(r *run) float64 { return r.trend("replay_latency{cache:HIT-SEMANTIC}", "med") }).f(1),
+			collect(rs, func(r *run) float64 { return r.trend("replay_latency{cache:MISS}", "med") }).f(1), len(rs))
 	}
 	w.p("")
 }
